@@ -18,6 +18,7 @@ Only batches that can be verified on this workstation enter `in-progress`.
 | AG-011 | Module cycle | `accounts <-> secretstore`, `keyvault <-> search_keys`, `httpapi <-> limits`. | Move the shared primitives down first (JSON store, mask/id, sanitize_text), then delete the upward edges. | Medium | open |
 | AG-012 | Rust duplication | Four independent config readers (`lib.rs`, `providers/mod.rs`, `httpapi.rs`, `wsl.rs`). | Extract the config store and route readers through it; update the text-based gate path. | Medium | open |
 | AG-013 | Rust duplication | Three independent account-store enumerations (`configured_extra_account_ids`, `account_list_unlocked`, `managed_snapshot_identities`). | One registry API with explicit `all_card_ids` / `bare_identity` semantics. | Medium | open |
+| AG-014 | Frontend locality | Fixed-tip placement, the `title` upgrade and the `?` help cards lived inside the 25.5k-line `main.ts`. | Extract `src/ui/tooltips.ts`; make the placement math pure and pass the UI scale explicitly. | Low | done |
 
 ## Candidate intake
 

@@ -2,6 +2,19 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## AG-014 — Tooltip infrastructure leaves main.ts (2026-11-29)
+
+- Problem: placement/clamp/scale policy for every fixed tip, the `title`
+  upgrade and the `?` help cards were three blocks inside `main.ts`, and the
+  placement math could only be tested through the DOM.
+- Change: `src/ui/tooltips.ts` owns `tipPosition` (pure), `placeFixedTip`,
+  `setupTooltips` and `setupHelpTips`. Callers pass the CSS zoom explicitly;
+  the module no longer reaches into `main.ts`. The empty Appearance banner
+  left behind by the old section order was moved to the code it describes.
+- Evidence: new `tests/tooltips.test.mjs` (6 vectors: center, below, flip,
+  both clamps, left offset, 1.25× zoom); frontend suite **309 passed**;
+  `pnpm build` passes. `main.ts` −183 lines.
+
 ## AG-002 — Registry access moves behind the platform seam (2026-11-29)
 
 - Problem: `legacy_autostart.rs` and `source_probe.rs` opened HKCU/HKLM

@@ -15,6 +15,7 @@ import { PEAK_RULES, isProviderInPeak, type PeakRule } from "./peakHours";
 import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding } from "./providerOnboarding";
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
+import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
 import { MECHANISMS } from "./providerMechanisms";
 import { uiIcon, type UiIconName } from "./uiIcons";
 import { fitDashboardTypography, observeDashboardTypography } from "./responsiveTypography";
@@ -4820,30 +4821,6 @@ function placeMenuAt(
   menu.style.top = `${y}px`;
 }
 
-function placeFixedTip(
-  el: HTMLElement,
-  anchor: DOMRect,
-  opts: { gap?: number; placement?: "above" | "below"; align?: "center" | "left"; offsetX?: number } = {},
-): void {
-  const scale = currentUiScale();
-  const gap = (opts.gap ?? 6) / scale;
-  const width = el.offsetWidth;
-  const height = el.offsetHeight;
-  const viewportW = window.innerWidth / scale;
-  const viewportH = window.innerHeight / scale;
-  const left = anchor.left / scale;
-  const top = anchor.top / scale;
-  const right = anchor.right / scale;
-  const bottom = anchor.bottom / scale;
-  let x = opts.align === "left" ? left + (opts.offsetX ?? 0) : (left + right) / 2 - width / 2;
-  x = Math.max(6, Math.min(x, viewportW - width - 6));
-  let y = opts.placement === "below" ? bottom + gap : top - height - gap;
-  if (opts.placement !== "below" && y < 6) y = bottom + gap;
-  y = Math.max(6, Math.min(y, viewportH - height - 6));
-  el.style.left = `${x}px`;
-  el.style.top = `${y}px`;
-}
-
 function showSpendPop(anchor: HTMLElement): void {
   const pid = anchor.dataset.pid ?? "";
   const byModel = config.spendGrouping === "model";
@@ -4911,7 +4888,7 @@ function showSpendPop(anchor: HTMLElement): void {
     ${detail}`;
   document.body.appendChild(el);
   spendPopEl = el;
-  placeFixedTip(el, anchor.getBoundingClientRect(), { gap: 6, placement: "above" });
+  placeFixedTip(el, anchor.getBoundingClientRect(), { gap: 6, placement: "above" }, currentUiScale());
 }
 
 /// Zeroed window so a column's summed totals can ride fmtSpendVal.
@@ -11119,157 +11096,6 @@ function initLiquidLens(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Appearance (System / Light / Dark) + density (Regular / Compact)
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Tooltip bubbles: every `title` attribute is silently upgraded to a custom
-// bubble — 400ms deliberate dwell, balanced wrapping, anchored to the item.
-// ---------------------------------------------------------------------------
-
-/// Rich help cards for `?` buttons: title + body, 300 ms hover dwell,
-/// 200 ms leave delay, click to pin, focus-visible immediate, Escape or an
-/// outside click to close. One delegated implementation instead of one
-/// tooltip per rendered card.
-function setupHelpTips(): void {
-  const card = document.createElement("div");
-  card.className = "help-card";
-  card.hidden = true;
-  card.setAttribute("role", "tooltip");
-  document.body.appendChild(card);
-  let active: HTMLElement | null = null;
-  let pinned = false;
-  let openTimer = 0;
-  let closeTimer = 0;
-
-  const cancelClose = () => window.clearTimeout(closeTimer);
-  const close = (force = false) => {
-    if (pinned && !force) return;
-    card.hidden = true;
-    active = null;
-    pinned = false;
-  };
-  const open = (el: HTMLElement) => {
-    const title = el.dataset.helpTitle ?? "";
-    const body = el.dataset.helpBody ?? "";
-    if (!title && !body) return;
-    card.replaceChildren();
-    if (title) {
-      const strong = document.createElement("strong");
-      strong.textContent = title;
-      card.appendChild(strong);
-    }
-    if (body) {
-      const p = document.createElement("p");
-      p.textContent = body;
-      card.appendChild(p);
-    }
-    active = el;
-    card.hidden = false;
-    placeFixedTip(card, el.getBoundingClientRect(), { gap: 8, placement: "below" });
-  };
-  const scheduleOpen = (el: HTMLElement) => {
-    cancelClose();
-    window.clearTimeout(openTimer);
-    if (el === active && !card.hidden) return;
-    openTimer = window.setTimeout(() => open(el), 300);
-  };
-  const scheduleClose = () => {
-    cancelClose();
-    closeTimer = window.setTimeout(() => close(), 200);
-  };
-
-  card.addEventListener("mouseenter", cancelClose);
-  card.addEventListener("mouseleave", scheduleClose);
-  document.addEventListener("mouseover", (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-help-title]");
-    if (!el) return;
-    scheduleOpen(el);
-  });
-  document.addEventListener("mouseout", (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-help-title]");
-    if (!el) return;
-    const to = e.relatedTarget as Node | null;
-    if (to && (el.contains(to) || card.contains(to))) return;
-    scheduleClose();
-  });
-  document.addEventListener("focusin", (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-help-title]");
-    if (el) open(el);
-  });
-  document.addEventListener("focusout", (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-help-title]");
-    if (!el) return;
-    const to = e.relatedTarget as Node | null;
-    if (to && (el.contains(to) || card.contains(to))) return;
-    scheduleClose();
-  });
-  document.addEventListener("click", (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-help-title]");
-    // The peak button already opens a full schedule dialog on click; its
-    // card is hover/focus only so the two interactions do not fight.
-    if (el && !el.hasAttribute("data-overview-peak-help")) {
-      e.preventDefault();
-      if (pinned && active === el) close(true);
-      else {
-        pinned = true;
-        open(el);
-      }
-      return;
-    }
-    if (!card.contains(e.target as Node)) close(true);
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !card.hidden) {
-      e.stopPropagation();
-      close(true);
-    }
-  }, true);
-  document.addEventListener("scroll", () => close(true), true);
-}
-
-function setupTooltips(): void {
-  const tip = document.createElement("div");
-  tip.id = "hover-tip";
-  tip.hidden = true;
-  document.body.appendChild(tip);
-  let timer = 0;
-  let anchor: HTMLElement | null = null;
-
-  const hide = () => {
-    clearTimeout(timer);
-    tip.hidden = true;
-    anchor = null;
-  };
-
-  document.addEventListener("mouseover", (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>("[title], [data-tip]");
-    if (!el) return;
-    const title = el.getAttribute("title");
-    if (title) {
-      el.dataset.tip = title;
-      el.removeAttribute("title"); // suppress the native tooltip
-    }
-    if (!el.dataset.tip || el === anchor) return;
-    anchor = el;
-    clearTimeout(timer);
-    timer = window.setTimeout(() => {
-      if (anchor !== el || !document.contains(el)) return;
-      tip.textContent = el.dataset.tip ?? "";
-      tip.hidden = false;
-      placeFixedTip(tip, el.getBoundingClientRect(), { gap: 8, placement: "above" });
-    }, 400);
-  });
-  document.addEventListener("mouseout", (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-tip]");
-    const to = e.relatedTarget as HTMLElement | null;
-    if (el && (!to || !el.contains(to))) hide();
-  });
-  document.addEventListener("scroll", hide, true);
-  document.addEventListener("mousedown", hide, true);
-}
-
-// ---------------------------------------------------------------------------
 // Customize undo — whole-layout snapshots, Ctrl+Z restores.
 // ---------------------------------------------------------------------------
 
@@ -11310,6 +11136,10 @@ function konamiListen(e: KeyboardEvent): void {
     toggleParty();
   }
 }
+
+// ---------------------------------------------------------------------------
+// Appearance (System / Light / Dark) + density (Regular / Compact)
+// ---------------------------------------------------------------------------
 
 const systemLight = window.matchMedia("(prefers-color-scheme: light)");
 
@@ -15519,7 +15349,7 @@ function showTrendTip(el: HTMLElement): void {
   tip.innerHTML = lines;
 
   tip.hidden = false;
-  placeFixedTip(tip, el.getBoundingClientRect(), { gap: 6, placement: "below", align: "left", offsetX: -50 });
+  placeFixedTip(tip, el.getBoundingClientRect(), { gap: 6, placement: "below", align: "left", offsetX: -50 }, currentUiScale());
 }
 
 function showModelTip(row: HTMLElement): void {
@@ -15546,7 +15376,7 @@ function showModelTip(row: HTMLElement): void {
   }
 
   tip.hidden = false;
-  placeFixedTip(tip, row.getBoundingClientRect(), { gap: 4, placement: "below", align: "left", offsetX: 20 });
+  placeFixedTip(tip, row.getBoundingClientRect(), { gap: 4, placement: "below", align: "left", offsetX: 20 }, currentUiScale());
 }
 
 // ---------------------------------------------------------------------------
@@ -24257,8 +24087,8 @@ window.addEventListener("DOMContentLoaded", () => {
   document.querySelector("#theme-btn")!.addEventListener("click", toggleTheme);
   setupTrailFisheye();
   setupTrailScroll();
-  setupTooltips();
-  setupHelpTips();
+  setupTooltips(currentUiScale);
+  setupHelpTips(currentUiScale);
   // No lens init here: applyGlass() (via initSettings, after the saved
   // config arrives) owns it — a fixed timer raced the config load and
   // built the maps even for users who turned glass off.
