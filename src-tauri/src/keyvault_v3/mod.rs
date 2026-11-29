@@ -661,7 +661,7 @@ fn seal_entry_with(
         id: e.id.clone(),
         service: e.service.clone(),
         label: e.label.clone(),
-        masked: super::keyvault::mask_key(&e.key),
+        masked: crate::secret_identity::mask_key(&e.key),
         created_at: e.created_at,
         public_note: None,
         payload_schema: ENTRY_PAYLOAD_SCHEMA.into(),

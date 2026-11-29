@@ -45,6 +45,8 @@ mod windsurf_login;
 mod oauth;
 mod oauth_util;
 mod platform;
+mod secret_identity;
+mod text_scrub;
 mod window_shell;
 use providers::onenewapi::commands;
 mod popover_geometry;

@@ -138,7 +138,7 @@ pub async fn snapshot_with_key(service: &str, key: &str) -> Snapshot {
 impl Keyed {
     /// `tvly-dev…whtQ` — enough to tell keys apart without exposing them.
     fn masked(key: &str) -> String {
-        crate::keyvault::mask_key(key)
+        crate::secret_identity::mask_key(key)
     }
 }
 

@@ -52,7 +52,7 @@ pub fn limits_payload(snapshots: &[Snapshot], generated_at: &str) -> Value {
             errors.push(json!({
                 "providerId": snapshot.id,
                 "code": snapshot.status,
-                "message": snapshot.error.as_deref().map(crate::httpapi::sanitize_text),
+                "message": snapshot.error.as_deref().map(crate::text_scrub::sanitize_text),
             }));
             continue;
         }

@@ -2,6 +2,25 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## AG-016 — Two real module cycles are broken (2026-11-29)
+
+- Problem: `limits.rs` imported `httpapi::sanitize_text`, and `search_keys.rs`
+  imported `keyvault::{mask_key, entry_id}`; both were genuine two-way module
+  edges, not just type dependencies.
+- Change: leaf modules `src-tauri/src/text_scrub.rs` (URL redaction) and
+  `src-tauri/src/secret_identity.rs` (stable ids + the 6-head vault mask) own
+  the shared primitives. `httpapi`, `limits`, `keyvault`, `keyvault_v3`,
+  `searchquota` and `search_keys` all import the leaf. The moved tests follow
+  their code; the two keyvault tests that asserted the mask/id moved too.
+- Guard: `scripts/architecture-rules.mjs` now rejects
+  `limits -> crate::httpapi` and `search_keys -> crate::keyvault`, with
+  synthetic tests proving the scanner can fail.
+- Evidence: `architecture rules hold`; architecture-rules tests 7 pass;
+  harness serial **1253 passed / 0 failed / 21 ignored**; MSVC check passes;
+  app test build compiles.
+- Remaining: `accounts <-> secretstore` still needs the shared atomic
+  state-file leaf (AG-010).
+
 ## AG-007 — Panel and popover plumbing move into window_shell.rs (2026-11-29)
 
 - Problem: panel bounds persistence, panel-window construction, popover

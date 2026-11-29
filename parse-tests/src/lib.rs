@@ -6,6 +6,12 @@
 #[path = "../../src-tauri/src/platform/mod.rs"]
 pub mod platform;
 
+#[path = "../../src-tauri/src/text_scrub.rs"]
+pub mod text_scrub;
+
+#[path = "../../src-tauri/src/secret_identity.rs"]
+pub mod secret_identity;
+
 #[path = "../../src-tauri/src/i18n.rs"]
 pub mod i18n;
 

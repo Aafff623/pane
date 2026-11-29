@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkRules, importsOf, mainImportViolations, platformSeamViolations } from "../scripts/architecture-rules.mjs";
+import { checkRules, importsOf, mainImportViolations, platformSeamViolations, rustEdgeViolations } from "../scripts/architecture-rules.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -40,6 +40,25 @@ test("a leaf importing a sibling module is not", () => {
 test("the platform seam may not reference crate modules", () => {
   assert.equal(platformSeamViolations("src-tauri/src/platform/windows.rs", "use crate::providers::Config;").length, 1);
   assert.deepEqual(platformSeamViolations("src-tauri/src/platform/windows.rs", "use windows::Win32::Foundation::HWND;"), []);
+});
+
+test("the two broken cycles may not grow back", () => {
+  assert.equal(
+    rustEdgeViolations("src-tauri/src/limits.rs", "crate::httpapi::sanitize_text(x)").length,
+    1,
+  );
+  assert.equal(
+    rustEdgeViolations("src-tauri/src/search_keys.rs", "crate::keyvault::entry_id(s, k)").length,
+    1,
+  );
+  assert.deepEqual(
+    rustEdgeViolations("src-tauri/src/limits.rs", "crate::text_scrub::sanitize_text(x)"),
+    [],
+  );
+  assert.deepEqual(
+    rustEdgeViolations("src-tauri/src/search_keys.rs", "crate::secret_identity::mask_key(k)"),
+    [],
+  );
 });
 
 test("the checked leaf set is non-empty", () => {

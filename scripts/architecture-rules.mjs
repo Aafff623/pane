@@ -51,6 +51,27 @@ export function platformSeamViolations(relFile, source) {
   return [];
 }
 
+/// Edges that used to be real module cycles. The shared primitive moved to a
+/// leaf module; neither side may grow the old edge back.
+export const FORBIDDEN_RUST_EDGES = [
+  {
+    file: "src-tauri/src/limits.rs",
+    pattern: /\bcrate::httpapi\b/,
+    why: "sanitize_text lives in text_scrub; limits must not depend on httpapi",
+  },
+  {
+    file: "src-tauri/src/search_keys.rs",
+    pattern: /\bcrate::keyvault\b/,
+    why: "ids/masks live in secret_identity; search_keys must not depend on keyvault",
+  },
+];
+
+export function rustEdgeViolations(relFile, source) {
+  return FORBIDDEN_RUST_EDGES
+    .filter((edge) => edge.file === relFile && edge.pattern.test(source))
+    .map((edge) => `${relFile}: forbidden crate edge (${edge.why})`);
+}
+
 function filesUnder(relDir, extensions) {
   const out = [];
   const walk = (dir) => {
@@ -76,6 +97,10 @@ export function checkRules() {
   }
   for (const file of filesUnder("src-tauri/src/platform", [".rs"])) {
     problems.push(...platformSeamViolations(file, fs.readFileSync(path.join(ROOT, file), "utf8")));
+  }
+  for (const edge of FORBIDDEN_RUST_EDGES) {
+    const source = fs.readFileSync(path.join(ROOT, edge.file), "utf8");
+    problems.push(...rustEdgeViolations(edge.file, source));
   }
   return problems;
 }

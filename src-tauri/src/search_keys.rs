@@ -141,7 +141,7 @@ fn rows_for(keys: &[SearchKey], service: &str) -> Vec<(String, String)> {
         .filter(|k| k.service.eq_ignore_ascii_case(service.trim()))
         .map(|k| {
             let label = if k.label.trim().is_empty() {
-                crate::keyvault::mask_key(&k.key)
+                crate::secret_identity::mask_key(&k.key)
             } else {
                 k.label.clone()
             };
@@ -173,7 +173,7 @@ fn add_at(
     if !is_search_service(&service) {
         return Err(format!("{service} is not a search service"));
     }
-    let id = crate::keyvault::entry_id(&service, key);
+    let id = crate::secret_identity::entry_id(&service, key);
     match file.keys.iter_mut().find(|k| k.id == id) {
         Some(existing) => existing.label = label.trim().to_string(),
         None => file.keys.push(SearchKey {

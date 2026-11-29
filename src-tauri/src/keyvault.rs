@@ -26,6 +26,8 @@ use aes_gcm::{Aes256Gcm, Key, Nonce};
 use base64::Engine;
 use rand_core::{OsRng, RngCore};
 use serde_json::Value;
+
+use crate::secret_identity::{entry_id, mask_key};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -639,24 +641,6 @@ fn open_all(file: &VaultFile) -> Result<Vec<VaultEntry>, String> {
 
 /// Stable id: service + short digest of the key — seeding twice never
 /// duplicates an entry, and re-adding the same key is a no-op update.
-pub(crate) fn entry_id(service: &str, key: &str) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in key.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    format!("{}-{:016x}", service.to_lowercase().replace([' ', '/'], "-"), h)
-}
-
-/// `sk-abc…wxyz` — head and tail visible, middle hidden.
-pub fn mask_key(key: &str) -> String {
-    let k = key.trim();
-    if k.len() <= 10 {
-        return "*".repeat(k.len().max(3));
-    }
-    format!("{}…{}", &k[..6], &k[k.len() - 4..])
-}
-
 fn upsert(entries: &mut Vec<VaultEntry>, service: &str, label: &str, key: &str, note: &str) {
     let key = key.trim();
     if key.is_empty() {
@@ -1592,20 +1576,6 @@ mod tests {
         let file = VaultFile { version: VAULT_VERSION, kdf, canary_nonce_b64, canary_b64, entries: sealed, recovery: None };
         save_sealed_to(path, &file).unwrap();
         key
-    }
-
-    #[test]
-    fn mask_keeps_head_and_tail_only() {
-        assert_eq!(mask_key("sk-abcdefghijklmnop"), "sk-abc…mnop");
-        assert_eq!(mask_key("short"), "*****");
-        assert_eq!(mask_key(""), "***");
-    }
-
-    #[test]
-    fn ids_are_stable_and_service_scoped() {
-        assert_eq!(entry_id("Tavily", "k1"), entry_id("tavily", "k1"));
-        assert_ne!(entry_id("tavily", "k1"), entry_id("tavily", "k2"));
-        assert_ne!(entry_id("tavily", "k1"), entry_id("bocha", "k1"));
     }
 
     #[test]
