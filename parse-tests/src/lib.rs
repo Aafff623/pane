@@ -3,6 +3,9 @@
 //! the app ships, so an assertion that passes here is an assertion about
 //! production code.
 
+#[path = "../../src-tauri/src/account_index.rs"]
+pub mod account_index;
+
 #[path = "../../src-tauri/src/config.rs"]
 pub mod config;
 

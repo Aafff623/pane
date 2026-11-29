@@ -2,6 +2,27 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## AG-013 — Account identity views live in account_index.rs (2026-11-29)
+
+- Problem: three enumerations re-walked the account stores. Two of them were
+  the same question with different answers (cached first paint wants every
+  configured card; snapshot identity retention wants the managed preview plus
+  each bare family id), and the difference was only visible by reading both
+  bodies.
+- Change: `src-tauri/src/account_index.rs` owns the two identity views:
+  `configured_card_ids` (all configured cards, with the Codex default
+  dedupe) and `managed_identities` (id → identity, including bare family
+  ids). `configured_extra_account_id_is_configured` and
+  `is_extra_account_card_id` moved with them. The UI account-row list
+  (`account_list_unlocked`) stays in `lib.rs` — it is a third shape (labels,
+  masks, store provenance), not an identity view.
+- Deliberate non-merge: folding the two views into one map would change which
+  cards survive cached paint or account-switch filtering; they are documented
+  as different questions, not unified by force.
+- Evidence: MSVC check passes; app test build compiles; architecture rules
+  hold; frontend suite **325 passed**; harness serial **1254 passed / 0
+  failed / 21 ignored**.
+
 ## AG-012 — One config reader: config.rs (2026-11-29)
 
 - Problem: `lib.rs` owned the whole config store (defaults, key allowlist,

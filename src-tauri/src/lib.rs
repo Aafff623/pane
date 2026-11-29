@@ -45,6 +45,7 @@ mod windsurf_login;
 mod oauth;
 mod oauth_util;
 mod platform;
+mod account_index;
 mod config;
 mod state_file;
 mod secret_identity;
@@ -86,6 +87,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, WindowEvent,
 };
+use account_index::*;
 use config::*;
 use provider_catalog::family_of;
 use provider_dispatch::{account_snapshot, key_snapshot_for};
@@ -1488,67 +1490,6 @@ fn forget_account_layout(card_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn is_extra_account_card_id(id: &str) -> bool {
-    id.split_once('@')
-        .is_some_and(|(family, fingerprint)| {
-            !fingerprint.is_empty() && provider_catalog::supports_extra_accounts(family)
-        })
-}
-
-fn configured_extra_account_ids() -> HashSet<String> {
-    let mut ids: HashSet<String> = provider_catalog::provider_definitions()
-        .iter()
-        .filter(|definition| definition.supports_extra_accounts)
-        .flat_map(|definition| {
-            accounts::load_accounts(definition.family_id)
-                .into_iter()
-                .map(move |account| {
-                    accounts::card_id_for_account(definition.family_id, &account)
-                })
-        })
-        .collect();
-    // Antigravity slots and Cursor imported accounts use their own
-    // fingerprint domains — without these the cached first paint would
-    // filter their cards out until the live fetch lands.
-    ids.extend(
-        antigravity_accounts::load_slots()
-            .iter()
-            .map(antigravity_accounts::card_id_for_slot),
-    );
-    ids.extend(
-        cursor_accounts::load_accounts()
-            .iter()
-            .map(cursor_accounts::card_id_for_account),
-    );
-    // Pane-managed Codex logins are accounts too (their own store file).
-    ids.extend(
-        codex_accounts::load_with_imported_single_login()
-            .iter()
-            .map(codex_accounts::card_id_for_account),
-    );
-    // ... except the one the bare `codex` card already renders. The live
-    // fan-out dedupes by ChatGPT account id; without the same fingerprint
-    // here, the boot cache paints that account twice until the fetch lands.
-    let codex_default = providers::codex::default_identity();
-    codex_accounts::remove_default_identity_card(&mut ids, codex_default.as_deref());
-    // Pane-managed Copilot/Grok logins (login_accounts stores, same deal).
-    for family in login_accounts::LOGIN_FAMILIES {
-        ids.extend(
-            login_accounts::load_with_imported_single_login(family)
-                .iter()
-                .map(|login| login_accounts::card_id_for_account(family, login)),
-        );
-    }
-    // One/New API relay sites are accounts too — their card ids come from
-    // the site store (one per key, plus token-only sites), not accounts.rs.
-    ids.extend(providers::onenewapi::key_card_ids());
-    ids
-}
-
-fn cached_extra_account_id_is_configured(id: &str, configured: &HashSet<String>) -> bool {
-    !is_extra_account_card_id(id) || configured.contains(id)
-}
-
 /// One/New API is two-level: family id `onenewapi` disables every key card.
 /// Claude/Codex extra accounts stay independent of the bare family id.
 fn card_is_disabled(id: &str, disabled: &[String]) -> bool {
@@ -2364,9 +2305,9 @@ async fn test_provider(provider_id: String) -> Result<String, String> {
 async fn fetch_provider_snapshot(provider_id: String, allow_disabled: bool) -> Result<providers::Snapshot, String> {
     let family = family_of(&provider_id);
     if provider_catalog::is_web_session(&family) { migrate_web_session(&family).await?; }
-    let before = managed_snapshot_identities().remove(&provider_id);
+    let before = account_index::managed_identities().remove(&provider_id);
     let result = fetch_provider_snapshot_unchecked(provider_id.clone(), allow_disabled).await?;
-    if before != managed_snapshot_identities().remove(&provider_id) {
+    if before != account_index::managed_identities().remove(&provider_id) {
         return Err("account changed while the query was running; retry".into());
     }
     Ok(result)
@@ -2652,7 +2593,7 @@ async fn run_usage_fetch_inner_mode(
         .filter(|p| p.supports_api_key && p.supports_extra_accounts) {
         expected_key_identities.entry(definition.family_id.into()).or_default();
     }
-    expected_key_identities.extend(managed_snapshot_identities());
+    expected_key_identities.extend(account_index::managed_identities());
     let mut futs: Vec<(String, BoxedSnap)> = base
         .into_iter()
         .filter(|(id, _)| {
@@ -3302,7 +3243,7 @@ fn cached_usage() -> Vec<providers::Snapshot> {
     let configured_onenewapi: HashSet<String> = providers::onenewapi::key_cards()
         .map(|cards| cards.into_iter().map(|card| card.id).collect())
         .unwrap_or_default();
-    let configured_extra_accounts = configured_extra_account_ids();
+    let configured_extra_accounts = account_index::configured_card_ids();
 
     // Same account-swap rule as the live path: if a different account
     // signed into a default home since the cache was written, that
@@ -4497,40 +4438,6 @@ fn account_list_unlocked(provider: String) -> Result<Vec<Value>, String> {
 }
 
 /// Identity stamps for login cards, including mutable bare default slots.
-fn managed_snapshot_identities() -> HashMap<String, String> {
-    let mut ids = HashMap::new();
-    for slot in antigravity_accounts::load_slots() {
-        let id = antigravity_accounts::card_id_for_slot(&slot);
-        ids.insert(id.clone(), id);
-    }
-    for account in cursor_accounts::preview_accounts_from(&providers::config_dir()) {
-        let id = cursor_accounts::card_id_for_account(&account);
-        ids.insert(id.clone(), id);
-    }
-    for family in login_accounts::LOGIN_FAMILIES {
-        let rows = login_accounts::preview_single_login_from(&providers::config_dir(), family);
-        for row in &rows {
-            let id = login_accounts::card_id_for_account(family, row);
-            ids.insert(id.clone(), id);
-        }
-        let bare = if provider_catalog::is_web_session(family) {
-            rows.first().map(|row| login_accounts::card_id_for_account(family, row))
-        } else {
-            oauth::peek_from(&providers::config_dir().join("oauth"), family).map(|slot| slot.account_id.filter(|id| !id.is_empty())
-                .unwrap_or_else(|| crate::identity::stable_card_id(family, b"oauth-slot", slot.access_token.as_bytes())))
-        };
-        ids.insert(family.to_string(), bare.unwrap_or_default());
-    }
-    for row in codex_accounts::preview_single_login_from(&providers::config_dir()) {
-        let id = codex_accounts::card_id_for_account(&row);
-        ids.insert(id.clone(), id);
-    }
-    let bare_codex = providers::codex::default_identity().or_else(|| oauth::peek_from(&providers::config_dir().join("oauth"), "codex").map(|slot|
-        slot.account_id.unwrap_or_else(|| crate::identity::stable_card_id("codex", b"oauth-slot", slot.access_token.as_bytes()))));
-    ids.insert("codex".into(), bare_codex.unwrap_or_default());
-    ids
-}
-
 fn retain_current_key_accounts(snapshots: &mut Vec<providers::Snapshot>, expected: &HashMap<String, String>) {
     let families: HashSet<String> = expected.keys().map(|id| family_of(id)).collect();
     let mut current: HashMap<String, String> = families.iter().filter(|family|
@@ -4540,7 +4447,7 @@ fn retain_current_key_accounts(snapshots: &mut Vec<providers::Snapshot>, expecte
         identities.entry(family.clone()).or_default();
         identities
     }).collect();
-    current.extend(managed_snapshot_identities());
+    current.extend(account_index::managed_identities());
     snapshot_store::retain_account_identities(snapshots, expected, &current);
 }
 
