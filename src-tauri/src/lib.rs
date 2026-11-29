@@ -6296,18 +6296,7 @@ fn place_popover(window: &tauri::WebviewWindow, width: u32, height: u32, saved: 
     let rect = popover_geometry::placement(popover_geometry::Rect {
         x: work.position.x, y: work.position.y, w: work.size.width, h: work.size.height,
     }, width, height, saved, locked);
-    #[cfg(windows)]
-    {
-        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
-        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
-        unsafe { SetWindowPos(hwnd, None, rect.x, rect.y, rect.w as i32, rect.h as i32, SWP_NOZORDER | SWP_NOACTIVATE) }
-            .map_err(|e| e.to_string())
-    }
-    #[cfg(not(windows))]
-    {
-        window.set_size(tauri::PhysicalSize::new(rect.w, rect.h)).map_err(|e| e.to_string())?;
-        window.set_position(tauri::PhysicalPosition::new(rect.x, rect.y)).map_err(|e| e.to_string())
-    }
+    platform::set_window_rect(window, rect.x, rect.y, rect.w, rect.h)
 }
 
 #[tauri::command]

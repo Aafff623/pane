@@ -194,6 +194,21 @@ pub async fn read_webview_cookies(
 
 pub fn hide_window_border(_window: &tauri::WebviewWindow) {}
 
+pub fn set_window_rect(
+    window: &tauri::WebviewWindow,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    window
+        .set_size(tauri::PhysicalSize::new(width, height))
+        .map_err(|e| e.to_string())?;
+    window
+        .set_position(tauri::PhysicalPosition::new(x, y))
+        .map_err(|e| e.to_string())
+}
+
 pub fn set_capture_excluded(_window: &tauri::WebviewWindow, _exclude: bool) {}
 
 /// Linux answers with /proc/stat's btime; macOS with sysctl's kern.boottime.

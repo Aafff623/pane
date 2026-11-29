@@ -140,6 +140,42 @@ pub fn set_capture_excluded(window: &tauri::WebviewWindow, exclude: bool) {
     }
 }
 
+/// Moves and resizes in one `SetWindowPos` call: size and position land in
+/// the same frame, which matters when a scale change and a re-center happen
+/// together. Harness builds never own a real HWND.
+pub fn set_window_rect(
+    window: &tauri::WebviewWindow,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    #[cfg(not(feature = "harness"))]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+        let raw = window.hwnd().map_err(|e| e.to_string())?;
+        let hwnd = HWND(raw.0 as *mut core::ffi::c_void);
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                width as i32,
+                height as i32,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .map_err(|e| e.to_string())
+    }
+    #[cfg(feature = "harness")]
+    {
+        let _ = (window, x, y, width, height);
+        Ok(())
+    }
+}
+
 pub fn list_processes(name_prefixes: &[&str]) -> Vec<ProcessInfo> {
     // The prefixes are compiled-in constants, but they land inside a
     // PowerShell regex literal — keep anything that could close the quote

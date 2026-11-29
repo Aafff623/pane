@@ -166,6 +166,20 @@ pub fn hide_window_border(window: &tauri::WebviewWindow) {
     imp::hide_window_border(window);
 }
 
+/// Moves and resizes a window in one step, in physical screen pixels.
+/// Windows lands both through `SetWindowPos`, so a scaled popover never
+/// paints one frame at the old size in the new place; the Unix adapters
+/// reuse Tauri's own setters.
+pub fn set_window_rect(
+    window: &tauri::WebviewWindow,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    imp::set_window_rect(window, x, y, width, height)
+}
+
 /// OS-level screen-capture exclusion (Windows WDA; no-op elsewhere).
 pub fn set_capture_excluded(window: &tauri::WebviewWindow, exclude: bool) {
     imp::set_capture_excluded(window, exclude);
@@ -325,20 +339,33 @@ mod tests {
         );
     }
 
+    /// ADR 0002 is about the whole crate, not just providers. This replaces
+    /// the providers-only scan: it read only `providers/`, and `place_popover`
+    /// in lib.rs had already drifted back to a raw `SetWindowPos` — the same
+    /// class of leak the providers guard was written for.
     #[test]
-    fn provider_modules_do_not_implement_os_calls() {
+    fn no_direct_win32_outside_platform() {
         let root = source_root();
         let mut files = Vec::new();
-        collect_rust_files(&root.join("providers"), &mut files);
-        let offenders: Vec<String> = files.iter().filter(|file| {
-            std::fs::read_to_string(file).is_ok_and(|source| {
-                source.contains("use windows::")
-                    || source.contains("extern \"system\"")
-                    || source.contains("std::os::windows::")
-                    || source.contains("Component::Prefix")
+        collect_rust_files(&root, &mut files);
+        let platform = root.join("platform");
+        let offenders: Vec<String> = files
+            .iter()
+            .filter(|file| !file.starts_with(&platform))
+            .filter(|file| {
+                std::fs::read_to_string(file).is_ok_and(|source| {
+                    source.contains("use windows::")
+                        || source.contains("extern \"system\"")
+                        || source.contains("std::os::windows::")
+                        || source.contains("Component::Prefix")
+                })
             })
-        }).map(|file| file.strip_prefix(&root).unwrap().display().to_string()).collect();
-        assert!(offenders.is_empty(), "OS implementation must use the platform seam: {offenders:?}");
+            .map(|file| file.strip_prefix(&root).unwrap().display().to_string())
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "OS implementation must use the platform seam (ADR 0002): {offenders:?}"
+        );
     }
 
     /// Both spawn helpers must still run a real console child and capture its
