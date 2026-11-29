@@ -21,10 +21,10 @@ Newest first. Each entry records the batch, the evidence, and what is still open
   coalescer no longer keeps an unused `Option`, `state_file` uses
   `io::Error::other`, the One/New API test-only wrapper is annotated, and the
   new doc comments are lint-clean. The new modules are rustfmt-clean.
-- Evidence: harness serial **1246 passed / 0 failed / 21 ignored**; app test
-  build compiles and the updated account-rows test passes; MSVC check and
+- Evidence: harness serial **1246 passed / 0 failed / 21 ignored**; full app
+  lib suite serial **1247 passed / 0 failed / 21 ignored**; MSVC check and
   clippy pass for the new modules; architecture rules hold; frontend suite
-  passes.
+  **325 passed**; `pnpm build` passes.
 
 ## Convergence audit — 2026-11-29
 
@@ -41,7 +41,7 @@ batches rather than an open defect.
 | Locality of change | Provider commands and their 19 tests live together; config keys/defaults/persist in one file; window geometry in one file |
 | Deletion over accumulation | Old writers, local readers, duplicate refresh-minutes, moved commands and moved tests are deleted; no forwarding copies left |
 | Enforceable architecture | `architecture-rules.mjs` (leaf→main, platform seam, forbidden crate edges, hand-rolled temp writes, direct config reads), `sync-facts.mjs`, catalog/config consistency gates, CI |
-| Behavior and contracts preserved | Frontend **325 passed**; harness serial **1246 passed / 0 failed / 21 ignored**; app test build compiles and the config concurrency test passes; MSVC check passes; architecture rules hold; config catalog gate 4/4 |
+| Behavior and contracts preserved | Frontend **325 passed**; harness serial **1246 passed / 0 failed / 21 ignored**; full app lib suite serial **1247 passed / 0 failed / 21 ignored**; MSVC check passes; architecture rules hold; config catalog gate 4/4 |
 
 Open owner decisions (not blocking the completed batches):
 
