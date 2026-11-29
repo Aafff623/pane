@@ -178,7 +178,7 @@ pub fn set_window_rect(
 
 /// Reads the two registry environment blocks. The caller keeps the
 /// precedence rule (user first, machine second) and the PATH merge.
-pub fn registry_environment() -> crate::platform::RegistryEnvironment {
+pub fn registry_environment() -> super::RegistryEnvironment {
     #[cfg(not(feature = "harness"))]
     {
         use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
@@ -201,7 +201,7 @@ pub fn registry_environment() -> crate::platform::RegistryEnvironment {
             .open_subkey("Environment")
             .and_then(|key| key.get_value::<String, _>("Path"))
             .ok();
-        crate::platform::RegistryEnvironment {
+        super::RegistryEnvironment {
             user: values(HKEY_CURRENT_USER, "Environment"),
             machine: values(HKEY_LOCAL_MACHINE, MACHINE_ENV),
             user_path,
@@ -210,7 +210,7 @@ pub fn registry_environment() -> crate::platform::RegistryEnvironment {
     }
     #[cfg(feature = "harness")]
     {
-        crate::platform::RegistryEnvironment::default()
+        super::RegistryEnvironment::default()
     }
 }
 

@@ -2,6 +2,24 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## AG-005 — Import direction is machine-checked (2026-11-29)
+
+- Problem: nothing stopped a leaf module (`src/ui/*`, `src/settings/*`, any
+  top-level `src/*.ts`) from importing `src/main.ts`, and nothing stopped the
+  Rust platform seam from importing crate modules. Both are exactly how the
+  monolith re-entangles.
+- Change: `scripts/architecture-rules.mjs` resolves every static, side-effect,
+  re-export, `import()` and `require()` specifier and rejects a leaf → main
+  edge; it rejects any `crate::` reference under `src-tauri/src/platform/`.
+  `tests/architecture-rules.test.mjs` runs the real tree plus synthetic
+  violations, so the scanner itself is proven to be able to fail. The platform
+  self-reference now uses `super::` instead of `crate::platform::`.
+- Evidence: `node scripts/architecture-rules.mjs` → "architecture rules hold";
+  frontend suite **318 passed**; `pnpm build` passes; MSVC check passes;
+  harness platform tests 10 passed.
+- Note: the rule is structural, not a behavior test. It adds no allowlist
+  because the tree is currently clean.
+
 ## AG-004 — Version and provider facts have one generator (2026-11-29)
 
 - Problem: `src-tauri/Cargo.toml` stayed at 0.12.4 through the 0.13.0 release;

@@ -35,6 +35,7 @@ Baseline: `08b9dfbb` (2026-11-29), v0.13.0. Counts are from that tree.
    they return snapshots and let the caller publish/notify.
 3. `src/ui/*` and `src/settings/*` are leaf modules: they may import pure helpers,
    but they must not import `src/main.ts`. The composition root imports them.
+   Enforced by `scripts/architecture-rules.mjs`.
 4. Shared cross-language data is generated or gated, never silently hand-copied.
 5. A provider-specific branch in a shared file must delegate to
    `providers::<family>::` or carry `// provider-specific: <reason>`
@@ -52,4 +53,5 @@ Baseline: `08b9dfbb` (2026-11-29), v0.13.0. Counts are from that tree.
 | Family gatekeeper | CI changed-lines job | Unjustified provider special-casing in shared files |
 | Site contracts | `site && npm test` | Version/provider count, Worker routes, i18n pairing |
 | Copied facts | `tests/facts-consistency.test.mjs` (`pnpm test`) | package/Cargo/tauri/site/CHANGELOG versions; catalog ↔ both README lists and site count |
+| Import direction | `scripts/architecture-rules.mjs` + `tests/architecture-rules.test.mjs` | Leaf modules → `src/main.ts`; `platform/` → any `crate::` module |
 | Rust unit tests | CI `src-tauri-tests` (serial) | 836+ tests that need the real Tauri runtime |

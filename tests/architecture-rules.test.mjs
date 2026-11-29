@@ -1,0 +1,48 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkRules, importsOf, mainImportViolations, platformSeamViolations } from "../scripts/architecture-rules.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// Leaf modules must not import the composition root, and the Rust platform
+// seam must not import crate modules. Both rules are green today; the
+// synthetic cases below prove the scanner can fail, so a future import
+// cannot slip through unnoticed.
+
+test("the current tree holds the import-direction rules", () => {
+  assert.deepEqual(checkRules(), []);
+});
+
+test("importsOf sees static, dynamic and require forms", () => {
+  const source = [
+    'import { a } from "./a";',
+    'import type { B } from "../b.ts";',
+    'const c = await import("./c");',
+    'const d = require("./d");',
+    'import "./side-effect.css";',
+  ].join("\n");
+  assert.deepEqual(importsOf(source), ["./a", "../b.ts", "./c", "./d", "./side-effect.css"]);
+});
+
+test("a leaf importing main is a violation", () => {
+  assert.equal(mainImportViolations("src/ui/example.ts", 'import { t } from "../main";').length, 1);
+  assert.equal(mainImportViolations("src/example.ts", 'import { t } from "./main.ts";').length, 1);
+});
+
+test("a leaf importing a sibling module is not", () => {
+  assert.deepEqual(mainImportViolations("src/ui/example.ts", 'import { place } from "./tooltip";'), []);
+  assert.deepEqual(mainImportViolations("src/main.ts", 'import { place } from "./ui/tooltip";'), []);
+});
+
+test("the platform seam may not reference crate modules", () => {
+  assert.equal(platformSeamViolations("src-tauri/src/platform/windows.rs", "use crate::providers::Config;").length, 1);
+  assert.deepEqual(platformSeamViolations("src-tauri/src/platform/windows.rs", "use windows::Win32::Foundation::HWND;"), []);
+});
+
+test("the checked leaf set is non-empty", () => {
+  const ui = fs.readdirSync(path.join(ROOT, "src/ui")).filter((name) => name.endsWith(".ts"));
+  assert.ok(ui.length > 0);
+});
