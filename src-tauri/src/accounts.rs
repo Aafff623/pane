@@ -521,23 +521,6 @@ pub fn parse_card_id(id: &str) -> Option<(&str, usize)> {
     Some((family, n))
 }
 
-/// A masked key for account_list: a recognizable head, an ellipsis, and
-/// the last 4 characters — "sk-…abcd". Short keys reveal proportionally
-/// less; nothing under 4 characters shows anything at all.
-pub fn mask_key(key: &str) -> String {
-    let key = key.trim();
-    let chars: Vec<char> = key.chars().collect();
-    if chars.len() < 4 {
-        return "…".into();
-    }
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    if chars.len() >= 12 {
-        format!("{}…{tail}", chars[..3].iter().collect::<String>())
-    } else {
-        format!("…{tail}")
-    }
-}
-
 /// Display name for the family, used to prefix account card names the way
 /// claude's extra accounts read "Claude — Org".
 pub fn family_display_name(provider: &str) -> String {
@@ -828,15 +811,6 @@ mod tests {
             card_id_for_account("relaybalance", &first),
             card_id_for_account("relaybalance", &other_host)
         );
-    }
-
-    #[test]
-    fn masking_shows_head_and_last_four() {
-        assert_eq!(mask_key("sk-1234567890abcd"), "sk-…abcd");
-        assert_eq!(mask_key("shortkey"), "…tkey");
-        // Nothing revealable under 4 characters.
-        assert_eq!(mask_key("abc"), "…");
-        assert_eq!(mask_key(""), "…");
     }
 
     #[test]

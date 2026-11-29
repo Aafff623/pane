@@ -78,9 +78,7 @@ fn write_then_replace(tmp: &Path, path: &Path, contents: &[u8]) -> std::io::Resu
                 }
             }
         }
-        Err(last.unwrap_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::Other, "rename failed")
-        }))
+        Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
     }
     #[cfg(not(windows))]
     {
@@ -126,7 +124,8 @@ fn write_private_then_replace(tmp: &Path, path: &Path, contents: &str) -> Result
 /// injects a different fault (file-write failure rather than vault-write
 /// failure), and an exact path keeps parallel tests from colliding.
 #[cfg(feature = "harness")]
-static FAIL_WRITE_PATH: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+static FAIL_WRITE_PATH: std::sync::Mutex<Vec<std::path::PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// Fails every write call targeting exactly `path` until
 /// [`clear_json_write_failure_for`]. Other paths (and every other test) are

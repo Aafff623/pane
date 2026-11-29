@@ -2,9 +2,35 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## Owner decisions closed — masks and dead skeletons (2026-11-29)
+
+- **AG-009**: `secret_identity.rs` now has one `mask_secret` algorithm and
+  three named policies: `mask_api_key` (3-char head), `mask_login_token`
+  (4-char head) and `mask_vault_key` (6-char head with its own short-value
+  stars). The five local `mask_key`/`mask_token` copies and their tests are
+  deleted; the centralized tests include a non-ASCII case that would have
+  panicked under the old byte slicing. Visible change: login/codex tokens of
+  12+ characters now show a 4-character head, matching cursor/antigravity.
+- **Dead skeletons**: `error.rs` (structured `AppError`, no callers) and
+  `fetch_strategy.rs` (unwired pipeline, 3 tests) are deleted. The fetch
+  taxonomy and retry/fallback rules it encoded moved to
+  `docs/project-facts.md` under "Fetch failure semantics" so the knowledge
+  survives without dead code. `lib.rs` and `parse-tests` no longer declare
+  either module.
+- Clippy pass over the new modules fixed the remaining nits: the panel-bounds
+  coalescer no longer keeps an unused `Option`, `state_file` uses
+  `io::Error::other`, the One/New API test-only wrapper is annotated, and the
+  new doc comments are lint-clean. The new modules are rustfmt-clean.
+- Evidence: harness serial **1246 passed / 0 failed / 21 ignored**; app test
+  build compiles and the updated account-rows test passes; MSVC check and
+  clippy pass for the new modules; architecture rules hold; frontend suite
+  passes.
+
 ## Convergence audit — 2026-11-29
 
-All task-pool rows are closed except the two recorded as owner decisions.
+All task-pool rows are closed. The only remaining item is the `main.ts`
+composition-root continuation, which is a sequence of future UI-acceptance
+batches rather than an open defect.
 
 | Acceptance criterion | Artifact / evidence |
 | --- | --- |
@@ -15,7 +41,7 @@ All task-pool rows are closed except the two recorded as owner decisions.
 | Locality of change | Provider commands and their 19 tests live together; config keys/defaults/persist in one file; window geometry in one file |
 | Deletion over accumulation | Old writers, local readers, duplicate refresh-minutes, moved commands and moved tests are deleted; no forwarding copies left |
 | Enforceable architecture | `architecture-rules.mjs` (leaf→main, platform seam, forbidden crate edges, hand-rolled temp writes, direct config reads), `sync-facts.mjs`, catalog/config consistency gates, CI |
-| Behavior and contracts preserved | Frontend **325 passed**; harness serial **1254 passed / 0 failed / 21 ignored**; app test build compiles and the config concurrency test passes; MSVC check passes; architecture rules hold; config catalog gate 4/4 |
+| Behavior and contracts preserved | Frontend **325 passed**; harness serial **1246 passed / 0 failed / 21 ignored**; app test build compiles and the config concurrency test passes; MSVC check passes; architecture rules hold; config catalog gate 4/4 |
 
 Open owner decisions (not blocking the completed batches):
 

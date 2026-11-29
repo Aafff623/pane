@@ -162,21 +162,6 @@ pub fn card_id_for_account(account: &CursorAccount) -> String {
     crate::identity::stable_card_id("cursor", b"pane-cursor-account-v1\0", material)
 }
 
-/// "ya29…abcd" style mask: recognizable head, ellipsis, last 4 chars.
-pub fn mask_token(token: &str) -> String {
-    let token = token.trim();
-    let chars: Vec<char> = token.chars().collect();
-    if chars.len() < 4 {
-        return "…".into();
-    }
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    if chars.len() >= 12 {
-        format!("{}…{tail}", chars[..4].iter().collect::<String>())
-    } else {
-        format!("…{tail}")
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Import (cockpit-compatible field aliases, cursor_account.rs:919-1030)
 // ---------------------------------------------------------------------------
@@ -398,13 +383,7 @@ mod tests {
         assert_eq!(normalize_membership("free"), "Free");
     }
 
-    #[test]
-    fn masking_shows_head_and_tail() {
-        assert_eq!(mask_token("abcd1234567890wxyz"), "abcd…wxyz");
-        assert_eq!(mask_token("ab"), "…");
-    }
-
-    /// The vault owns the token pair; the file row keeps the non-secrets
+        /// The vault owns the token pair; the file row keeps the non-secrets
     /// plus the card-id snapshot, and the merged account still mints the
     /// same card id (the snapshot routes the lookup once the token left
     /// the file).

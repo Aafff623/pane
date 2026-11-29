@@ -1676,3 +1676,23 @@ The Settings → Usage charts were rebuilt to match the card trend. Two traps:
 - **Verify a mirror by downloading it.** Sizes and hashes are not in the
   release JSON in a stable shape; fetching the file and comparing SHA256
   against GitHub is the only check that proves the mirror works.
+
+## Fetch failure semantics (2026-11-29, preserved from the retired skeleton)
+
+`fetch_strategy.rs` was never wired into the live fetch path. It existed to
+pin the taxonomy a later migration must use; the module was deleted with the
+architecture cleanup, and this is the contract it encoded:
+
+- **Eight failure classes**: `AuthExpired`, `MissingCredential`,
+  `PermissionDenied`, `RateLimited`, `ProviderUnavailable`,
+  `ParseFailure`, `NetworkFailure`, `ApiFailure`.
+- **Transient**: `RateLimited`, `ProviderUnavailable`, `NetworkFailure`,
+  `ApiFailure`.
+- **One delayed retry only** when `attempt == 0`, the failure is transient,
+  and `retry_after_ms` is within `0..=10_000`. Longer vendor hints belong
+  to the refresh gate bench, not to an in-request retry.
+- **Fallback may continue after** `AuthExpired`, `MissingCredential`,
+  `PermissionDenied`, `ProviderUnavailable`, `NetworkFailure`,
+  `ApiFailure`; not after `RateLimited` or `ParseFailure`.
+- **A fallback must carry the original failure kind in its diagnostic** so
+  the UI does not pretend the backup path was the first choice.

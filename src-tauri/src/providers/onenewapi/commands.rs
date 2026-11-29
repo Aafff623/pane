@@ -176,7 +176,10 @@ pub(crate) fn purge_restore_patch(original: &Value, purge_patch: &Value) -> Valu
     let mut restore = serde_json::Map::new();
     if let Some(obj) = purge_patch.as_object() {
         for key in obj.keys() {
-            restore.insert(key.clone(), original.get(key).cloned().unwrap_or(Value::Null));
+            restore.insert(
+                key.clone(),
+                original.get(key).cloned().unwrap_or(Value::Null),
+            );
         }
     }
     Value::Object(restore)
@@ -253,9 +256,7 @@ mod effects {
     use super::*;
     use crate::snapshot_store::CachedSnap;
 
-    pub(crate) fn forget_key_ids(
-        key_ids: impl IntoIterator<Item = String>,
-    ) -> Result<(), String> {
+    pub(crate) fn forget_key_ids(key_ids: impl IntoIterator<Item = String>) -> Result<(), String> {
         let ids: Vec<String> = key_ids.into_iter().collect();
         crate::forget_provider_snapshots(&snapshot_ids(&ids))
     }
@@ -294,6 +295,7 @@ mod effects {
         )
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn purge_cards_with(
         key_ids: &[String],
         persist_config: impl FnOnce(&[String]) -> Result<(), String>,
@@ -319,9 +321,7 @@ mod effects {
         rename_cached_snapshots(&[(id.to_string(), new_name)])
     }
 
-    pub(crate) fn rename_cached_snapshots(
-        renames: &[(String, String)],
-    ) -> Result<(), String> {
+    pub(crate) fn rename_cached_snapshots(renames: &[(String, String)]) -> Result<(), String> {
         let mut map = crate::last_ok().lock().unwrap_or_else(|e| e.into_inner());
         rename_cached_snapshots_in(&mut map, renames, crate::persist_last_ok)
     }
@@ -488,25 +488,19 @@ mod tauri_commands {
         let label_changed = label.is_some();
         let snap_id = format!("onenewapi@{key_id}");
         let _mutation = MutationGuard::begin(vec![snap_id.clone()]);
-        onenewapi::update_key_consistently(
-            site_id,
-            key_id.clone(),
-            label,
-            api_key,
-            |site| {
-                if rotated {
-                    crate::forget_provider_snapshot(&snap_id)?;
-                } else if label_changed {
-                    if let Some(key) = site.keys.iter().find(|k| k.id == key_id) {
-                        effects::rename_cached_snapshot(
-                            &snap_id,
-                            format!("{} · {}", site.name, key.label),
-                        )?;
-                    }
+        onenewapi::update_key_consistently(site_id, key_id.clone(), label, api_key, |site| {
+            if rotated {
+                crate::forget_provider_snapshot(&snap_id)?;
+            } else if label_changed {
+                if let Some(key) = site.keys.iter().find(|k| k.id == key_id) {
+                    effects::rename_cached_snapshot(
+                        &snap_id,
+                        format!("{} · {}", site.name, key.label),
+                    )?;
                 }
-                Ok(())
-            },
-        )
+            }
+            Ok(())
+        })
     }
 
     #[tauri::command]
@@ -715,10 +709,7 @@ mod tests {
             "pinned": {"provider": "onenewapi@a2", "label": "Usage"},
             "trayProviders": ["onenewapi@a1", "onenewapi@b1", "aihubmix"]
         });
-        let patch = purge_from_config(
-            &mut cfg,
-            &["onenewapi@a1".into(), "onenewapi@a2".into()],
-        );
+        let patch = purge_from_config(&mut cfg, &["onenewapi@a1".into(), "onenewapi@a2".into()]);
         assert_eq!(cfg["disabled"], json!(["onenewapi@b1", "aihubmix"]));
         assert_eq!(
             cfg["layout"]["providerOrder"],
@@ -947,9 +938,10 @@ mod cache_tests {
                 snap: Snapshot::ok(id, "Panel · Old", None, vec![]),
             },
         )]);
-        let result = effects::rename_cached_snapshot_in(&mut map, id, "Panel · New".into(), |_| {
-            Err("snapshot cache locked".into())
-        });
+        let result =
+            effects::rename_cached_snapshot_in(&mut map, id, "Panel · New".into(), |_| {
+                Err("snapshot cache locked".into())
+            });
         assert_eq!(result.unwrap_err(), "snapshot cache locked");
         assert_eq!(map.get(id).unwrap().snap.name, "Panel · Old");
     }

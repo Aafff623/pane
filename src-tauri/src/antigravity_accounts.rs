@@ -71,21 +71,6 @@ pub fn card_id_for_slot(slot: &AgSlot) -> String {
     crate::identity::stable_card_id("antigravity", b"pane-antigravity-slot-v1\0", material)
 }
 
-/// "ya29…abcd" style mask: a recognizable head, ellipsis, last 4 chars.
-pub fn mask_token(token: &str) -> String {
-    let token = token.trim();
-    let chars: Vec<char> = token.chars().collect();
-    if chars.len() < 4 {
-        return "…".into();
-    }
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    if chars.len() >= 12 {
-        format!("{}…{tail}", chars[..4].iter().collect::<String>())
-    } else {
-        format!("…{tail}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,11 +116,5 @@ mod tests {
         assert_eq!(card_id_for_slot(&a), id_before);
         a.refresh_token = "1//other".into();
         assert_ne!(card_id_for_slot(&a), id_before);
-    }
-
-    #[test]
-    fn masking_shows_head_and_tail() {
-        assert_eq!(mask_token("ya29.long-token-abcd"), "ya29…abcd");
-        assert_eq!(mask_token("abc"), "…");
     }
 }

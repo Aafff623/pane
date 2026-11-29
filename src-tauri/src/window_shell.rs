@@ -73,15 +73,11 @@ pub(crate) fn schedule_panel_bounds_save(window: tauri::Window) {
     let tx = TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<tauri::Window>();
         std::thread::spawn(move || {
-            let mut latest = None;
-            while let Ok(window) = rx.recv() {
-                latest = Some(window);
+            while let Ok(mut latest) = rx.recv() {
                 while let Ok(window) = rx.recv_timeout(std::time::Duration::from_millis(350)) {
-                    latest = Some(window);
+                    latest = window;
                 }
-                if let Some(window) = latest.take() {
-                    save_panel_bounds(&window);
-                }
+                save_panel_bounds(&latest);
             }
         });
         tx
@@ -326,7 +322,10 @@ fn saved_popover_position() -> Option<tauri::PhysicalPosition<i32>> {
 
 fn restore_popover_placement(window: &tauri::WebviewWindow) -> Result<(), String> {
     let cfg = config_with_defaults(load_config());
-    let factor = cfg.get("windowScale").and_then(Value::as_f64).unwrap_or(1.0);
+    let factor = cfg
+        .get("windowScale")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0);
     apply_popover_scale(window, factor)
 }
 

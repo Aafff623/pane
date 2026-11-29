@@ -225,17 +225,6 @@ pub fn remove_default_identity_card(ids: &mut HashSet<String>, default_account_i
     }
 }
 
-/// "sk-…abcd" style mask: recognizable tail, never the whole token.
-pub fn mask_token(token: &str) -> String {
-    let token = token.trim();
-    let chars: Vec<char> = token.chars().collect();
-    if chars.len() < 4 {
-        return "…".into();
-    }
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    format!("…{tail}")
-}
-
 /// Upsert by account id; an incoming empty label keeps the stored one so a
 /// re-login never wipes a user-set name.
 pub fn upsert(accounts: &mut Vec<CodexLogin>, incoming: CodexLogin) {
@@ -775,12 +764,6 @@ mod tests {
         // No default identity (missing/broken auth.json) removes nothing.
         remove_default_identity_card(&mut ids, None);
         assert_eq!(ids.len(), 1);
-    }
-
-    #[test]
-    fn mask_keeps_only_a_tail() {
-        assert_eq!(mask_token("sk-abcdefgh"), "…efgh");
-        assert_eq!(mask_token("ab"), "…");
     }
 
     #[test]

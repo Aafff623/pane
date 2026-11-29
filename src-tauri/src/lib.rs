@@ -2,8 +2,6 @@ mod account_lifecycle;
 mod accounts;
 mod adaptive_interval;
 mod account_token_lock;
-mod error;
-mod fetch_strategy;
 mod identity_guard;
 mod limits;
 mod login_commands;
@@ -4047,7 +4045,7 @@ fn archived_accounts(provider: String) -> Vec<ArchivedAccountSummary> {
         .into_iter()
         .filter(|a| a.provider == provider)
         .map(|a| ArchivedAccountSummary {
-            masked_key: accounts::mask_key(&a.api_key),
+            masked_key: secret_identity::mask_api_key(&a.api_key),
             provider: a.provider,
             card_id: a.card_id,
             label: a.label,
@@ -4298,7 +4296,7 @@ fn account_rename(provider: String, index: Option<usize>, card_id: Option<String
 }
 
 /// The saved extra accounts of a provider, for the gear panel's account
-/// list. The key never leaves whole — only mask_key's "sk-…abcd" tail.
+/// list. The key never leaves whole — only mask_vault_key's "sk-…abcd" tail.
 #[tauri::command]
 fn account_list(provider: String) -> Result<Vec<Value>, String> {
     let _mutation = account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -4355,7 +4353,7 @@ fn account_list_unlocked(provider: String) -> Result<Vec<Value>, String> {
                 json!({
                     "id": antigravity_accounts::card_id_for_slot(slot),
                     "label": slot.label,
-                    "maskedKey": antigravity_accounts::mask_token(&slot.refresh_token),
+                    "maskedKey": secret_identity::mask_login_token(&slot.refresh_token),
                     "baseUrl": null,
                 })
             })
@@ -4370,7 +4368,7 @@ fn account_list_unlocked(provider: String) -> Result<Vec<Value>, String> {
                     "id": cursor_accounts::card_id_for_account(acct),
                     "label": acct.label,
                     "email": acct.email,
-                    "maskedKey": cursor_accounts::mask_token(&acct.access_token),
+                    "maskedKey": secret_identity::mask_login_token(&acct.access_token),
                     "baseUrl": null,
                 })
             })
@@ -4408,7 +4406,7 @@ fn account_list_unlocked(provider: String) -> Result<Vec<Value>, String> {
                     login.label.clone()
                 },
                 "email": login.email,
-                "maskedKey": codex_accounts::mask_token(&login.access_token),
+                "maskedKey": secret_identity::mask_login_token(&login.access_token),
                 "baseUrl": null,
             }));
         }
@@ -4430,7 +4428,7 @@ fn account_list_unlocked(provider: String) -> Result<Vec<Value>, String> {
             json!({
                 "id": accounts::card_id_for_account(&provider, &a),
                 "label": a.label,
-                "maskedKey": accounts::mask_key(&a.api_key),
+                "maskedKey": secret_identity::mask_api_key(&a.api_key),
                 "baseUrl": a.base_url,
             })
         })
@@ -4540,7 +4538,7 @@ fn credential_status_for(family: &str, probe: &source_probe::SourceProbe) -> Val
         "codex" | "grok" | "copilot" => oauth::label(family),
         _ => None,
     };
-    let masked_key = stored_secret.as_deref().map(accounts::mask_key);
+    let masked_key = stored_secret.as_deref().map(secret_identity::mask_api_key);
     json!({
         "storedKey": stored_key,
         "maskedKey": masked_key,

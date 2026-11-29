@@ -5,9 +5,15 @@
 //! does not have to reach into `keyvault` (and vice versa) just to label a
 //! row.
 //!
-//! The mask intentionally shows the head: vault rows are meant to be
-//! recognisable at a glance. `accounts::mask_key` is a different display
-//! (3-head) and is not merged into this one.
+//! One masking algorithm, three named policies:
+//!
+//! - `mask_api_key`: 3-character head for long API keys (account rows).
+//! - `mask_login_token`: 4-character head for OAuth/login tokens.
+//! - `mask_vault_key`: 6-character head for vault rows, which are meant to
+//!   be recognisable at a glance.
+//!
+//! Every policy keeps the last four characters and never reveals anything
+//! from a value shorter than four characters.
 
 /// `service-<16 hex>`: lowercased service + a two-lane FNV-1a of the key.
 pub(crate) fn entry_id(service: &str, key: &str) -> String {
@@ -23,14 +29,41 @@ pub(crate) fn entry_id(service: &str, key: &str) -> String {
     )
 }
 
-/// Six leading characters and the last four. Short values collapse to stars
-/// so a two-character secret never reveals half of itself.
-pub(crate) fn mask_key(key: &str) -> String {
-    let k = key.trim();
-    if k.len() <= 10 {
-        return "*".repeat(k.len().max(3));
+/// Tail of four, optional head only once the value is long enough that the
+/// head cannot be most of it. Character-based so a non-ASCII key cannot
+/// panic on a byte boundary.
+fn mask_secret(value: &str, head: usize) -> String {
+    let chars: Vec<char> = value.trim().chars().collect();
+    if chars.len() < 4 {
+        return "…".into();
     }
-    format!("{}…{}", &k[..6], &k[k.len() - 4..])
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    if head > 0 && chars.len() >= 12 {
+        let prefix: String = chars[..head].iter().collect();
+        format!("{prefix}…{tail}")
+    } else {
+        format!("…{tail}")
+    }
+}
+
+pub(crate) fn mask_api_key(value: &str) -> String {
+    mask_secret(value, 3)
+}
+
+pub(crate) fn mask_login_token(value: &str) -> String {
+    mask_secret(value, 4)
+}
+
+/// Vault rows use a different short-value rule: stars sized to the value, so
+/// a short pasted key cannot reveal half of itself.
+pub(crate) fn mask_vault_key(value: &str) -> String {
+    let chars: Vec<char> = value.trim().chars().collect();
+    if chars.len() <= 10 {
+        return "*".repeat(chars.len().max(3));
+    }
+    let prefix: String = chars[..6].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}…{tail}")
 }
 
 #[cfg(test)]
@@ -38,16 +71,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mask_keeps_head_and_tail_only() {
-        assert_eq!(mask_key("sk-abcdefghijklmnop"), "sk-abc…mnop");
-        assert_eq!(mask_key("short"), "*****");
-        assert_eq!(mask_key(""), "***");
-    }
-
-    #[test]
     fn ids_are_stable_and_service_scoped() {
         assert_eq!(entry_id("Tavily", "k1"), entry_id("tavily", "k1"));
         assert_ne!(entry_id("tavily", "k1"), entry_id("tavily", "k2"));
         assert_ne!(entry_id("tavily", "k1"), entry_id("bocha", "k1"));
+    }
+
+    #[test]
+    fn api_keys_show_three_leading_characters() {
+        assert_eq!(mask_api_key("sk-1234567890abcd"), "sk-…abcd");
+        assert_eq!(mask_api_key("shortkey"), "…tkey");
+        assert_eq!(mask_api_key("abc"), "…");
+        assert_eq!(mask_api_key(""), "…");
+    }
+
+    #[test]
+    fn login_tokens_show_four_leading_characters() {
+        assert_eq!(mask_login_token("abcd1234567890wxyz"), "abcd…wxyz");
+        assert_eq!(mask_login_token("gho_abcdefgh"), "gho_…efgh");
+        // Under 12 characters the head is not shown; under 4 nothing is.
+        assert_eq!(mask_login_token("sk-abcdefgh"), "…efgh");
+        assert_eq!(mask_login_token("ab"), "…");
+    }
+
+    #[test]
+    fn vault_rows_show_six_leading_characters() {
+        assert_eq!(mask_vault_key("sk-abcdefghijklmnop"), "sk-abc…mnop");
+        assert_eq!(mask_vault_key("short"), "*****");
+        assert_eq!(mask_vault_key(""), "***");
+    }
+
+    #[test]
+    fn non_ascii_values_do_not_panic_and_never_expose_the_whole_value() {
+        let masked = mask_api_key("密钥密钥密钥密钥密钥密钥");
+        assert!(masked.starts_with("密钥密"));
+        assert!(masked.ends_with("密钥密钥"));
+        assert_eq!(mask_vault_key("短"), "***");
     }
 }

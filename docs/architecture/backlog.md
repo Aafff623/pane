@@ -13,7 +13,7 @@ Only batches that can be verified on this workstation enter `in-progress`.
 | AG-006 | Rust commands | 39 OAuth/login command wrappers (lib.rs 5373-5612) are near-pure delegation, mixed into the composition root. | Move the triples into `login_commands.rs`; one generic helper for the CodeBuddy family. | Low | open |
 | AG-007 | Rust commands | Panel/popover/window plumbing (lib.rs 6121-6564) is pure geometry/state. | Extract `window_shell.rs`, keep `pub(crate)` entry points used by tray/setup. | Medium-low | done |
 | AG-008 | Rust commands | One/New API coordination and commands (lib.rs 1857-2219 + 5614-5759 + tests) are a module wearing composition-root clothes. | Move to `providers/onenewapi/commands.rs`; generation accessors become `pub(crate)`. | Medium-low | done |
-| AG-009 | Rust duplication | Six secret masks with two divergent head formats (`accounts`, `keyvault`, `login_accounts`, `cursor_accounts`, `antigravity_accounts`, `codex_accounts`). | One leaf mask module; keep the vault's 6-head form as a named variant. | Low | owner-required — the variants are user-visible (3 vs 4 vs 6 leading characters); picking one is a product decision |
+| AG-009 | Rust duplication | Six secret masks with two divergent head formats (`accounts`, `keyvault`, `login_accounts`, `cursor_accounts`, `antigravity_accounts`, `codex_accounts`). | One leaf mask module; keep the vault's 6-head form as a named variant. | Low | done — one algorithm with three named policies (`mask_api_key` 3-head, `mask_login_token` 4-head, `mask_vault_key` 6-head); login/codex tokens now show 4 head chars instead of only a tail |
 | AG-010 | Rust duplication | Atomic JSON write was hand-rolled in 13 modules with different failure behaviour. | Canonical writer in a leaf state-file module; migrate callers, keep the fault-injection seam. | Medium | done — `state_file.rs` is the only atomic writer (bytes/JSON/private variants), all 20 hand-rolled sites migrated, guard rejects new ones |
 | AG-011 | Module cycle | `accounts <-> secretstore`, `keyvault <-> search_keys`, `httpapi <-> limits`. | Move the shared primitives down first (JSON store, mask/id, sanitize_text), then delete the upward edges. | Medium | done — all three edges removed and guarded |
 | AG-016 | Module cycle | `limits` imported `httpapi::sanitize_text`; `search_keys` imported `keyvault::{mask_key, entry_id}`. | Leaf modules `text_scrub` and `secret_identity`; both sides import the leaf; guard the two edges. | Low | done |
@@ -24,12 +24,6 @@ Only batches that can be verified on this workstation enter `in-progress`.
 
 ## Owner decisions / deliberately deferred
 
-- **AG-009** — six secret masks with different visible head lengths. Unifying
-  changes what the user sees; waiting on the owner.
-- **Dead contract skeletons** — `src-tauri/src/error.rs` (structured
-  `AppError`) and `src-tauri/src/fetch_strategy.rs` (fetch-failure semantics)
-  have no production callers. They are deliberate design notes, so deleting
-  them is an owner decision rather than a mechanical cleanup.
 - **AG-003 continuation** — `src/main.ts` is still the composition root. The
   low-coupling leaves are extracted (tooltips, liquid glass); the remaining
   large sections (first-run detection, account panels, settings, usage

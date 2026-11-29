@@ -218,17 +218,6 @@ pub fn card_id_for_account(family: &str, account: &LoginAccount) -> String {
     crate::identity::stable_card_id(family, b"pane-account-id-v1\0", &material)
 }
 
-/// "…abcd" style mask: recognizable tail, never the whole token.
-pub fn mask_token(token: &str) -> String {
-    let token = token.trim();
-    let chars: Vec<char> = token.chars().collect();
-    if chars.len() < 4 {
-        return "…".into();
-    }
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    format!("…{tail}")
-}
-
 /// account_list rows for one login-backed family — the same {id, label,
 /// email, maskedKey} shape the API-key lane emits, so the frontend treats
 /// both stores identically. Regression guard for the 2026-10-12 bug:
@@ -254,7 +243,7 @@ pub fn account_rows(family: &str, logins: &[LoginAccount]) -> Vec<Value> {
                     login.label.clone()
                 },
                 "email": login.email,
-                "maskedKey": mask_token(&login.access_token),
+                "maskedKey": crate::secret_identity::mask_login_token(&login.access_token),
                 "baseUrl": Value::Null,
             })
         })
@@ -546,12 +535,6 @@ mod tests {
     }
 
     #[test]
-    fn mask_keeps_only_a_tail() {
-        assert_eq!(mask_token("gho_abcdefgh"), "…efgh");
-        assert_eq!(mask_token("ab"), "…");
-    }
-
-    #[test]
     fn account_rows_serve_every_login_family_from_the_login_store() {
         // The 2026-10-12 bug: account_list had no login-store branch, so a
         // scanned WorkBuddy login never reached the frontend (its empty
@@ -561,7 +544,7 @@ mod tests {
             assert_eq!(rows.len(), 1, "{family}");
             assert_eq!(rows[0]["id"], serde_json::json!(card_id_for_account(family, &account("42", "Named"))));
             assert_eq!(rows[0]["label"], "Named");
-            assert_eq!(rows[0]["maskedKey"], "…alue"); // gho_token_value
+            assert_eq!(rows[0]["maskedKey"], "gho_…alue"); // gho_token_value, 4-char policy
             assert!(rows[0]["baseUrl"].is_null(), "{family}");
         }
         // Empty label falls back to the email, then the display name —

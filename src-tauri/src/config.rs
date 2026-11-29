@@ -48,12 +48,18 @@ pub(crate) fn load_config_from(dir: &Path) -> Value {
     match parse_config_file(&path) {
         Ok(cfg) => cfg,
         Err(e) => {
-            note_config_error(dir, &format!("config.json unreadable ({e}) — trying backup"));
+            note_config_error(
+                dir,
+                &format!("config.json unreadable ({e}) — trying backup"),
+            );
             let backup = dir.join("config.json.bak");
             match parse_config_file(&backup) {
                 Ok(cfg) => cfg,
                 Err(e2) => {
-                    note_config_error(dir, &format!("config.json.bak also failed ({e2}) — defaults"));
+                    note_config_error(
+                        dir,
+                        &format!("config.json.bak also failed ({e2}) — defaults"),
+                    );
                     json!({})
                 }
             }
@@ -70,9 +76,7 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     // (upgrade path — the picker must never appear), a layout-less one is
     // brand new (the picker shows once). Computed BEFORE the layout key is
     // defaulted below, so it reflects what the user's file actually held.
-    let already_set_up = cfg
-        .get("layout")
-        .is_some_and(|l| !l.is_null());
+    let already_set_up = cfg.get("layout").is_some_and(|l| !l.is_null());
     let obj = cfg.as_object_mut().unwrap();
     // Out-of-the-box experience: 5-min refresh, all three quota alerts on,
     // dark + compact. (Autostart defaults on in setup; tray icon defaults
@@ -122,7 +126,8 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     obj.entry("shortcutBindings").or_insert(json!({}));
     // One-shot marker: an empty override map after migration is a real user
     // state and must not re-import localShortcuts on the next launch.
-    obj.entry("shortcutBindingsMigrated").or_insert(json!(false));
+    obj.entry("shortcutBindingsMigrated")
+        .or_insert(json!(false));
     obj.entry("proxy")
         .or_insert(json!({ "enabled": false, "url": "" }));
     obj.entry("showTotalSpend").or_insert(json!(true));
@@ -212,7 +217,8 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     obj.entry("popoverPos").or_insert(Value::Null);
     // Which popover surface was open when it was dismissed: the next
     // summon lands back on it instead of the card list.
-    obj.entry("lastView").or_insert(json!({ "kind": "main", "id": null }));
+    obj.entry("lastView")
+        .or_insert(json!({ "kind": "main", "id": null }));
     cfg
 }
 
@@ -309,10 +315,6 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     "lastView",
 ];
 
-/// Providers hidden by default on a fresh install: everything outside the
-/// mainstream subscriptions (Claude / Codex / Cursor / Grok / GLM / MiniMax /
-/// Antigravity / Kimi). They stay one toggle away in Customize.
-
 static CONFIG_WRITE: Mutex<()> = Mutex::new(());
 
 fn apply_config_patch(cfg: &mut Value, patch: &Value) {
@@ -356,8 +358,7 @@ pub(crate) fn persist_config_in(dir: &Path, cfg: &Value) -> Result<(), String> {
         let _ = std::fs::copy(&path, dir.join("config.json.bak"));
     }
     let raw = serde_json::to_string_pretty(cfg).unwrap_or_default();
-    crate::state_file::write_json_atomic(&path, raw)
-        .map_err(|e| format!("replace config: {e}"))
+    crate::state_file::write_json_atomic(&path, raw).map_err(|e| format!("replace config: {e}"))
 }
 
 pub(crate) fn set_config_in(dir: &Path, patch: Value) -> Result<Value, String> {

@@ -140,7 +140,7 @@ fn rows_for(keys: &[SearchKey], service: &str) -> Vec<(String, String)> {
         .filter(|k| k.service.eq_ignore_ascii_case(service.trim()))
         .map(|k| {
             let label = if k.label.trim().is_empty() {
-                crate::secret_identity::mask_key(&k.key)
+                crate::secret_identity::mask_vault_key(&k.key)
             } else {
                 k.label.clone()
             };

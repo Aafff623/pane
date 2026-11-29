@@ -40,7 +40,10 @@ pub async fn cursor_oauth_poll(login_id: String) -> cursor_oauth::CursorOAuthPol
     if let Some(account) = poll.account.take() {
         let id = cursor_accounts::card_id_for_account(&account);
         let mut accounts = cursor_accounts::load_accounts();
-        if accounts.iter().any(|a| cursor_accounts::card_id_for_account(a) == id) {
+        if accounts
+            .iter()
+            .any(|a| cursor_accounts::card_id_for_account(a) == id)
+        {
             poll.error = Some("该 Cursor 账号已存在".into());
         } else {
             accounts.push(account);

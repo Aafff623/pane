@@ -19,10 +19,9 @@ use crate::{
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn is_extra_account_card_id(id: &str) -> bool {
-    id.split_once('@')
-        .is_some_and(|(family, fingerprint)| {
-            !fingerprint.is_empty() && provider_catalog::supports_extra_accounts(family)
-        })
+    id.split_once('@').is_some_and(|(family, fingerprint)| {
+        !fingerprint.is_empty() && provider_catalog::supports_extra_accounts(family)
+    })
 }
 
 pub(crate) fn configured_card_ids() -> HashSet<String> {

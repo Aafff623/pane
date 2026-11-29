@@ -27,7 +27,7 @@ use base64::Engine;
 use rand_core::{OsRng, RngCore};
 use serde_json::Value;
 
-use crate::secret_identity::{entry_id, mask_key};
+use crate::secret_identity::{entry_id, mask_vault_key};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -75,7 +75,7 @@ struct SealedEntry {
     label: String,
     #[serde(default)]
     note: String,
-    /// Pre-computed `mask_key` of the plaintext so the locked listing can
+    /// Pre-computed `mask_vault_key` of the plaintext so the locked listing can
     /// still show the `sk-abc…wxyz` preview without the session key.
     masked: String,
     #[serde(default)]
@@ -595,7 +595,7 @@ fn seal_entry(key: &[u8; 32], e: &VaultEntry) -> Result<SealedEntry, String> {
         service: e.service.clone(),
         label: e.label.clone(),
         note: e.note.clone(),
-        masked: mask_key(&e.key),
+        masked: mask_vault_key(&e.key),
         created_at: e.created_at,
         nonce_b64,
         sealed_b64,
@@ -857,7 +857,7 @@ fn search_key_rows() -> Vec<VaultRow> {
     crate::search_keys::list()
         .into_iter()
         .map(|k| VaultRow {
-            masked: mask_key(&k.key),
+            masked: mask_vault_key(&k.key),
             id: k.id,
             service: k.service,
             label: k.label,
@@ -896,7 +896,7 @@ fn vault_rows() -> Result<Vec<VaultRow>, String> {
 }
 
 fn row_from_plain(e: VaultEntry) -> VaultRow {
-    VaultRow { masked: mask_key(&e.key), id: e.id, service: e.service, label: e.label, note: e.note }
+    VaultRow { masked: mask_vault_key(&e.key), id: e.id, service: e.service, label: e.label, note: e.note }
 }
 
 fn row_from_sealed(e: &SealedEntry) -> VaultRow {
@@ -1593,8 +1593,8 @@ mod tests {
     fn vault_rows_always_mask() {
         let mut v = Vec::new();
         upsert(&mut v, "svc", "l", "sk-verylongsecretkey1234", "n");
-        assert!(mask_key(&v[0].key).starts_with("sk-ver"));
-        assert!(!mask_key(&v[0].key).contains("secret"));
+        assert!(mask_vault_key(&v[0].key).starts_with("sk-ver"));
+        assert!(!mask_vault_key(&v[0].key).contains("secret"));
     }
 
     #[test]
@@ -1605,7 +1605,7 @@ mod tests {
         assert_eq!(file.entries.len(), 2);
         for (sealed, plain) in file.entries.iter().zip(sample().iter()) {
             assert_eq!(open_entry(&key, sealed).unwrap(), plain.key);
-            assert_eq!(sealed.masked, mask_key(&plain.key));
+            assert_eq!(sealed.masked, mask_vault_key(&plain.key));
             assert_eq!(sealed.note, plain.note);
         }
         let _ = std::fs::remove_file(&path);
