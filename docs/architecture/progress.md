@@ -2,6 +2,22 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## AG-015 — Liquid-glass lens leaves main.ts (2026-11-29)
+
+- Problem: the SDF displacement map, the canvas encoding, the `ResizeObserver`
+  wiring and the settings toggle were one block inside `main.ts`; the map
+  could not be tested without a canvas.
+- Change: `src/liquidGlass.ts` owns `lensField` (pure RGBA bytes),
+  `generateLensMap` (canvas adapter), `applyLens` and `applyGlass(enabled)`.
+  `applyGlass` takes the boolean instead of reading `config`, so the
+  `.then(applyGlass)` call site that used to receive a promise value is gone.
+  `main.ts` −116 lines.
+- Evidence: new `tests/liquid-glass.test.mjs` (4 vectors: RGBA shape/alpha,
+  flat center, four rim directions, determinism); frontend suite **322
+  passed**; `pnpm build` passes; demo bundle rebuilt and site tests 9 pass.
+- Not verified here: the rendered refraction is visual; owner UI acceptance
+  still applies.
+
 ## AG-005 — Import direction is machine-checked (2026-11-29)
 
 - Problem: nothing stopped a leaf module (`src/ui/*`, `src/settings/*`, any

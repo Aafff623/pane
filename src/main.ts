@@ -92,6 +92,7 @@ import { credentialFailure, credentialFinality, accountFormReady, enabledAccount
 import { keyAvailabilityCounts, keyAvailabilityRows, keyAvailabilitySummary, overviewFoldCount } from "./keyAvailability";
 import { loadFontPacks, fontPackFamilies, mountFontPackManager } from "./fontPacks";
 import { decorateInkSkin, clearInkSkin, ensureInkDefs } from "./inkEffects";
+import { applyGlass } from "./liquidGlass";
 import { postIcon } from "./skinIcons";
 import { renderSection } from "./settings/section";
 import { renderItem as renderSettingItem } from "./settings/item";
@@ -1856,7 +1857,7 @@ async function reloadConfigFromBackend(force = false): Promise<void> {
   syncSettingsControls();
   if (!IS_PANEL_FORM) scheduleAutoRefresh();
   applyAppearance();
-  applyGlass();
+  applyGlass(config.glassEffects !== false);
   applyReduceMotion();
   applySkin();
   renderSkinShopIfVisible();
@@ -10832,80 +10833,6 @@ function maybeStartOnboarding(): boolean {
   return true;
 }
 
-// ---------------------------------------------------------------------------
-// Liquid glass lens (prasen.dev original). A rounded-rect signed-distance
-// field drives the displacement map, so refraction is concentrated at the
-// rim while the center stays optically flat — like iOS Liquid Glass.
-// ---------------------------------------------------------------------------
-
-function generateLensMap(w: number, h: number): string | null {
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-  const img = ctx.createImageData(w, h);
-  const data = img.data;
-  const cx = w / 2;
-  const cy = h / 2;
-  const radius = Math.min(w, h) / 2;
-  const halfW = Math.max(w / 2 - radius, 0);
-  const halfH = Math.max(h / 2 - radius, 0);
-  const rim = 1.1 * radius; // bend zone width, measured inward from the edge
-  let i = 0;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const ax = x + 0.5 - cx;
-      const ay = y + 0.5 - cy;
-      const px = Math.abs(ax) - halfW;
-      const py = Math.abs(ay) - halfH;
-      const sdf =
-        Math.min(Math.max(px, py), 0) + Math.hypot(Math.max(px, 0), Math.max(py, 0)) - radius;
-      let g = 0;
-      if (sdf > -rim) {
-        const e = Math.min(Math.max(1 + sdf / rim, 0), 1);
-        g = e * e * (3 - 2 * e); // smoothstep toward the edge
-      }
-      data[i++] = Math.round(128 + (ax / (w / 2)) * g * 110);
-      data[i++] = Math.round(128 + (ay / (h / 2)) * g * 110);
-      data[i++] = 128;
-      data[i++] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  return canvas.toDataURL();
-}
-
-function applyLens(el: HTMLElement | null, filterId: string, imgId: string): void {
-  if (!el) return;
-  const w = 4 * Math.round(el.offsetWidth / 4);
-  const h = 4 * Math.round(el.offsetHeight / 4);
-  if (w < 8 || h < 8) return;
-  const filter = document.getElementById(filterId);
-  const img = document.getElementById(imgId);
-  const map = generateLensMap(w, h);
-  if (!filter || !img || !map) return;
-  filter.setAttribute("width", String(w));
-  filter.setAttribute("height", String(h));
-  img.setAttribute("width", String(w));
-  img.setAttribute("height", String(h));
-  img.setAttribute("href", map);
-  const f = `url(#${filterId}) blur(2px) saturate(1.8) brightness(1.04)`;
-  el.style.backdropFilter = f;
-  (el.style as unknown as Record<string, string>).webkitBackdropFilter = f;
-}
-
-/// "Liquid glass effects" off swaps the SDF refraction + backdrop blurs
-/// for flat surfaces (body.no-glass CSS overrides win over the inline
-/// styles applyLens sets). The expensive displacement filters then never
-/// run — the fix for laptops where the popover animates below 60 fps.
-function applyGlass(): void {
-  document.body.classList.toggle("no-glass", config.glassEffects === false);
-  // Lens init is skipped entirely while glass is off — build the maps the
-  // first time the user turns it on.
-  if (config.glassEffects !== false && !lensReady) initLiquidLens();
-}
-
 function reduceMotion(): boolean {
   return (
     config.reduceAnimations === true ||
@@ -11056,43 +10983,6 @@ function focusNavigationTarget(selector: string | HTMLElement, scrollerSelector:
 
 function applyReduceMotion(): void {
   document.body.classList.toggle("reduce-anim", config.reduceAnimations === true);
-}
-
-let lensReady = false;
-
-function initLiquidLens(): void {
-  if (config.glassEffects === false || lensReady) return;
-  lensReady = true;
-  const surfaces: [string, string, HTMLElement | null][] = [
-    // The provider rail is intentionally solid; keep the lens only on the
-    // footer surface where the glass treatment remains useful.
-    ["lens-footer", "lens-map-footer", document.querySelector(".main-col footer")],
-  ];
-  for (const [filterId, imgId, el] of surfaces) {
-    if (!el) continue;
-    applyLens(el, filterId, imgId);
-    new ResizeObserver(() => applyLens(el, filterId, imgId)).observe(el);
-  }
-
-  // Panel header bars (Customize / Settings) share one lens sized to the
-  // window width. Applied through a CSS variable so re-rendered bars keep
-  // the effect without JS re-application.
-  const w = 4 * Math.round(window.innerWidth / 4);
-  const h = 44;
-  const filter = document.getElementById("lens-bar");
-  const img = document.getElementById("lens-map-bar");
-  const map = generateLensMap(w, h);
-  if (filter && img && map) {
-    filter.setAttribute("width", String(w));
-    filter.setAttribute("height", String(h));
-    img.setAttribute("width", String(w));
-    img.setAttribute("height", String(h));
-    img.setAttribute("href", map);
-    document.documentElement.style.setProperty(
-      "--bar-filter",
-      "url(#lens-bar) blur(2px) saturate(1.8) brightness(1.04)",
-    );
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -20601,9 +20491,9 @@ async function initSettings(): Promise<void> {
   const glass = document.querySelector<HTMLInputElement>("#glass")!;
   glass.checked = config.glassEffects !== false;
   glass.addEventListener("change", () => {
-    void patchConfig({ glassEffects: glass.checked }).then(applyGlass);
+    void patchConfig({ glassEffects: glass.checked }).then(() => applyGlass(glass.checked));
   });
-  applyGlass();
+  applyGlass(config.glassEffects !== false);
 
   const reduceAnim = document.querySelector<HTMLInputElement>("#reduce-anim")!;
   reduceAnim.checked = config.reduceAnimations === true;
@@ -20848,7 +20738,7 @@ async function resetAllSettings(): Promise<void> {
   syncSettingsControls();
   scheduleAutoRefresh();
   applyAppearance();
-  applyGlass();
+  applyGlass(config.glassEffects !== false);
   applyReduceMotion();
   void forceUsageRefreshAttempt(false).then(requestTraySync);
 }
@@ -24089,7 +23979,7 @@ window.addEventListener("DOMContentLoaded", () => {
   setupTrailScroll();
   setupTooltips(currentUiScale);
   setupHelpTips(currentUiScale);
-  // No lens init here: applyGlass() (via initSettings, after the saved
+  // No lens init here: applyGlass (via initSettings, after the saved
   // config arrives) owns it — a fixed timer raced the config load and
   // built the maps even for users who turned glass off.
   // One capture dispatcher for every configurable command (#64-02). Modal
