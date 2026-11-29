@@ -2,6 +2,31 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## AG-012 — One config reader: config.rs (2026-11-29)
+
+- Problem: `lib.rs` owned the whole config store (defaults, key allowlist,
+  patch validation, atomic persist) while `providers/mod.rs` (two functions),
+  `httpapi.rs` and `wsl.rs` re-parsed `config.json` themselves — four copies
+  of BOM handling and the backup fallback, and httpapi had its own
+  `refresh_minutes` with different zero handling.
+- Change: `src-tauri/src/config.rs` owns `load_config_from`,
+  `config_with_defaults`, `CONFIG_KEYS`, `apply_config_patch`,
+  `persist_config_in`, `set_config_in` and `refresh_minutes_from`. It is
+  directory-parameterized so it never calls `providers` (the composition root
+  binds the real directory). The three external readers now call
+  `config::load_config_from`; httpapi's local reader and refresh-minutes copy
+  are deleted (0 now clamps to the same 1 minute everywhere).
+- Kept in lib.rs: the commands (`get_config`, `set_config`), the
+  `load_config`/`set_config_inner` directory bindings, and the tray-locale
+  side effect — those are composition-root responsibilities.
+- Gate: `parse-tests/src/config_consistency.rs` now reads `config.rs`;
+  `architecture-rules.mjs` rejects `config_dir().join("config.json")` outside
+  `config.rs` (other apps' configs and temp fixtures excluded).
+- Evidence: config-consistency gate 4/4; MSVC check; app test build compiles;
+  harness serial **1254 passed / 0 failed / 21 ignored**; the app-only config
+  concurrency test runs against the extracted store.
+- Remaining: AG-013 (three account-enumeration implementations).
+
 ## AG-010b — One atomic writer for every state file (2026-11-29)
 
 - Problem: after AG-010a the account family used `state_file`, but ~20 other

@@ -15,12 +15,8 @@ pub enum WslMode {
 }
 
 pub fn mode() -> WslMode {
-    let cfg: serde_json::Value = std::fs::read_to_string(
-        crate::providers::config_dir().join("config.json"),
-    )
-    .ok()
-    .and_then(|raw| serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok())
-    .unwrap_or_default();
+    let cfg: serde_json::Value =
+        crate::config::load_config_from(&crate::providers::config_dir());
     let raw = cfg
         .pointer("/spend/wsl_mode")
         .or_else(|| cfg.get("wslMode"))

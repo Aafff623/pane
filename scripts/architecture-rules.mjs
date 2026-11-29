@@ -93,6 +93,18 @@ export function atomicWriteViolations(relFile, source) {
     : [];
 }
 
+/// `config.rs` is the one reader of *Pane's* config.json. A direct
+/// `config_dir().join("config.json")` elsewhere re-implements BOM handling,
+/// the backup fallback and the error log. Other apps' config files
+/// (cc-switch, ZCode, Shandianshuo) and temp-dir test fixtures are not this
+/// rule's business.
+export function configReaderViolations(relFile, source) {
+  if (relFile.replace(/\\/g, "/").endsWith("config.rs")) return [];
+  return /config_dir\(\)\s*\.\s*join\(\s*"config\.json"/.test(source)
+    ? [`${relFile}: reads Pane config.json directly; use crate::config::load_config_from`]
+    : [];
+}
+
 function filesUnder(relDir, extensions) {
   const out = [];
   const walk = (dir) => {
@@ -124,7 +136,9 @@ export function checkRules() {
     problems.push(...rustEdgeViolations(edge.file, source));
   }
   for (const file of filesUnder("src-tauri/src", [".rs"])) {
-    problems.push(...atomicWriteViolations(file, fs.readFileSync(path.join(ROOT, file), "utf8")));
+    const source = fs.readFileSync(path.join(ROOT, file), "utf8");
+    problems.push(...atomicWriteViolations(file, source));
+    problems.push(...configReaderViolations(file, source));
   }
   return problems;
 }

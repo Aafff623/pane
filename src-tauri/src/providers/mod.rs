@@ -340,8 +340,7 @@ impl Snapshot {
 /// Optional outbound proxy from config.json `proxy: { enabled, url }`.
 /// Re-read for each client lookup; loopback requests stay direct.
 pub(crate) fn configured_proxy_url() -> Option<String> {
-    let cfg: serde_json::Value = std::fs::read_to_string(config_dir().join("config.json"))
-        .ok().and_then(|raw| serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok())?;
+    let cfg: serde_json::Value = crate::config::load_config_from(&config_dir());
     let proxy = cfg.get("proxy")?;
     if !proxy.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(false) {
         return None;
@@ -804,13 +803,7 @@ pub(crate) fn account_scan_roots() -> Vec<std::path::PathBuf> {
 /// must not make network calls — including a folded-in wallet fetch that
 /// lives on another card (Kimi Code's Moonshot API bar).
 pub fn provider_disabled(id: &str) -> bool {
-    let Ok(raw) = std::fs::read_to_string(config_dir().join("config.json")) else {
-        return false;
-    };
-    let Ok(cfg) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}'))
-    else {
-        return false;
-    };
+    let cfg = crate::config::load_config_from(&config_dir());
     let disabled = cfg
         .get("disabled")
         .and_then(serde_json::Value::as_array)

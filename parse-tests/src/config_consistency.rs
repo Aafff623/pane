@@ -2,7 +2,7 @@
 //!
 //! The frontend sends every key in `FRONTEND_CONFIG_KEYS` (src/main.ts) to
 //! `set_config`; Rust silently drops anything missing from `CONFIG_KEYS`
-//! (src-tauri/src/lib.rs) with only a log line. That drift made the
+//! (src-tauri/src/config.rs) with only a log line. That drift made the
 //! "5 小时窗口即将重置" toggle a no-op — the switch rendered, the save was
 //! discarded, and nothing failed. This gate reads both sources from disk so
 //! the next drift fails `cargo test` instead of shipping.
@@ -10,7 +10,7 @@
 #[cfg(test)]
 mod tests {
     const TS_MAIN: &str = include_str!("../../src/main.ts");
-    const RS_LIB: &str = include_str!("../../src-tauri/src/lib.rs");
+    const RS_CONFIG: &str = include_str!("../../src-tauri/src/config.rs");
 
     /// Frontend keys Rust intentionally refuses: `set_config` is not their
     /// write path (a dedicated command or a Rust-side seed owns them).
@@ -40,7 +40,7 @@ mod tests {
     }
 
     fn rust_keys() -> Vec<String> {
-        parse_key_list(RS_LIB, "const CONFIG_KEYS: &[&str] = &[")
+        parse_key_list(RS_CONFIG, "pub(crate) const CONFIG_KEYS: &[&str] = &[")
     }
 
     fn missing_keys(frontend: &[String], rust: &[String]) -> Vec<String> {
@@ -120,11 +120,11 @@ mod tests {
         );
 
         assert!(
-            RS_LIB.contains("obj.entry(\"refreshMinutes\").or_insert(json!(5));"),
+            RS_CONFIG.contains("obj.entry(\"refreshMinutes\").or_insert(json!(5));"),
             "config_with_defaults must seed refreshMinutes = {REFRESH_DEFAULT}"
         );
-        let fallback = RS_LIB
-            .split("fn refresh_minutes_from")
+        let fallback = RS_CONFIG
+            .split("pub(crate) fn refresh_minutes_from")
             .nth(1)
             .expect("refresh_minutes_from exists");
         let fallback = &fallback[..fallback.find('}').expect("function body ends")];

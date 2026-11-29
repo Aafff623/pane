@@ -45,6 +45,7 @@ mod windsurf_login;
 mod oauth;
 mod oauth_util;
 mod platform;
+mod config;
 mod state_file;
 mod secret_identity;
 mod text_scrub;
@@ -70,7 +71,7 @@ mod rtk_savings;
 use platform::{hide_window_border, screen_is_being_shared};
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -85,6 +86,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, WindowEvent,
 };
+use config::*;
 use provider_catalog::family_of;
 use provider_dispatch::{account_snapshot, key_snapshot_for};
 use snapshot_store::{CachedSnap, FailState, SNAPSHOT_CACHE_MS,
@@ -94,214 +96,8 @@ use snapshot_store::{CachedSnap, FailState, SNAPSHOT_CACHE_MS,
 // App settings, stored at %APPDATA%\Pane\config.json
 // ---------------------------------------------------------------------------
 
-fn config_path_in(dir: &Path) -> PathBuf {
-    dir.join("config.json")
-}
-
-/// A parse failure here once silently reset all settings to defaults, so
-/// failures are now logged durably and the last good copy is used instead.
-fn note_config_error(context: &str) {
-    let line = format!(
-        "{} {}\r\n",
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
-        context
-    );
-    let path = providers::config_dir().join("config-error.log");
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = f.write_all(line.as_bytes());
-    }
-    eprintln!("[pane] {context}");
-}
-
-fn parse_config_file(path: &PathBuf) -> Result<Value, String> {
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
-    // Tolerate a UTF-8 BOM (Notepad and PowerShell 5.1 both write one).
-    serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| format!("parse: {e}"))
-}
-
 fn load_config() -> Value {
-    load_config_from(&providers::config_dir())
-}
-
-fn load_config_from(dir: &Path) -> Value {
-    let path = config_path_in(dir);
-    if !path.exists() {
-        return json!({});
-    }
-    match parse_config_file(&path) {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            note_config_error(&format!("config.json unreadable ({e}) — trying backup"));
-            let backup = dir.join("config.json.bak");
-            match parse_config_file(&backup) {
-                Ok(cfg) => cfg,
-                Err(e2) => {
-                    note_config_error(&format!("config.json.bak also failed ({e2}) — defaults"));
-                    json!({})
-                }
-            }
-        }
-    }
-}
-
-fn config_with_defaults(mut cfg: Value) -> Value {
-    if !cfg.is_object() {
-        cfg = json!({});
-    }
-    // Whether this install already has a layout decides the first-run
-    // detection default: an install with a layout has been set up before
-    // (upgrade path — the picker must never appear), a layout-less one is
-    // brand new (the picker shows once). Computed BEFORE the layout key is
-    // defaulted below, so it reflects what the user's file actually held.
-    let already_set_up = cfg
-        .get("layout")
-        .is_some_and(|l| !l.is_null());
-    let obj = cfg.as_object_mut().unwrap();
-    // Out-of-the-box experience: 5-min refresh, all three quota alerts on,
-    // dark + compact. (Autostart defaults on in setup; tray icon defaults
-    // to Auto via pinned = null.)
-    obj.entry("refreshMinutes").or_insert(json!(5));
-    // Fresh installs start lean: mainstream subscriptions visible, niche
-    // vendors wait disabled in Customize until the user enables them.
-    // Existing configs already carry their own list — entry() never
-    // overwrites it.
-    obj.entry("disabled")
-        .or_insert(json!(provider_catalog::default_disabled_families()));
-    obj.entry("pinned").or_insert(Value::Null);
-    obj.entry("trayProviders").or_insert(json!([]));
-    obj.entry("notifyAlmostOut").or_insert(json!(true));
-    obj.entry("notifyCuttingClose").or_insert(json!(true));
-    obj.entry("notifyWillRunOut").or_insert(json!(true));
-    // 5-hour windows announce themselves when an hour or less remains.
-    obj.entry("notifyResetSoon").or_insert(json!(true));
-    obj.entry("spendTab").or_insert(json!("today"));
-    obj.entry("overviewTab").or_insert(json!("5h"));
-    obj.entry("overviewCategory").or_insert(json!("coding"));
-    obj.entry("categoryOverrides").or_insert(json!({}));
-    obj.entry("spendMetric").or_insert(json!("cost"));
-    obj.entry("spendGrouping").or_insert(json!("tool"));
-    // Cost view folds sub-threshold providers into "Others"; this lifts it.
-    obj.entry("spendShowAll").or_insert(json!(false));
-    obj.entry("overviewStyle").or_insert(json!("bars"));
-    // Bar convention: "used" keeps the original used-fills-up look.
-    obj.entry("meterMode").or_insert(json!("used"));
-    obj.entry("resetExact").or_insert(json!(false));
-    obj.entry("timeFormat").or_insert(json!("auto"));
-    obj.entry("layout").or_insert(Value::Null);
-    obj.entry("appearance").or_insert(json!("dark"));
-    obj.entry("density").or_insert(json!("compact"));
-    // Empty = stock UI font stack; a family name replaces only the head of it.
-    obj.entry("uiFont").or_insert(json!(""));
-    obj.entry("uiFontCjk").or_insert(json!(""));
-    obj.entry("uiFontPromptVersion").or_insert(json!(""));
-    obj.entry("configNoticeVersion").or_insert(json!(""));
-    obj.entry("glassEffects").or_insert(json!(true));
-    obj.entry("shortcut").or_insert(json!("Alt+2"));
-    obj.entry("categoryShortcut").or_insert(json!("Shift+1"));
-    obj.entry("localShortcuts").or_insert(json!({}));
-    // Multi-binding command overrides (#64-02): id -> array. An explicit
-    // empty array means the user cleared the row and must NOT fall back to
-    // the default; absence means "use defaults".
-    obj.entry("shortcutBindings").or_insert(json!({}));
-    // One-shot marker: an empty override map after migration is a real user
-    // state and must not re-import localShortcuts on the next launch.
-    obj.entry("shortcutBindingsMigrated").or_insert(json!(false));
-    obj.entry("proxy")
-        .or_insert(json!({ "enabled": false, "url": "" }));
-    obj.entry("showTotalSpend").or_insert(json!(true));
-    obj.entry("welcomeDismissed").or_insert(json!(false));
-    // First-run spotlight tour: false until the user finishes or skips it
-    // (or replays it from Settings). Frontend-owned; seeded here so the
-    // key survives a config rewrite and the Settings row reads a real value.
-    obj.entry("tourSeen").or_insert(json!(false));
-    obj.entry("tourPending").or_insert(json!(false));
-    // First-run three-step guide (ZCode borrow, #64-01). Two booleans keep
-    // "finished" and "dismissed" distinct, so Settings can offer a replay
-    // without asking a returning user again.
-    obj.entry("onboardingSeen").or_insert(json!(false));
-    obj.entry("onboardingDismissed").or_insert(json!(false));
-    // Anonymous Statuspage attribution for failed/stale cards (#70).
-    obj.entry("upstreamStatusProbe").or_insert(json!(true));
-    // Empty = "never recorded": the frontend uses it to tell a fresh
-    // install (no What's-new popup) from an update (popup with the notes).
-    obj.entry("lastSeenVersion").or_insert(json!(""));
-    obj.entry("reduceAnimations").or_insert(json!(false));
-    obj.entry("jumpAnimation").or_insert(json!("smooth"));
-    obj.entry("hideUsageWhileSharing").or_insert(json!(false));
-    obj.entry("showTrend").or_insert(json!(true));
-    obj.entry("locale").or_insert(json!("auto"));
-    // Dual-form: "floating" (tray popover) stays the default; "panel" is the
-    // large settings panel window. silentStart is stored-only for now —
-    // the popover already launches hidden, so the flag carries no extra
-    // behavior until the panel form learns auto-open-at-login semantics.
-    obj.entry("windowForm").or_insert(json!("floating"));
-    obj.entry("windowResizeEnabled").or_insert(json!(true));
-    obj.entry("popoverSize").or_insert(Value::Null);
-    popover_geometry::migrate_scale_settings(obj);
-    obj.entry("windowScale").or_insert(json!(1.0));
-    obj.entry("uiTextSize").or_insert(json!("small"));
-    obj.entry("codeFont").or_insert(json!(""));
-    obj.entry("codeFontWeight").or_insert(json!("400"));
-    obj.entry("colorblindMode").or_insert(json!(false));
-    obj.entry("silentStart").or_insert(json!(false));
-    // Board cleanliness: bare "no credentials" cards fold into one collapsed
-    // section instead of flooding the dashboard (issue: fresh/legacy configs
-    // with an effectively empty disabled list show 50+ dead cards). Stays a
-    // user toggle in Settings → General.
-    obj.entry("hideUnconfigured").or_insert(json!(true));
-    // First-run detection: marked once the user has walked the
-    // "detected providers" picker (or dismissed it — dismissals count, the
-    // defaults apply). The picker itself runs in the frontend; this key
-    // only records that it is done, so it never shows twice. An install
-    // that already had a layout predates the picker → starts marked done.
-    obj.entry("setupPicked").or_insert(json!(already_set_up));
-    // Version the detection picker last ran at. Empty on installs that
-    // predate the upgrade pass; the frontend compares it with the running
-    // version to decide whether the board needs a re-pick.
-    obj.entry("setupPickedVersion").or_insert(json!(""));
-    // Startup splash: on by default; lastStartupBootId is the boot session
-    // it last played in (null = never). Seeded here so a frontend config
-    // write can never drop the gate.
-    obj.entry("startupAnimation").or_insert(json!(true));
-    obj.entry("lastStartupBootId").or_insert(Value::Null);
-    // Overview: multi-account families the user expanded (absent = folded
-    // to the main account's ring/bar plus the N/M count).
-    obj.entry("overviewExpanded").or_insert(json!([]));
-    // Experimental features gate (skin market lives here): off means the
-    // entry points don't even render.
-    obj.entry("experimentalFeatures").or_insert(json!(false));
-    // Spend-card lightning tiers: null = built-in (100M/250M/500M per day);
-    // an object {medium, high, max} overrides the daily thresholds.
-    obj.entry("spendIconTiers").or_insert(Value::Null);
-    // Category chips: off = single compact row; on = full two-row grid (3 per row, 6 max + … board).
-    obj.entry("overviewCatFull").or_insert(json!(false));
-    // Dashboard memory: where the card list was scrolled to when the
-    // popover was last dismissed (0 = top).
-    obj.entry("mainScrollTop").or_insert(json!(0));
-    // Qoder CN daily benefit check-in: OFF by default — it performs a write
-    // (claim) on the user's account, so it only runs when explicitly asked.
-    obj.entry("qoderCheckin").or_insert(json!(false));
-    // Providers the user deleted from Customize: filtered out of the
-    // drawer's list entirely (never offered as re-enable rows). Removal
-    // also disables them, so they vanish from dashboards/tray; the drawer
-    // footer offers restore.
-    obj.entry("removedProviders").or_insert(json!([]));
-    // Popover window chrome: pin (always-on-top) and the position lock.
-    // Locked is the default — the popover is centered on every summon and
-    // cannot be dragged. Unlocked, the user drags it anywhere and the
-    // position survives dismissals.
-    obj.entry("popoverPin").or_insert(json!(false));
-    obj.entry("popoverLock").or_insert(json!(true));
-    obj.entry("popoverPos").or_insert(Value::Null);
-    // Which popover surface was open when it was dismissed: the next
-    // summon lands back on it instead of the card list.
-    obj.entry("lastView").or_insert(json!({ "kind": "main", "id": null }));
-    cfg
+    config::load_config_from(&providers::config_dir())
 }
 
 #[tauri::command]
@@ -340,160 +136,9 @@ fn get_config() -> Value {
 /// Every key config.json may hold — the same set config_with_defaults seeds.
 /// set_config drops anything else so a compromised frontend can't stash
 /// arbitrary data in the config file.
-const CONFIG_KEYS: &[&str] = &[
-    // Migration marker for config.json (#104); the frontend writes it once
-    // when the file predates the current schema.
-    "configVersion",
-    // Not seeded by config_with_defaults (the autostart plugin is the
-    // source of truth at runtime) but persisted here so setup() can apply
-    // the user's choice on launch.
-    "autostart",
-    "refreshMinutes",
-    "disabled",
-    "pinned",
-    "trayProviders",
-    "notifyAlmostOut",
-    "notifyCuttingClose",
-    "notifyWillRunOut",
-    // Seeded true by config_with_defaults and read by alerts.rs; without it
-    // here the settings toggle's save was dropped ("ignoring unknown key")
-    // and the switch could never take effect.
-    "notifyResetSoon",
-    "spendMetric",
-    "spendGrouping",
-    "spendShowAll",
-    "overviewStyle",
-    "spendTab",
-    "overviewTab",
-    "overviewCategory",
-    "categoryOverrides",
-    "meterMode",
-    "resetExact",
-    "timeFormat",
-    "layout",
-    "appearance",
-    "density",
-    "uiFont",
-    "uiFontCjk",
-    "uiFontPromptVersion",
-    "configNoticeVersion",
-    "glassEffects",
-    "shortcut",
-    "categoryShortcut",
-    "localShortcuts",
-    "shortcutBindings",
-    "shortcutBindingsMigrated",
-    "proxy",
-    "showTotalSpend",
-    "welcomeDismissed",
-    "tourSeen",
-    "tourPending",
-    "onboardingSeen",
-    "onboardingDismissed",
-    "upstreamStatusProbe",
-    "lastSeenVersion",
-    "reduceAnimations",
-    "jumpAnimation",
-    "hideUsageWhileSharing",
-    "showTrend",
-    "locale",
-    "windowForm",
-    "windowResizeEnabled",
-    "popoverSize",
-    "windowScale",
-    "windowScaleVersion",
-    "uiTextSize",
-    "codeFont",
-    "codeFontWeight",
-    "colorblindMode",
-    "silentStart",
-    "hideUnconfigured",
-    "setupPicked",
-    "setupPickedVersion",
-    "startupAnimation",
-    "lastStartupBootId",
-    "overviewExpanded",
-    "experimentalFeatures",
-    "skinId",
-    "spendIconTiers",
-    "overviewCatFull",
-    "mainScrollTop",
-    "qoderCheckin",
-    "updateCheckHours",
-    "removedProviders",
-    // Frontend-owned: the popover's one-shot "open the panel here" request
-    // (see applyPanelIntent in main.ts). Stored so the panel window can read
-    // it on boot — the two windows share nothing else.
-    "panelIntent",
-    // Popover window chrome (pin / position lock / dragged position) and the
-    // surface to restore on the next summon.
-    "popoverPin",
-    "popoverLock",
-    "popoverPos",
-    "lastView",
-];
-
-/// Providers hidden by default on a fresh install: everything outside the
-/// mainstream subscriptions (Claude / Codex / Cursor / Grok / GLM / MiniMax /
-/// Antigravity / Kimi). They stay one toggle away in Customize.
-
-static CONFIG_WRITE: Mutex<()> = Mutex::new(());
-
-fn apply_config_patch(cfg: &mut Value, patch: &Value) {
-    if let (Some(target), Some(source)) = (cfg.as_object_mut(), patch.as_object()) {
-        for (k, v) in source {
-            if CONFIG_KEYS.contains(&k.as_str()) {
-                if k == "locale" {
-                    let ok = matches!(v.as_str(), Some("auto" | "en" | "zh" | "ru"));
-                    target.insert(k.clone(), if ok { v.clone() } else { json!("auto") });
-                } else if k == "windowForm" {
-                    let ok = matches!(v.as_str(), Some("floating" | "panel"));
-                    target.insert(k.clone(), if ok { v.clone() } else { json!("floating") });
-                } else if k == "skinId" {
-                    let skin = match v.as_str() {
-                        Some(id) if skin_packs::valid_skin_id(id) => v.clone(),
-                        _ => Value::Null,
-                    };
-                    target.insert(k.clone(), skin);
-                } else if k == "uiFont" {
-                    // A font family name at most — trim and cap so a stray
-                    // paste can't bloat config.json.
-                    let name = v.as_str().map(str::trim).unwrap_or("");
-                    let ok = name.chars().count() <= 100;
-                    target.insert(k.clone(), json!(if ok { name } else { "" }));
-                } else {
-                    target.insert(k.clone(), v.clone());
-                }
-            } else {
-                eprintln!("[pane] set_config: ignoring unknown key '{k}'");
-            }
-        }
-    }
-}
-
-fn persist_config_in(dir: &Path, cfg: &Value) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("create config dir: {e}"))?;
-    let path = config_path_in(dir);
-    // Keep the last good copy, then write atomically (temp file + rename) so
-    // a crash or kill mid-write can never leave a truncated config behind.
-    if path.exists() {
-        let _ = std::fs::copy(&path, dir.join("config.json.bak"));
-    }
-    let raw = serde_json::to_string_pretty(cfg).unwrap_or_default();
-    crate::state_file::write_json_atomic(&path, raw)
-        .map_err(|e| format!("replace config: {e}"))
-}
-
-fn set_config_in(dir: &Path, patch: Value) -> Result<Value, String> {
-    let _guard = CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut cfg = config_with_defaults(load_config_from(dir));
-    apply_config_patch(&mut cfg, &patch);
-    persist_config_in(dir, &cfg)?;
-    Ok(cfg)
-}
 
 fn set_config_inner(patch: Value) -> Result<Value, String> {
-    let cfg = set_config_in(&providers::config_dir(), patch)?;
+    let cfg = config::set_config_in(&providers::config_dir(), patch)?;
     HIDE_WANT.store(hide_usage_flag(&cfg), Ordering::Relaxed);
     Ok(cfg)
 }
@@ -3521,12 +3166,6 @@ fn tray_projection_config_from(cfg: &Value) -> Option<tray_projection::TrayProje
     .ok()
 }
 
-fn refresh_minutes_from(cfg: &Value) -> u64 {
-    cfg.get("refreshMinutes")
-        .and_then(Value::as_u64)
-        .unwrap_or(5)
-        .max(1)
-}
 
 /// One full refresh pass without a webview: fetch every provider, sync the
 /// main tray numbers, and emit "usage-updated" so any open window can adopt

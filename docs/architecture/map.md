@@ -7,7 +7,8 @@ Baseline: `08b9dfbb` (2026-11-29), v0.13.0. Counts are from that tree.
 | Surface | Entry point | Notes |
 | --- | --- | --- |
 | Desktop frontend | `src/main.ts` (25.5k lines) | Composition root: state, rendering, DOM events, window-form switch. Already-extracted pure modules live in `src/*.ts` and `src/ui/`, `src/settings/`. |
-| Desktop backend | `src-tauri/src/lib.rs` (6.2k lines after AG-006/AG-007/AG-008) | Tauri commands, managed state, snapshot cache, tray wiring. Domain modules sit next to it. |
+| Desktop backend | `src-tauri/src/lib.rs` (5.8k lines after AG-006/AG-007/AG-008/AG-012) | Tauri commands, managed state, snapshot cache, tray wiring. Domain modules sit next to it. |
+| App settings | `src-tauri/src/config.rs` | Directory-parameterized load/defaults/key allowlist/patch/persist; `lib.rs` binds the real config dir. |
 | Window shell | `src-tauri/src/window_shell.rs` | Panel bounds, panel-window build, popover placement/scale/pin, window commands. |
 | One/New API subsystem | `src-tauri/src/providers/onenewapi/` | Store, snapshot, billing, fingerprint and the command/policy module. |
 | Provider layer | `src-tauri/src/providers/` | One module per family plus shared dispatch/catalog. |
@@ -20,7 +21,7 @@ Baseline: `08b9dfbb` (2026-11-29), v0.13.0. Counts are from that tree.
 | Concept | Authority | Mirrors / copies | Guard |
 | --- | --- | --- | --- |
 | Provider family identity and shared fields | `src-tauri/src/provider_catalog.rs` | `src/providerCatalog.ts`, `src/providerVisuals.ts` | `parse-tests/src/catalog_consistency.rs` (family set, shared fields, descriptor contract, icon keys) |
-| Frontend-persisted config keys | `CONFIG_KEYS` in `src-tauri/src/lib.rs` | `FRONTEND_CONFIG_KEYS` in `src/main.ts` | `parse-tests/src/config_consistency.rs` |
+| Frontend-persisted config keys | `CONFIG_KEYS` in `src-tauri/src/config.rs` | `FRONTEND_CONFIG_KEYS` in `src/main.ts` | `parse-tests/src/config_consistency.rs` |
 | Refresh default | 5 minutes | Literals in `main.ts` + `lib.rs` seed/fallback | `config_consistency.rs` |
 | Version | `package.json` | `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `site/src/content/facts.ts`, `CHANGELOG.md` | `scripts/sync-facts.mjs` (Cargo/tauri/facts regenerated; CHANGELOG must be authored) + `tests/facts-consistency.test.mjs` |
 | Provider count / README list | `src/providerCatalog.ts` | `README.md`, `README_EN.md`, `site/src/content/facts.ts` | `scripts/sync-facts.mjs` regenerates the badges, counts and both lists |
@@ -56,5 +57,6 @@ Baseline: `08b9dfbb` (2026-11-29), v0.13.0. Counts are from that tree.
 | Site contracts | `site && npm test` | Version/provider count, Worker routes, i18n pairing |
 | Copied facts | `tests/facts-consistency.test.mjs` (`pnpm test`) | package/Cargo/tauri/site/CHANGELOG versions; catalog ↔ both README lists and site count |
 | Import direction | `scripts/architecture-rules.mjs` + `tests/architecture-rules.test.mjs` | Leaf modules → `src/main.ts`; `platform/` → any `crate::` module; the three removed cycle edges (`limits→httpapi`, `search_keys→keyvault`, `secretstore→accounts`) |
+| Config reader | `src-tauri/src/config.rs` | `config_dir().join("config.json")` outside `config.rs` (other apps and temp fixtures excluded) |
 | Atomic state writes | `src-tauri/src/state_file.rs` | Unique temp name, atomic replace, Windows retry, cleanup, harness fault injection; bytes/JSON/owner-only variants. Every state writer uses it and the rules reject a new hand-rolled temp file |
 | Rust unit tests | CI `src-tauri-tests` (serial) | 836+ tests that need the real Tauri runtime |

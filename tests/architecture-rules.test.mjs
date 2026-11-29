@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { atomicWriteViolations, checkRules, importsOf, mainImportViolations, platformSeamViolations, rustEdgeViolations } from "../scripts/architecture-rules.mjs";
+import { atomicWriteViolations, checkRules, configReaderViolations, importsOf, mainImportViolations, platformSeamViolations, rustEdgeViolations } from "../scripts/architecture-rules.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -89,6 +89,30 @@ test("atomic writes outside state_file are rejected", () => {
   );
   assert.deepEqual(
     atomicWriteViolations("src-tauri/src/state_file.rs", 'path.with_extension("json.{}.{}.tmp")'),
+    [],
+  );
+});
+
+test("direct config.json readers outside config.rs are rejected", () => {
+  assert.equal(
+    configReaderViolations("src-tauri/src/wsl.rs", 'config_dir().join("config.json")').length,
+    1,
+  );
+  assert.deepEqual(
+    configReaderViolations("src-tauri/src/config.rs", 'dir.join("config.json")'),
+    [],
+  );
+  assert.deepEqual(
+    configReaderViolations("src-tauri/src/httpapi.rs", "crate::config::load_config_from(&dir)"),
+    [],
+  );
+  // Another app's config and a test fixture are not Pane config reads.
+  assert.deepEqual(
+    configReaderViolations("src-tauri/src/import_sources.rs", 'home.join(".cc-switch").join("config.json")'),
+    [],
+  );
+  assert.deepEqual(
+    configReaderViolations("src-tauri/src/lib.rs", 'tmp.dir.join("config.json")'),
     [],
   );
 });

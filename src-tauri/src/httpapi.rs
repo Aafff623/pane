@@ -154,13 +154,6 @@ fn host_ok(host: Option<&str>) -> bool {
 
 // ── diagnostic endpoints (T-0032) ───────────────────────────────────────────
 
-fn read_config() -> Value {
-    std::fs::read_to_string(crate::providers::config_dir().join("config.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_else(|| json!({}))
-}
-
 fn config_id_list(cfg: &Value, key: &str) -> Vec<String> {
     cfg.get(key)
         .and_then(Value::as_array)
@@ -171,13 +164,6 @@ fn config_id_list(cfg: &Value, key: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn refresh_minutes(cfg: &Value) -> u64 {
-    cfg.get("refreshMinutes")
-        .and_then(Value::as_u64)
-        .filter(|m| *m > 0)
-        .unwrap_or(5)
 }
 
 fn metric_lines(metrics: &[crate::providers::Metric]) -> Vec<Value> {
@@ -317,7 +303,7 @@ fn status_payload(cfg: &Value, fetched_at: &str) -> Value {
         Ok(v) => (v.clone(), *last_publish_ms().lock().unwrap_or_else(|e| e.into_inner())),
         Err(_) => (Vec::new(), 0),
     };
-    let minutes = refresh_minutes(cfg);
+    let minutes = crate::config::refresh_minutes_from(cfg);
     let age_secs = (published_at > 0).then(|| (now_ms() - published_at).max(0) / 1000);
     let proxy_source = if cfg.get("proxy").and_then(|p| p.get("url")).and_then(Value::as_str).is_some_and(|u| !u.trim().is_empty()) {
         "config"
@@ -375,7 +361,7 @@ fn doctor_payload(cfg: &Value, fetched_at: &str) -> Value {
         Ok(v) => (v.clone(), *last_publish_ms().lock().unwrap_or_else(|e| e.into_inner())),
         Err(_) => (Vec::new(), 0),
     };
-    let minutes = refresh_minutes(cfg);
+    let minutes = crate::config::refresh_minutes_from(cfg);
     let mut checks: Vec<Value> = Vec::new();
 
     checks.push(check(
@@ -588,11 +574,11 @@ fn route(method: &tiny_http::Method, url: &str) -> (u16, String) {
                     .unwrap_or_else(|_| "[]".into());
                 (200, body)
             } else if path == "/v1/providers" {
-                (200, providers_payload(&read_config(), &now_iso()).to_string())
+                (200, providers_payload(&crate::config::load_config_from(&crate::providers::config_dir()), &now_iso()).to_string())
             } else if path == "/v1/status" {
-                (200, status_payload(&read_config(), &now_iso()).to_string())
+                (200, status_payload(&crate::config::load_config_from(&crate::providers::config_dir()), &now_iso()).to_string())
             } else if path == "/v1/doctor" {
-                (200, doctor_payload(&read_config(), &now_iso()).to_string())
+                (200, doctor_payload(&crate::config::load_config_from(&crate::providers::config_dir()), &now_iso()).to_string())
             } else if path == "/v1/sources" {
                 (200, sources_payload(&now_iso()).to_string())
             } else if path == "/v1/limits" {

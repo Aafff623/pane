@@ -265,7 +265,7 @@ mod effects {
         if cfg!(test) {
             return Ok(json!({}));
         }
-        let mut cfg = crate::config_with_defaults(crate::load_config());
+        let mut cfg = crate::config::config_with_defaults(crate::load_config());
         let original = cfg.clone();
         let patch = purge_from_config(&mut cfg, snapshot_ids);
         let restore = purge_restore_patch(&original, &patch);

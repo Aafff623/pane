@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
 const i18n = readFileSync(new URL('../src/i18n.ts', import.meta.url), 'utf8');
-const rust = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+const rust = readFileSync(new URL('../src-tauri/src/config.rs', import.meta.url), 'utf8');
 const count = (haystack, needle) => haystack.split(needle).length - 1;
 
 test('quota percentages keep one labelled convention', () => {
