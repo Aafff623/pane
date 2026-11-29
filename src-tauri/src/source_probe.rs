@@ -613,21 +613,9 @@ fn expand_percent(text: &str, env: &HashMap<String, String>) -> String {
 
 #[cfg(windows)]
 fn read_windows_environment(map: &mut HashMap<String, String>) {
-    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    use winreg::RegKey;
-    let sources = [
-        (HKEY_CURRENT_USER, "Environment"),
-        (
-            HKEY_LOCAL_MACHINE,
-            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-        ),
-    ];
-    for (root, path) in sources {
-        let Ok(key) = RegKey::predef(root).open_subkey(path) else { continue };
-        for item in key.enum_values().flatten() {
-            let (name, value) = item;
-            map.entry(name).or_insert(value.to_string());
-        }
+    let registry = crate::platform::registry_environment();
+    for (name, value) in registry.user.iter().chain(registry.machine.iter()) {
+        map.entry(name.clone()).or_insert_with(|| value.clone());
     }
     // A user PATH entry added by setx is not in the running process; merge it
     // so executable evidence follows the same freshness as environment keys.
@@ -635,31 +623,26 @@ fn read_windows_environment(map: &mut HashMap<String, String>) {
         .iter()
         .map(|(name, value)| (name.to_lowercase(), value.clone()))
         .collect();
-    let machine_path = RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
-        .and_then(|key| key.get_value::<String, _>("Path"))
-        .ok();
-    if let Ok(user) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Environment") {
-        if let Ok(user_path) = user.get_value::<String, _>("Path") {
-            // The process PATH is authoritative (it is already expanded and
-            // includes the machine entries); the registry copy is newer
-            // after `setx`, so append its expanded user part.
-            let process_path = env_get(map, "PATH").unwrap_or("").to_string();
-            let base = if process_path.is_empty() {
-                machine_path.clone().map(|p| expand_percent(&p, map)).unwrap_or_default()
-            } else {
-                process_path
-            };
-            let user_expanded = expand_percent(&user_path, map);
-            let joined = if user_expanded.is_empty() {
-                base
-            } else if base.is_empty() {
-                user_expanded
-            } else {
-                format!("{base};{user_expanded}")
-            };
-            merged.insert("path".into(), joined);
-        }
+    let machine_path = registry.machine_path;
+    if let Some(user_path) = registry.user_path {
+        // The process PATH is authoritative (it is already expanded and
+        // includes the machine entries); the registry copy is newer
+        // after `setx`, so append its expanded user part.
+        let process_path = env_get(map, "PATH").unwrap_or("").to_string();
+        let base = if process_path.is_empty() {
+            machine_path.clone().map(|p| expand_percent(&p, map)).unwrap_or_default()
+        } else {
+            process_path
+        };
+        let user_expanded = expand_percent(&user_path, map);
+        let joined = if user_expanded.is_empty() {
+            base
+        } else if base.is_empty() {
+            user_expanded
+        } else {
+            format!("{base};{user_expanded}")
+        };
+        merged.insert("path".into(), joined);
     }
     for (name, value) in merged {
         if name == "path" {

@@ -31,6 +31,38 @@ pub struct ProcessInfo {
     pub command_line: String,
 }
 
+/// Registry-backed environment values, split by hive so callers keep their
+/// precedence rule (user first, machine second). Empty on macOS/Linux, where
+/// the process environment already is the only source.
+#[derive(Default)]
+pub struct RegistryEnvironment {
+    pub user: Vec<(String, String)>,
+    pub machine: Vec<(String, String)>,
+    pub user_path: Option<String>,
+    pub machine_path: Option<String>,
+}
+
+/// Reads the user and machine environment blocks from the registry.
+pub fn registry_environment() -> RegistryEnvironment {
+    imp::registry_environment()
+}
+
+/// Reads `HKCU\...\Run\<name>`. `Ok(None)` means the value is absent.
+pub fn user_run_value(name: &str) -> Result<Option<String>, String> {
+    imp::user_run_value(name)
+}
+
+/// Deletes `HKCU\...\Run\<name>`. `Ok(false)` means it was already absent.
+pub fn delete_user_run_value(name: &str) -> Result<bool, String> {
+    imp::delete_user_run_value(name)
+}
+
+/// Clears the StartupApproved record that mirrors a Run value, so the
+/// Windows startup UI does not keep a toggle for a value that is gone.
+pub fn clear_startup_approved(name: &str) -> Result<(), String> {
+    imp::clear_startup_approved(name)
+}
+
 /// Reads a secret out of the OS credential store — Windows Credential
 /// Manager, the macOS keychain, or the freedesktop Secret Service.
 ///
@@ -342,7 +374,9 @@ mod tests {
     /// ADR 0002 is about the whole crate, not just providers. This replaces
     /// the providers-only scan: it read only `providers/`, and `place_popover`
     /// in lib.rs had already drifted back to a raw `SetWindowPos` — the same
-    /// class of leak the providers guard was written for.
+    /// class of leak the providers guard was written for. `winreg` is part of
+    /// the same rule: registry access is OS knowledge even when it is not
+    /// Win32 syntax.
     #[test]
     fn no_direct_win32_outside_platform() {
         let root = source_root();
@@ -358,6 +392,7 @@ mod tests {
                         || source.contains("extern \"system\"")
                         || source.contains("std::os::windows::")
                         || source.contains("Component::Prefix")
+                        || source.contains("winreg::")
                 })
             })
             .map(|file| file.strip_prefix(&root).unwrap().display().to_string())

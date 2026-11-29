@@ -176,6 +176,122 @@ pub fn set_window_rect(
     }
 }
 
+/// Reads the two registry environment blocks. The caller keeps the
+/// precedence rule (user first, machine second) and the PATH merge.
+pub fn registry_environment() -> crate::platform::RegistryEnvironment {
+    #[cfg(not(feature = "harness"))]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+        use winreg::{RegKey, HKEY};
+
+        fn values(root: HKEY, path: &str) -> Vec<(String, String)> {
+            RegKey::predef(root)
+                .open_subkey(path)
+                .map(|key| key.enum_values().flatten().map(|(n, v)| (n, v.to_string())).collect())
+                .unwrap_or_default()
+        }
+
+        const MACHINE_ENV: &str =
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+        let machine_key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(MACHINE_ENV).ok();
+        let machine_path = machine_key
+            .as_ref()
+            .and_then(|key| key.get_value::<String, _>("Path").ok());
+        let user_path = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey("Environment")
+            .and_then(|key| key.get_value::<String, _>("Path"))
+            .ok();
+        crate::platform::RegistryEnvironment {
+            user: values(HKEY_CURRENT_USER, "Environment"),
+            machine: values(HKEY_LOCAL_MACHINE, MACHINE_ENV),
+            user_path,
+            machine_path,
+        }
+    }
+    #[cfg(feature = "harness")]
+    {
+        crate::platform::RegistryEnvironment::default()
+    }
+}
+
+pub fn user_run_value(name: &str) -> Result<Option<String>, String> {
+    #[cfg(not(feature = "harness"))]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+        use winreg::RegKey;
+        let run = match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            KEY_READ,
+        ) {
+            Ok(key) => key,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        match run.get_value::<String, _>(name) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+    #[cfg(feature = "harness")]
+    {
+        let _ = name;
+        Ok(None)
+    }
+}
+
+pub fn delete_user_run_value(name: &str) -> Result<bool, String> {
+    #[cfg(not(feature = "harness"))]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
+        use winreg::RegKey;
+        let run = match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            KEY_WRITE,
+        ) {
+            Ok(key) => key,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.to_string()),
+        };
+        match run.delete_value(name) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+    #[cfg(feature = "harness")]
+    {
+        let _ = name;
+        Ok(false)
+    }
+}
+
+pub fn clear_startup_approved(name: &str) -> Result<(), String> {
+    #[cfg(not(feature = "harness"))]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
+        use winreg::RegKey;
+        let key = match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+            KEY_WRITE,
+        ) {
+            Ok(key) => key,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        };
+        match key.delete_value(name) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+    #[cfg(feature = "harness")]
+    {
+        let _ = name;
+        Ok(())
+    }
+}
+
 pub fn list_processes(name_prefixes: &[&str]) -> Vec<ProcessInfo> {
     // The prefixes are compiled-in constants, but they land inside a
     // PowerShell regex literal — keep anything that could close the quote

@@ -77,43 +77,11 @@ pub fn should_retire(value: &str, current_exe: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn remove_startup_approved() {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
-    use winreg::RegKey;
-
-    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
-        KEY_READ | KEY_WRITE,
-    ) else {
-        return;
-    };
-    match key.delete_value("Pane") {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => eprintln!("[pane] legacy StartupApproved cleanup: {error}"),
-    }
-}
-
-#[cfg(windows)]
 pub fn retire_legacy_autostart() -> Option<String> {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
-    use winreg::RegKey;
-
     let current_exe = std::env::current_exe().ok()?.display().to_string();
-    let run = match RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-        KEY_READ | KEY_WRITE,
-    ) {
-        Ok(key) => key,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(error) => {
-            eprintln!("[pane] legacy autostart key open: {error}");
-            return None;
-        }
-    };
-    let value: String = match run.get_value("Pane") {
-        Ok(value) => value,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+    let value = match crate::platform::user_run_value("Pane") {
+        Ok(Some(value)) => value,
+        Ok(None) => return None,
         Err(error) => {
             eprintln!("[pane] legacy autostart read: {error}");
             return None;
@@ -122,11 +90,14 @@ pub fn retire_legacy_autostart() -> Option<String> {
     if !should_retire(&value, &current_exe) {
         return None;
     }
-    match run.delete_value("Pane") {
-        Ok(()) => {
-            remove_startup_approved();
+    match crate::platform::delete_user_run_value("Pane") {
+        Ok(true) => {
+            if let Err(error) = crate::platform::clear_startup_approved("Pane") {
+                eprintln!("[pane] legacy StartupApproved cleanup: {error}");
+            }
             Some(value)
         }
+        Ok(false) => None,
         Err(error) => {
             eprintln!("[pane] legacy autostart delete: {error}");
             None

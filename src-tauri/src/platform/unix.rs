@@ -194,6 +194,22 @@ pub async fn read_webview_cookies(
 
 pub fn hide_window_border(_window: &tauri::WebviewWindow) {}
 
+pub fn registry_environment() -> crate::platform::RegistryEnvironment {
+    crate::platform::RegistryEnvironment::default()
+}
+
+pub fn user_run_value(_name: &str) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+pub fn delete_user_run_value(_name: &str) -> Result<bool, String> {
+    Ok(false)
+}
+
+pub fn clear_startup_approved(_name: &str) -> Result<(), String> {
+    Ok(())
+}
+
 pub fn set_window_rect(
     window: &tauri::WebviewWindow,
     x: i32,

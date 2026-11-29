@@ -2,6 +2,21 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## AG-002 — Registry access moves behind the platform seam (2026-11-29)
+
+- Problem: `legacy_autostart.rs` and `source_probe.rs` opened HKCU/HKLM
+  directly, so ADR 0002 held for Win32 syntax but not for registry semantics.
+- Change: `platform::registry_environment`, `user_run_value`,
+  `delete_user_run_value` and `clear_startup_approved` (Windows registry;
+  empty/absent adapters on Unix and in the harness). Callers keep their
+  policy: `legacy_autostart` still decides what to retire, `source_probe` still
+  owns the user-before-machine precedence and the PATH merge.
+- Red first: the widened guard named both files before the migration.
+- Evidence: guard green; `legacy_autostart` 3, `source_probe` 6, platform 10
+  tests pass; `cargo +stable-x86_64-pc-windows-msvc check` succeeds.
+- Behavior kept: a missing `Run` key stays silent (`Ok(None)`/`Ok(false)`),
+  and the StartupApproved record is only cleared after a successful delete.
+
 ## AG-001 — Platform seam covers window geometry (2026-11-29)
 
 - Problem: `place_popover` in `lib.rs` reached into `windows::Win32` directly;
