@@ -20,7 +20,8 @@ Baseline: `08b9dfbb` (2026-11-29), v0.13.0. Counts are from that tree.
 | Provider family identity and shared fields | `src-tauri/src/provider_catalog.rs` | `src/providerCatalog.ts`, `src/providerVisuals.ts` | `parse-tests/src/catalog_consistency.rs` (family set, shared fields, descriptor contract, icon keys) |
 | Frontend-persisted config keys | `CONFIG_KEYS` in `src-tauri/src/lib.rs` | `FRONTEND_CONFIG_KEYS` in `src/main.ts` | `parse-tests/src/config_consistency.rs` |
 | Refresh default | 5 minutes | Literals in `main.ts` + `lib.rs` seed/fallback | `config_consistency.rs` |
-| Version | `package.json` / `src-tauri/tauri.conf.json` / `Cargo.toml` | `site/src/content/facts.ts`, `CHANGELOG.md` | release workflow + site tests |
+| Version | `package.json` | `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `site/src/content/facts.ts`, `CHANGELOG.md` | `scripts/sync-facts.mjs` (Cargo/tauri/facts regenerated; CHANGELOG must be authored) + `tests/facts-consistency.test.mjs` |
+| Provider count / README list | `src/providerCatalog.ts` | `README.md`, `README_EN.md`, `site/src/content/facts.ts` | `scripts/sync-facts.mjs` regenerates the badges, counts and both lists |
 | UI copy | `src/i18n.ts` | per-locale blocks | `tests/i18n-pairing.test.mjs` |
 | Persisted state shapes | Rust structs + migrations | TS interfaces | `parse-tests/src/config_consistency.rs`, `recovery_consistency.rs`, module tests |
 | Backend commands | `lib.rs` | frontend `invoke` call sites | type check only (no command-name contract test) |
@@ -50,4 +51,5 @@ Baseline: `08b9dfbb` (2026-11-29), v0.13.0. Counts are from that tree.
 | Platform seam | `parse-tests` (platform tests) | Direct Win32 (`use windows::` / `extern "system"` / `std::os::windows`) anywhere outside `platform/`; bare tokio console spawns outside `platform/` |
 | Family gatekeeper | CI changed-lines job | Unjustified provider special-casing in shared files |
 | Site contracts | `site && npm test` | Version/provider count, Worker routes, i18n pairing |
+| Copied facts | `tests/facts-consistency.test.mjs` (`pnpm test`) | package/Cargo/tauri/site/CHANGELOG versions; catalog ↔ both README lists and site count |
 | Rust unit tests | CI `src-tauri-tests` (serial) | 836+ tests that need the real Tauri runtime |

@@ -10,7 +10,7 @@
 
 [![Release](https://img.shields.io/github/v/release/Aafff623/pane?style=flat-square&label=Release&color=2563EB&labelColor=172033)](https://github.com/Aafff623/pane/releases) [![CI](https://img.shields.io/github/actions/workflow/status/Aafff623/pane/ci.yml?branch=main&style=flat-square&label=CI&color=2563EB&labelColor=172033)](https://github.com/Aafff623/pane/actions/workflows/ci.yml) [![Downloads](https://img.shields.io/github/downloads/Aafff623/pane/total?style=flat-square&label=Downloads&color=2563EB&labelColor=172033)](https://github.com/Aafff623/pane/releases) [![License](https://img.shields.io/badge/License-MIT-10B981.svg?style=flat-square)](LICENSE)
 
-[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64)-0078D4.svg?style=flat-square&logo=windows&logoColor=white)](https://github.com/Aafff623/pane/releases/latest) [![macOS](https://img.shields.io/badge/macOS-dmg-8B5CF6.svg?style=flat-square&logo=apple&logoColor=white)](https://github.com/Aafff623/pane/releases) [![Linux](https://img.shields.io/badge/Linux-AppImage%20%7C%20.deb-172033.svg?style=flat-square&logo=linux&logoColor=white)](https://github.com/Aafff623/pane/releases) [![Providers](https://img.shields.io/badge/Providers-71-2563EB.svg?style=flat-square)](docs/providers.md)
+[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64)-0078D4.svg?style=flat-square&logo=windows&logoColor=white)](https://github.com/Aafff623/pane/releases/latest) [![macOS](https://img.shields.io/badge/macOS-dmg-8B5CF6.svg?style=flat-square&logo=apple&logoColor=white)](https://github.com/Aafff623/pane/releases) [![Linux](https://img.shields.io/badge/Linux-AppImage%20%7C%20.deb-172033.svg?style=flat-square&logo=linux&logoColor=white)](https://github.com/Aafff623/pane/releases) [![Providers](https://img.shields.io/badge/Providers-80-2563EB.svg?style=flat-square)](docs/providers.md)
 
 **[Download](#quickstart)** &nbsp;·&nbsp; **[Live demo](https://pane.threetwoa.live)** &nbsp;·&nbsp; **[Docs](#docs)** &nbsp;·&nbsp; **[Community](#community)**
 
@@ -74,7 +74,7 @@ Dev mode needs two processes: Vite serves the frontend on `127.0.0.1:1420` and `
 
 ## <a id="providers"></a>Supported sources
 
-The catalog currently holds **71 sources** in three auth shapes:
+The catalog currently holds **80 sources** in three auth shapes:
 
 | Shape | Coverage | How it reads |
 | --- | --- | --- |
@@ -85,9 +85,9 @@ The catalog currently holds **71 sources** in three auth shapes:
 Multiple accounts per provider each get an independent card (ClinePass, One/New API, Custom Relay, …), and local CLIs (Claude Code, Codex CLI, ZCode, OpenCode, …) contribute spend scanned straight from their logs. Fresh installs start with the mainstream subscription families enabled (Claude, Codex, Cursor, Grok, Z.ai, MiniMax, Antigravity, Kimi, …); everything else is one toggle away in settings.
 
 <details>
-<summary><b>All 71 providers</b> (mirrors <code>src/providerCatalog.ts</code>)</summary>
+<summary><b>All 80 providers</b> (mirrors <code>src/providerCatalog.ts</code>)</summary>
 
-Claude, Codex, CodeBuddy, CodeBuddy CN, WorkBuddy, WorkBuddy AI, Cursor, OpenCode, Copilot, Grok, Devin, MiniMax, OpenRouter, Z.ai, Antigravity, DeepSeek, Kimi API, ElevenLabs, Ollama, Codebuff, Kilo, AihubMix, One/New API, Qwen Code, Hermes, Kimi Code, StepFun, StepFun Step Plan, Shandianshuo, SiliconFlow, Novita AI, Custom Relay, Qoder CN, Trae CN, Command Code, Doubao, ClawsGO, BochaAI, Tavily, Firecrawl, Brave Search, GIPHY, ClinePass, SenseNova, APIGOTO, MiniMax Code, Amp, AWS Bedrock, Chutes, Deepgram, Kiro, OpenAI API, Poe, TokenRhythm, Venice, Vertex AI, Warp, Windsurf, MiMo, Trae, Qoder, Zed, Droid, JetBrains AI, Groq, Hugging Face, LongCat, sub2api, Mistral, Perplexity, Volcengine Ark
+Claude, Codex, CodeBuddy, CodeBuddy CN, WorkBuddy, WorkBuddy AI, Cursor, OpenCode, Copilot, Grok, Devin, MiniMax, OpenRouter, Z.ai, Antigravity, DeepSeek, Kimi API, ElevenLabs, Ollama, Codebuff, Kilo, AihubMix, One/New API, Qwen Code, Hermes, Kimi Code, StepFun, StepFun Step Plan, BibiGPT, Shandianshuo, SiliconFlow, Novita AI, Custom Relay, Qoder CN, Tencent Cloud OrcaTerm, Trae CN, Command Code, Doubao, ClawsGO, BochaAI, Tavily, Firecrawl, Brave Search, GIPHY, ClinePass, SenseNova, APIGOTO, OpenDesign, MiniMax Code, Amp, AWS Bedrock, Chutes, Deepgram, DeepL, SerpApi, Stability AI, Kiro, OpenAI API, Poe, TokenRhythm, iFlytek Spark, ZCode, iFlytek Speech, Venice, Vertex AI, Warp, Windsurf, MiMo, Trae, Qoder, Zed, Droid, JetBrains AI, Groq, Hugging Face, LongCat, sub2api, Mistral, Perplexity, Volcengine Ark
 
 </details>
 
@@ -133,7 +133,7 @@ The same panel switches to **By tool / Dollars**, so quota and spend never need 
 
 ### Providers
 
-71 sources connect through three auth shapes, and every card has a "⚡ test connectivity" action (works on unenabled cards too, reporting `connected · N ms` or the failure reason) plus a "? quota how-to" that explains the key / OAuth / local-login steps for its auth shape with console links. The Customize drawer adds in-place search, custom groups (🥚🐑) and two-level notes:
+80 sources connect through three auth shapes, and every card has a "⚡ test connectivity" action (works on unenabled cards too, reporting `connected · N ms` or the failure reason) plus a "? quota how-to" that explains the key / OAuth / local-login steps for its auth shape with console links. The Customize drawer adds in-place search, custom groups (🥚🐑) and two-level notes:
 
 > Category tabs switch between **Coding Agents / Productivity / MCP-search**; removed providers land in the drawer's footer and restore in one click.
 

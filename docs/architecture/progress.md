@@ -2,6 +2,25 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## AG-004 — Version and provider facts have one generator (2026-11-29)
+
+- Problem: `src-tauri/Cargo.toml` stayed at 0.12.4 through the 0.13.0 release;
+  `README.md` claimed 78 sources (and 72 in its summary), `README_EN.md` 71,
+  while the catalog had 80. None of those copies were gated.
+- Change: `scripts/sync-facts.mjs` treats `package.json` as the version
+  authority and `src/providerCatalog.ts` as the provider authority; `--check`
+  (default) fails on drift, `--write` regenerates the Cargo/tauri/facts
+  versions and both README summaries/badges/lists. `tests/facts-consistency`
+  runs the check in the normal suite.
+- Reconciled: Cargo 0.12.4 → 0.13.0; both READMEs → 80 providers with the
+  missing families added (OpenDesign, BibiGPT, ZCode, DeepL, SerpApi,
+  Stability AI, OrcaTerm, speech iFlytek); `docs/project-facts.md` version and
+  count lines.
+- Evidence: `node scripts/sync-facts.mjs` → "facts agree"; frontend **312
+  passed**; demo bundle rebuilt for the `main.ts` change and committed.
+- Remaining: `docs/providers.md` and the per-provider README prose are still
+  hand-written snapshots; only the names/counts are generated.
+
 ## AG-014 — Tooltip infrastructure leaves main.ts (2026-11-29)
 
 - Problem: placement/clamp/scale policy for every fixed tip, the `title`

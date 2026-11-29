@@ -28,7 +28,7 @@ Last reconciled: 2026-11-24 (0.12.4: batched credential probe, BibiGPT web-sessi
   project (detached from any upstream, 2026-09-06). A single branch `main`
   exists locally and on origin; feature work happens on `codex/<feature>`
   branches.
-- Version 0.12.0 (`package.json` + `src-tauri/tauri.conf.json`), identifier
+- Version 0.13.0 (`package.json` + `src-tauri/tauri.conf.json` + `src-tauri/Cargo.toml`), identifier
   `com.aafff623.pane`, productName `Pane-Aafff623`. The pre-0.11 identity
   (`com.jazii.pane` / `Pane`) was the upstream author's; #105 split it so the
   two apps no longer share install folders or data directories.
@@ -1373,7 +1373,7 @@ changes.
 - The Cloudflare Worker (`site/worker.js`) stays the single entry: static assets from `out/` plus `/download/windows`, `/api/latest`, `/update/latest.json` (CN → Gitee mirror), `/skins/*` CORS, and the legal routes.
 - The live Pane demo is served from `/pane-demo/` (built from the app's own `src/` by `site/scripts/build-demo.mjs`) and framed by `/demo/`; only `/pane-demo/*` responses carry `x-frame-options: SAMEORIGIN`, every other route stays `DENY`. Regression of this pair is what broke the old site's demo between 2026-10-26 and 2026-10-29.
 - Theme is class-driven (`.dark` + `localStorage.pane-theme`). Tailwind's `dark:` variant is redefined in `globals.css` with `@custom-variant`; it must not fall back to `prefers-color-scheme`.
-- Version and provider count come from `site/src/content/facts.ts`; the site test reconciles them with the root `package.json` and `src/providerCatalog.ts` (78 providers).
+- Version and provider count come from `site/src/content/facts.ts`; the site test reconciles them with the root `package.json` and `src/providerCatalog.ts` (80 providers).
 - Tests: `cd site && npm run build && npm test` (7 tests) cover the export, Worker contracts, iframe headers, legacy redirects, skins CORS and licence/version facts.
 - **Current state (2026-10-29): local draft, not pushed and not deployed.** The live site is still the old one on `origin/main@4a26727`; the rebuild is committed locally only and must not be pushed or deployed without the owner's explicit authorization.
 
