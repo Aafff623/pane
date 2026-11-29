@@ -522,10 +522,11 @@ async fn load_access(dir: &std::path::Path) -> Result<Access, String> {
             // Keep a copy of the CLI's own file before touching it, so a bad
             // write can never cost the user their login.
             let _ = std::fs::copy(&path, path.with_extension("json.pane-bak"));
-            let tmp = path.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_string_pretty(&doc).unwrap_or(raw))
-                .and_then(|_| std::fs::rename(&tmp, &path))
-                .map_err(|e| format!("write refreshed auth.json: {e}"))?;
+            crate::state_file::write_json_atomic(
+                &path,
+                serde_json::to_string_pretty(&doc).unwrap_or(raw),
+            )
+            .map_err(|e| format!("write refreshed auth.json: {e}"))?;
         }
     }
 

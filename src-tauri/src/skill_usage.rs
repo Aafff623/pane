@@ -49,10 +49,7 @@ fn load_cache() -> Cache {
 
 fn save_cache(cache: &Cache) {
     let Ok(raw) = serde_json::to_string(cache) else { return };
-    let temp = cache_path().with_extension("json.tmp");
-    if fs::write(&temp, raw).is_ok() {
-        let _ = fs::rename(&temp, cache_path());
-    }
+    let _ = crate::state_file::write_json_atomic(&cache_path(), raw);
 }
 
 fn timestamp_ms(value: Option<&Value>) -> Option<i64> {

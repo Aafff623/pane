@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkRules, importsOf, mainImportViolations, platformSeamViolations, rustEdgeViolations } from "../scripts/architecture-rules.mjs";
+import { atomicWriteViolations, checkRules, importsOf, mainImportViolations, platformSeamViolations, rustEdgeViolations } from "../scripts/architecture-rules.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -72,4 +72,23 @@ test("the two broken cycles may not grow back", () => {
 test("the checked leaf set is non-empty", () => {
   const ui = fs.readdirSync(path.join(ROOT, "src/ui")).filter((name) => name.endsWith(".ts"));
   assert.ok(ui.length > 0);
+});
+
+test("atomic writes outside state_file are rejected", () => {
+  assert.equal(
+    atomicWriteViolations("src-tauri/src/pricing.rs", 'path.with_extension("json.tmp")').length,
+    1,
+  );
+  assert.equal(
+    atomicWriteViolations("src-tauri/src/backup.rs", 'path.with_extension("backup.tmp")').length,
+    1,
+  );
+  assert.deepEqual(
+    atomicWriteViolations("src-tauri/src/pricing.rs", "crate::state_file::write_json_atomic(&path, raw)"),
+    [],
+  );
+  assert.deepEqual(
+    atomicWriteViolations("src-tauri/src/state_file.rs", 'path.with_extension("json.{}.{}.tmp")'),
+    [],
+  );
 });

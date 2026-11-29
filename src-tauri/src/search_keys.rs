@@ -119,9 +119,8 @@ fn write_plain(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("write search-keys.json: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("write search-keys.json: {e}"))
+    crate::state_file::write_json_atomic(path, text.to_string())
+        .map_err(|e| format!("write search-keys.json: {e}"))
 }
 
 /// Every stored key, in insertion order.

@@ -572,9 +572,7 @@ fn vault_path() -> PathBuf {
 }
 
 fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, contents)
-        .and_then(|()| std::fs::rename(&tmp, &path))
+    crate::state_file::write_json_atomic(path, contents.to_string())
         .map_err(|e| format!("write keyvault.json: {e}"))?;
     let _ = crate::platform::restrict_owner_only(path);
     Ok(())

@@ -143,27 +143,8 @@ fn atomic_write(path: &Path, contents: &str) -> Result<(), String> {
         .parent()
         .ok_or_else(|| "onenewapi.json path is missing a directory".to_string())?;
     std::fs::create_dir_all(dir).map_err(|e| format!("create config dir: {e}"))?;
-    let tmp = dir.join(format!(
-        "onenewapi.{}.tmp",
-        super::ids::new_id().unwrap_or_else(|_| "tmp".into())
-    ));
-    let result = write_private_then_replace(path, &tmp, contents);
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
-}
-
-fn write_private_then_replace(path: &Path, tmp: &Path, contents: &str) -> Result<(), String> {
-    crate::platform::create_private_file(tmp)?;
-    crate::platform::restrict_owner_only(tmp)?;
-    std::fs::write(tmp, contents).map_err(|e| format!("write onenewapi.json: {e}"))?;
-    if path.exists() {
-        crate::platform::replace_file(tmp, path).map_err(|e| format!("replace onenewapi.json: {e}"))?;
-    } else {
-        std::fs::rename(tmp, path).map_err(|e| format!("replace onenewapi.json: {e}"))?;
-    }
-    crate::platform::restrict_owner_only(path)
+    crate::state_file::write_private_json_atomic(path, contents)
+        .map_err(|e| format!("write onenewapi.json: {e}"))
 }
 
 fn occupied_ids(doc: &StoreFile) -> HashSet<String> {

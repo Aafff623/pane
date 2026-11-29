@@ -122,10 +122,9 @@ fn persist(file: &HistoryFile) -> Result<(), String> {
     let path = persist_path();
     let parent = path.parent().ok_or("missing spend history directory")?;
     fs::create_dir_all(parent).map_err(|err| format!("create spend history directory: {err}"))?;
-    let tmp = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(file).map_err(|err| format!("encode spend history: {err}"))?;
-    fs::write(&tmp, bytes).map_err(|err| format!("write spend history: {err}"))?;
-    fs::rename(tmp, path).map_err(|err| format!("replace spend history: {err}"))
+    crate::state_file::write_bytes_atomic(&path, &bytes)
+        .map_err(|err| format!("replace spend history: {err}"))
 }
 
 fn day_key(day_ce: i32) -> Option<String> {

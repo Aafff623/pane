@@ -190,29 +190,7 @@ fn save(store: &Store) {
         payload,
     };
     let Ok(json) = serde_json::to_string(&doc) else { return };
-    // A fixed `schedules.json.tmp` is shared by any second process (a dev
-    // restart can briefly overlap the old instance). Two writers then
-    // interleave inside the same file and rename a hybrid document that
-    // parses but fails its own hash chain. Process-unique temp names make
-    // each write complete before it replaces the target; last writer wins
-    // with a self-consistent file.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = path.with_extension(format!("json.tmp-{}-{nanos}", std::process::id()));
-    if std::fs::write(&tmp, json).is_err() {
-        return;
-    }
-    // Windows can refuse the replace while a reader still holds the target
-    // open; retry briefly instead of leaving the new timeline behind.
-    for attempt in 0..8 {
-        if std::fs::rename(&tmp, &path).is_ok() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
-    }
-    let _ = std::fs::remove_file(&tmp);
+    let _ = crate::state_file::write_json_atomic(&path, json);
 }
 
 /// Last observation at or before `ts_ms`; before the first observation the

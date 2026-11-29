@@ -213,14 +213,7 @@ fn save_to(dir: &Path, provider: &str, tokens: &StoredTokens) -> Result<(), Stri
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("create oauth dir: {e}"))?;
     let path = file_path(dir, provider);
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, body)
-        .and_then(|_| {
-            if path.exists() {
-                std::fs::remove_file(&path)?;
-            }
-            std::fs::rename(&tmp, &path)
-        })
+    crate::state_file::write_json_atomic(&path, body)
         .map_err(|e| format!("write oauth file: {e}"))
 }
 

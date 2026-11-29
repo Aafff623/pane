@@ -433,10 +433,7 @@ fn note_probe(now_ms: i64, outcome: ProbeOutcome) {
     log.drain(0..excess);
     if let Ok(raw) = serde_json::to_string(&log) {
         let path = probe_log_path();
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, raw).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
+        let _ = crate::state_file::write_json_atomic(&path, raw);
     }
 }
 
@@ -740,10 +737,11 @@ async fn load_access(path: &Path, force: bool) -> Result<String, String> {
         // The CLI stores unix seconds (sometimes with a fractional part).
         doc["expires_at"] = Value::from((now_ms / 1000) + expires_in);
         let _ = std::fs::copy(path, path.with_extension("json.pane-bak"));
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&doc).unwrap_or(raw))
-            .and_then(|_| std::fs::rename(&tmp, path))
-            .map_err(|e| format!("write refreshed credentials: {e}"))?;
+        crate::state_file::write_json_atomic(
+            path,
+            serde_json::to_string_pretty(&doc).unwrap_or(raw),
+        )
+        .map_err(|e| format!("write refreshed credentials: {e}"))?;
     }
     Ok(access)
 }

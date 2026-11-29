@@ -71,7 +71,7 @@ use platform::{hide_window_border, screen_is_being_shared};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -438,7 +438,6 @@ const CONFIG_KEYS: &[&str] = &[
 /// Antigravity / Kimi). They stay one toggle away in Customize.
 
 static CONFIG_WRITE: Mutex<()> = Mutex::new(());
-static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn apply_config_patch(cfg: &mut Value, patch: &Value) {
     if let (Some(target), Some(source)) = (cfg.as_object_mut(), patch.as_object()) {
@@ -480,21 +479,9 @@ fn persist_config_in(dir: &Path, cfg: &Value) -> Result<(), String> {
     if path.exists() {
         let _ = std::fs::copy(&path, dir.join("config.json.bak"));
     }
-    let tmp = dir.join(format!(
-        "config.{}.{}.tmp",
-        std::process::id(),
-        CONFIG_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
     let raw = serde_json::to_string_pretty(cfg).unwrap_or_default();
-    if let Err(e) = std::fs::write(&tmp, raw) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("write config: {e}"));
-    }
-    if let Err(e) = std::fs::rename(&tmp, &path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("replace config: {e}"));
-    }
-    Ok(())
+    crate::state_file::write_json_atomic(&path, raw)
+        .map_err(|e| format!("replace config: {e}"))
 }
 
 fn set_config_in(dir: &Path, patch: Value) -> Result<Value, String> {
@@ -1300,11 +1287,7 @@ fn save_persisted_main_tray(tray: &LastMainTray) {
         saved_at: tray.saved_at,
     };
     let Ok(json) = serde_json::to_string(&doc) else { return };
-    let path = tray_projection_path();
-    let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, json).is_ok() {
-        let _ = fs::rename(&tmp, &path);
-    }
+    let _ = crate::state_file::write_json_atomic(&tray_projection_path(), json);
 }
 
 fn last_main_tray() -> &'static Mutex<LastMainTray> {

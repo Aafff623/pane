@@ -72,10 +72,7 @@ fn load() -> MeterFile {
 
 fn save(file: &MeterFile) {
     let Ok(raw) = serde_json::to_string(file) else { return };
-    let temp = path().with_extension("json.tmp");
-    if fs::write(&temp, raw).is_ok() {
-        let _ = fs::rename(&temp, path());
-    }
+    let _ = crate::state_file::write_json_atomic(&path(), raw);
 }
 
 /// Same value keeps the first and last point (a flat meter still has a

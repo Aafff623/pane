@@ -1031,10 +1031,7 @@ fn save_persisted_cache() {
         entries,
     };
     let Ok(json) = serde_json::to_string(&doc) else { return };
-    let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, json).is_ok() {
-        let _ = fs::rename(&tmp, &path);
-    }
+    let _ = crate::state_file::write_json_atomic(&path, json);
 }
 
 fn day_of_utc(ts: DateTime<Utc>) -> i32 {

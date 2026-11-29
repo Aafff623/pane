@@ -56,5 +56,5 @@ Baseline: `08b9dfbb` (2026-11-29), v0.13.0. Counts are from that tree.
 | Site contracts | `site && npm test` | Version/provider count, Worker routes, i18n pairing |
 | Copied facts | `tests/facts-consistency.test.mjs` (`pnpm test`) | package/Cargo/tauri/site/CHANGELOG versions; catalog ↔ both README lists and site count |
 | Import direction | `scripts/architecture-rules.mjs` + `tests/architecture-rules.test.mjs` | Leaf modules → `src/main.ts`; `platform/` → any `crate::` module; the three removed cycle edges (`limits→httpapi`, `search_keys→keyvault`, `secretstore→accounts`) |
-| Atomic state writes | `src-tauri/src/state_file.rs` | Unique temp name, atomic replace, cleanup, harness fault injection; account/secret stores and `usage_history` use it |
+| Atomic state writes | `src-tauri/src/state_file.rs` | Unique temp name, atomic replace, Windows retry, cleanup, harness fault injection; bytes/JSON/owner-only variants. Every state writer uses it and the rules reject a new hand-rolled temp file |
 | Rust unit tests | CI `src-tauri-tests` (serial) | 836+ tests that need the real Tauri runtime |

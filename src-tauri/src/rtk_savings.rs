@@ -980,11 +980,10 @@ fn merge_history(file: &mut HistoryFile, daily: &[CliDay], captured_at: i64) -> 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| format!("create rtk history dir: {err}"))?;
     }
-    let tmp = path.with_extension("json.tmp");
     let bytes =
         serde_json::to_vec_pretty(file).map_err(|err| format!("encode rtk history: {err}"))?;
-    std::fs::write(&tmp, bytes).map_err(|err| format!("write rtk history: {err}"))?;
-    std::fs::rename(tmp, path).map_err(|err| format!("replace rtk history: {err}"))?;
+    crate::state_file::write_bytes_atomic(&path, &bytes)
+        .map_err(|err| format!("replace rtk history: {err}"))?;
     Ok(())
 }
 

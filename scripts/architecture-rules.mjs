@@ -77,6 +77,22 @@ export function rustEdgeViolations(relFile, source) {
     .map((edge) => `${relFile}: forbidden crate edge (${edge.why})`);
 }
 
+/// One atomic writer: `state_file`. A fixed or ad-hoc `.tmp` name outside it
+/// is either a second implementation or a collision bug waiting to happen.
+const HAND_ROLLED_TEMP = [
+  /with_extension\(\s*"json\.tmp"/,
+  /with_extension\(\s*format!\(\s*"json\.tmp/,
+  /with_extension\(\s*"backup\.tmp"/,
+  /"onenewapi\.\{\}\.tmp"/,
+];
+
+export function atomicWriteViolations(relFile, source) {
+  if (relFile.replace(/\\/g, "/").endsWith("state_file.rs")) return [];
+  return HAND_ROLLED_TEMP.some((pattern) => pattern.test(source))
+    ? [`${relFile}: hand-rolled temp write; use crate::state_file`]
+    : [];
+}
+
 function filesUnder(relDir, extensions) {
   const out = [];
   const walk = (dir) => {
@@ -106,6 +122,9 @@ export function checkRules() {
   for (const edge of FORBIDDEN_RUST_EDGES) {
     const source = fs.readFileSync(path.join(ROOT, edge.file), "utf8");
     problems.push(...rustEdgeViolations(edge.file, source));
+  }
+  for (const file of filesUnder("src-tauri/src", [".rs"])) {
+    problems.push(...atomicWriteViolations(file, fs.readFileSync(path.join(ROOT, file), "utf8")));
   }
   return problems;
 }

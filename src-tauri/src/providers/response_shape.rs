@@ -102,10 +102,7 @@ pub fn note(path: &Path, record: Value) {
     let excess = log.len().saturating_sub(MAX_ENTRIES);
     log.drain(0..excess);
     if let Ok(raw) = serde_json::to_string(&log) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, raw).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
-        }
+        let _ = crate::state_file::write_json_atomic(path, raw);
     }
 }
 
@@ -180,7 +177,12 @@ mod tests {
         let log: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(log.len(), MAX_ENTRIES, "the log stays capped");
         assert_eq!(log[MAX_ENTRIES - 1]["n"], 59, "newest entries win");
-        assert!(!dir.join("probe.json.tmp").exists(), "no temp file is left behind");
+        assert!(
+            !std::fs::read_dir(&dir)
+                .unwrap()
+                .any(|entry| entry.unwrap().file_name().to_string_lossy().ends_with(".tmp")),
+            "no temp file is left behind"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

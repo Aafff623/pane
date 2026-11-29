@@ -2,6 +2,37 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## AG-010b — One atomic writer for every state file (2026-11-29)
+
+- Problem: after AG-010a the account family used `state_file`, but ~20 other
+  stores still hand-rolled `write(tmp) + rename`, half with a fixed
+  `*.json.tmp` name that two writers could collide on, and `oauth` deleted the
+  destination before renaming.
+- Change:
+  - `state_file` now exposes `write_bytes_atomic`, `write_json_atomic` and
+    `write_private_json_atomic` (owner-only staging file for
+    `onenewapi.json`). The Windows rename retry that
+    `pricing_timeline` had locally moved into the writer, so every caller gets
+    it.
+  - Migrated: backup, keyvault (+ owner-only post-step), `persist_config_in`
+    and the tray projection (lib.rs), meter samples, oauth (delete window
+    removed), pricing overrides, pricing timeline, claude/codex/grok/kimi
+    credential write-backs, sensenova, response-shape probes, rtk savings,
+    search keys, skill usage, spend cache, spend history, One/New API store.
+  - Deleted the local writers: `backup::write_bytes_atomic`, keyvault's
+    `write_atomic` body, `CONFIG_TMP_SEQ`, pricing_timeline's nanos/retry
+    block, One/New API's `write_private_then_replace`, and every inline
+    temp+rename.
+- Guard: `architecture-rules.mjs` now rejects `with_extension("json.tmp")`,
+  `with_extension(format!("json.tmp…"))`, `backup.tmp` and
+  `onenewapi.{}.tmp` anywhere outside `state_file.rs`.
+- Evidence: `architecture rules hold` (8 rule tests); MSVC check passes; app
+  test build compiles; harness serial **1254 passed / 0 failed / 21 ignored**;
+  the app-only config-write concurrency test passes against the new writer.
+- Behavior kept: best-effort writers still ignore errors; keyvault still
+  restricts the final file to the owner; `onenewapi.json` still creates the
+  staging file owner-only before writing.
+
 ## AG-010a / AG-011 — The last named cycle is broken by a state-file leaf (2026-11-29)
 
 - Problem: `accounts` and `secretstore` imported each other; the only reason

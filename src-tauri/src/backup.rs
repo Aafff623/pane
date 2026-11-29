@@ -478,16 +478,6 @@ fn backup_path(base: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(base.join(relative))
 }
 
-fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("backup.tmp");
-    std::fs::write(&tmp, bytes)
-        .and_then(|()| std::fs::rename(&tmp, path))
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("replace {}: {error}", path.display())
-        })
-}
-
 fn snapshot_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -670,7 +660,7 @@ where
         if let Some(vault) = &vault_bytes {
             let path = base.join("keyvault.json");
             old_vault = Some(snapshot_file(&path)?);
-            write_bytes_atomic(&path, vault)?;
+            crate::state_file::write_bytes_atomic(&path, vault)?;
         }
         if selection.settings {
             apply_settings(&settings)?;
@@ -713,7 +703,7 @@ fn rollback(
     let mut errors = Vec::new();
     for (path, old) in old_files {
         let result = match old {
-            Some(bytes) => write_bytes_atomic(path, bytes),
+            Some(bytes) => crate::state_file::write_bytes_atomic(path, bytes),
             None => match std::fs::remove_file(path) {
                 Ok(()) => Ok(()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -737,7 +727,7 @@ fn rollback(
     if let Some(old) = old_vault {
         let path = base.join("keyvault.json");
         let result = match old {
-            Some(bytes) => write_bytes_atomic(&path, bytes),
+            Some(bytes) => crate::state_file::write_bytes_atomic(&path, bytes),
             None => match std::fs::remove_file(&path) {
                 Ok(()) => Ok(()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

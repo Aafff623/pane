@@ -767,9 +767,8 @@ pub fn save_overrides_text(text: &str) -> Result<(), String> {
     let (doc, map) = parsed_overrides(text)?;
     let path = providers::config_dir().join("pricing_overrides.json");
     let pretty = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, pretty).map_err(|e| format!("write overrides: {e}"))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("replace overrides: {e}"))?;
+    crate::state_file::write_json_atomic(&path, pretty)
+        .map_err(|e| format!("replace overrides: {e}"))?;
     set_overrides(map);
     Ok(())
 }

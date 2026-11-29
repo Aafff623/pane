@@ -67,15 +67,8 @@ fn load_creds() -> Creds {
 /// Atomic persist: write a sibling temp file, then rename over. A crash
 /// mid-write can never leave a half token file.
 fn save_creds(creds: &Creds) {
-    let path = creds_path();
-    let tmp = path.with_extension("json.tmp");
-    let ok = serde_json::to_string_pretty(creds)
-        .ok()
-        .and_then(|s| std::fs::write(&tmp, s).ok())
-        .is_some_and(|()| std::fs::rename(&tmp, &path).is_ok());
-    if !ok {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let Ok(raw) = serde_json::to_string_pretty(creds) else { return };
+    let _ = crate::state_file::write_json_atomic(&creds_path(), raw);
 }
 
 /// Renewal bookkeeping: consecutive failures + when the next attempt is
