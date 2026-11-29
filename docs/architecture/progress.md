@@ -2,6 +2,33 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## Convergence audit — 2026-11-29
+
+All task-pool rows are closed except the two recorded as owner decisions.
+
+| Acceptance criterion | Artifact / evidence |
+| --- | --- |
+| One authority per concept | `provider_catalog.rs` (families), `config.rs` (settings), `state_file.rs` (writes), `account_index.rs` (identity views), `text_scrub.rs` / `secret_identity.rs` (shared primitives); cross-surface gates retained |
+| Canonical implementation | One atomic writer (20 sites migrated); one config reader (3 external readers routed); the login/One-New-API/window/tooltip/lens modules each own one responsibility |
+| Deep modules | `providers/onenewapi/commands.rs` (policy vs effects), `window_shell.rs`, `src/ui/tooltips.ts` (`tipPosition` pure), `src/liquidGlass.ts` (`lensField` pure) |
+| No unapproved cycles | `accounts↔secretstore`, `keyvault↔search_keys`, `httpapi↔limits` broken; `architecture-rules.mjs` rejects all three edges |
+| Locality of change | Provider commands and their 19 tests live together; config keys/defaults/persist in one file; window geometry in one file |
+| Deletion over accumulation | Old writers, local readers, duplicate refresh-minutes, moved commands and moved tests are deleted; no forwarding copies left |
+| Enforceable architecture | `architecture-rules.mjs` (leaf→main, platform seam, forbidden crate edges, hand-rolled temp writes, direct config reads), `sync-facts.mjs`, catalog/config consistency gates, CI |
+| Behavior and contracts preserved | Frontend **325 passed**; harness serial **1254 passed / 0 failed / 21 ignored**; app test build compiles and the config concurrency test passes; MSVC check passes; architecture rules hold; config catalog gate 4/4 |
+
+Open owner decisions (not blocking the completed batches):
+
+- Mask variants (AG-009): 3/4/6 leading characters are user-visible; unifying
+  is a product choice.
+- Dead contract skeletons `error.rs` (structured AppError) and
+  `fetch_strategy.rs` (fetch pipeline semantics) have no callers. They are
+  deliberate design notes; deleting them is an owner decision, not a
+  mechanical cleanup.
+- `src/main.ts` remains a large composition root. The safe leaf extractions
+  are done; the remaining sections (detection picker, account panels,
+  settings, usage topology) each need UI acceptance and are future batches.
+
 ## AG-013 — Account identity views live in account_index.rs (2026-11-29)
 
 - Problem: three enumerations re-walked the account stores. Two of them were

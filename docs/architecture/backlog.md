@@ -22,6 +22,19 @@ Only batches that can be verified on this workstation enter `in-progress`.
 | AG-014 | Frontend locality | Fixed-tip placement, the `title` upgrade and the `?` help cards lived inside the 25.5k-line `main.ts`. | Extract `src/ui/tooltips.ts`; make the placement math pure and pass the UI scale explicitly. | Low | done |
 | AG-015 | Frontend locality | The liquid-glass SDF, canvas encoding and DOM wiring were one block in `main.ts` with no test seam. | Extract `src/liquidGlass.ts`; split the pure RGBA field from the canvas/DOM half. | Low | done |
 
+## Owner decisions / deliberately deferred
+
+- **AG-009** — six secret masks with different visible head lengths. Unifying
+  changes what the user sees; waiting on the owner.
+- **Dead contract skeletons** — `src-tauri/src/error.rs` (structured
+  `AppError`) and `src-tauri/src/fetch_strategy.rs` (fetch-failure semantics)
+  have no production callers. They are deliberate design notes, so deleting
+  them is an owner decision rather than a mechanical cleanup.
+- **AG-003 continuation** — `src/main.ts` is still the composition root. The
+  low-coupling leaves are extracted (tooltips, liquid glass); the remaining
+  large sections (first-run detection, account panels, settings, usage
+  topology, changelog) are future batches that need owner UI acceptance.
+
 ## Candidate intake
 
 New candidates are added here only after a real call-site count and a deletion
