@@ -1,0 +1,25 @@
+# Architecture task pool
+
+Status values: `open`, `in-progress`, `done`, `rejected`, `owner-required`.
+Only batches that can be verified on this workstation enter `in-progress`.
+
+| ID | Area | Problem | Batch shape | Risk | Status |
+| --- | --- | --- | --- | --- | --- |
+| AG-001 | Platform seam | `place_popover` in `lib.rs` called Win32 `SetWindowPos` directly; the seam guard only scanned `providers/`. | Add `platform::set_window_rect`, migrate the caller, widen the guard to the whole crate. | Low | done |
+| AG-002 | Platform seam | Registry reads live in `legacy_autostart.rs` and `source_probe.rs`, outside `platform/`. | Narrow registry primitives behind `platform/`, migrate both callers, add `winreg` to the guard. | Medium | open |
+| AG-003 | Frontend | `src/main.ts` is a 25.5k-line composition root. | Extract cohesive leaf sections one per batch behind explicit interfaces; never a big-bang split. | Medium | open |
+| AG-004 | Contracts | Duplicated version/provider-count literals outside gated surfaces. | Survey first; add one reconciler or generate the copies. | Low | open |
+| AG-005 | Enforcement | No import-direction check between `src/main.ts`, `src/ui/*`, `src/settings/*`, `src-tauri/src/platform`. | A dependency-rule script plus a test, with an explicit allowlist. | Low | open |
+| AG-006 | Rust commands | 39 OAuth/login command wrappers (lib.rs 5373-5612) are near-pure delegation, mixed into the composition root. | Move the triples into `login_commands.rs`; one generic helper for the CodeBuddy family. | Low | open |
+| AG-007 | Rust commands | Panel/popover/window plumbing (lib.rs 6121-6564) is pure geometry/state. | Extract `window_shell.rs`, keep `pub(crate)` entry points used by tray/setup. | Medium-low | open |
+| AG-008 | Rust commands | One/New API coordination and commands (lib.rs 1857-2219 + 5614-5759 + tests) are a module wearing composition-root clothes. | Move to `providers/onenewapi/commands.rs`; generation accessors become `pub(crate)`. | Medium-low | open |
+| AG-009 | Rust duplication | Six secret masks with two divergent head formats (`accounts`, `keyvault`, `login_accounts`, `cursor_accounts`, `antigravity_accounts`, `codex_accounts`). | One leaf mask module; keep the vault's 6-head form as a named variant. | Low | open |
+| AG-010 | Rust duplication | Atomic JSON write is hand-rolled in 13 modules with different failure behaviour. | Canonical writer in a leaf state-file module; migrate callers, keep the fault-injection seam. | Medium | open |
+| AG-011 | Module cycle | `accounts <-> secretstore`, `keyvault <-> search_keys`, `httpapi <-> limits`. | Move the shared primitives down first (JSON store, mask/id, sanitize_text), then delete the upward edges. | Medium | open |
+| AG-012 | Rust duplication | Four independent config readers (`lib.rs`, `providers/mod.rs`, `httpapi.rs`, `wsl.rs`). | Extract the config store and route readers through it; update the text-based gate path. | Medium | open |
+| AG-013 | Rust duplication | Three independent account-store enumerations (`configured_extra_account_ids`, `account_list_unlocked`, `managed_snapshot_identities`). | One registry API with explicit `all_card_ids` / `bare_identity` semantics. | Medium | open |
+
+## Candidate intake
+
+New candidates are added here only after a real call-site count and a deletion
+test. Theoretical abstractions stay out.
