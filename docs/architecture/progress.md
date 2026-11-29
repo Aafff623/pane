@@ -2,6 +2,38 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## AG-008 — One/New API coordination moves into its provider module (2026-11-29)
+
+- Problem: the family's mutation generations, config purge policy, cache
+  renames and nine Tauri commands lived in `lib.rs`; the 19 One/New API tests
+  were only reachable through the app crate's test build, so the policy had no
+  harness coverage.
+- Change: `src-tauri/src/providers/onenewapi/commands.rs` now owns
+  - the harness-visible policy (`snapshot_ids`, `cached_id_is_configured`,
+    `retain_current_results`, `MutationGuard` + generations,
+    `purge_from_config`, `purge_restore_patch`, `purge_cards_coordinated`,
+    `apply_zero_to_one_enable`, `after_site_save`);
+  - the app-only effects adapter (`forget_key_ids`, config purge/restore,
+    cache renames, `purge_cards`) and the nine command wrappers;
+  - 19 moved tests plus 4 new ones (`snapshot_ids`, restore patch,
+    `after_site_save`, generation edges).
+- Interface: the refresh path now calls `commands::snapshot_generations`,
+  `retain_current_results`, `mutation_generation` and `active_mutations`
+  instead of touching the statics; `cached_usage` calls
+  `commands::cached_id_is_configured`.
+- Deliberate non-moves: 14 tests stay in `lib.rs` — 11 tray/updater/config
+  tests, `card_is_disabled` and extra-account enumeration (both test other
+  concepts), and the config concurrency test. Moving them would only relocate
+  the composition root's tests, not One/New API policy.
+- Evidence: parse-tests serial **1253 passed / 0 failed / 21 ignored** (was
+  1242; +11 harness-visible tests); `cargo +stable-x86_64-pc-windows-msvc
+  check` passes; the app test build compiles and the moved cache/config tests
+  run **12/12** (`cargo test --lib providers::onenewapi::commands::cache_tests
+  -- --test-threads=1`); `lib.rs` −1,090 lines (7.7k → 6.6k).
+- Not verified: the Tauri commands were not exercised against a live window;
+  their bodies are moves of the previous code and the registration paths
+  compile under the real MSVC crate.
+
 ## AG-015 — Liquid-glass lens leaves main.ts (2026-11-29)
 
 - Problem: the SDF displacement map, the canvas encoding, the `ResizeObserver`

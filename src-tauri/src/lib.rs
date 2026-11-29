@@ -45,6 +45,7 @@ mod windsurf_login;
 mod oauth;
 mod oauth_util;
 mod platform;
+use providers::onenewapi::commands;
 mod popover_geometry;
 mod pricing;
 mod pricing_timeline;
@@ -1855,22 +1856,6 @@ fn forget_account_layout(card_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn forget_onenewapi_key_ids(key_ids: impl IntoIterator<Item = String>) -> Result<(), String> {
-    let snapshot_ids: Vec<String> = key_ids
-        .into_iter()
-        .map(|key_id| format!("onenewapi@{key_id}"))
-        .collect();
-    forget_provider_snapshots(&snapshot_ids)
-}
-
-fn onenewapi_snapshot_ids(key_ids: &[String]) -> Vec<String> {
-    key_ids.iter().map(|id| format!("onenewapi@{id}")).collect()
-}
-
-fn cached_onenewapi_id_is_configured(id: &str, configured: &HashSet<String>) -> bool {
-    family_of(id) != "onenewapi" || configured.contains(id)
-}
-
 fn is_extra_account_card_id(id: &str) -> bool {
     id.split_once('@')
         .is_some_and(|(family, fingerprint)| {
@@ -1930,284 +1915,6 @@ fn configured_extra_account_ids() -> HashSet<String> {
 
 fn cached_extra_account_id_is_configured(id: &str, configured: &HashSet<String>) -> bool {
     !is_extra_account_card_id(id) || configured.contains(id)
-}
-
-fn retain_current_onenewapi_results(
-    all: &mut Vec<providers::Snapshot>,
-    expected: &HashMap<String, u64>,
-    current: &HashMap<String, u64>,
-) -> Vec<String> {
-    let stale: Vec<String> = all
-        .iter()
-        .filter(|snapshot| {
-            family_of(&snapshot.id) == "onenewapi"
-                && expected.get(&snapshot.id) != current.get(&snapshot.id)
-        })
-        .map(|snapshot| snapshot.id.clone())
-        .collect();
-    let stale_set: HashSet<&str> = stale.iter().map(String::as_str).collect();
-    all.retain(|snapshot| !stale_set.contains(snapshot.id.as_str()));
-    stale
-}
-
-static ONENEWAPI_MUTATION_GENERATION: AtomicU64 = AtomicU64::new(0);
-static ONENEWAPI_ACTIVE_MUTATIONS: AtomicU64 = AtomicU64::new(0);
-static ONENEWAPI_SNAPSHOT_GENERATIONS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
-
-fn onenewapi_mutation_generation() -> u64 {
-    ONENEWAPI_MUTATION_GENERATION.load(Ordering::Acquire)
-}
-
-fn onenewapi_snapshot_generations(ids: impl IntoIterator<Item = String>) -> HashMap<String, u64> {
-    let generations = ONENEWAPI_SNAPSHOT_GENERATIONS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap();
-    ids.into_iter()
-        .map(|id| {
-            let generation = generations.get(&id).copied().unwrap_or(0);
-            (id, generation)
-        })
-        .collect()
-}
-
-fn bump_onenewapi_snapshot_generations(ids: &[String]) {
-    let mut generations = ONENEWAPI_SNAPSHOT_GENERATIONS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap();
-    for id in ids {
-        *generations.entry(id.clone()).or_default() += 1;
-    }
-}
-
-struct OneNewApiMutationGuard {
-    snapshot_ids: Vec<String>,
-}
-
-impl OneNewApiMutationGuard {
-    fn begin(snapshot_ids: Vec<String>) -> Self {
-        ONENEWAPI_ACTIVE_MUTATIONS.fetch_add(1, Ordering::AcqRel);
-        bump_onenewapi_snapshot_generations(&snapshot_ids);
-        ONENEWAPI_MUTATION_GENERATION.fetch_add(1, Ordering::AcqRel);
-        Self { snapshot_ids }
-    }
-}
-
-impl Drop for OneNewApiMutationGuard {
-    fn drop(&mut self) {
-        bump_onenewapi_snapshot_generations(&self.snapshot_ids);
-        ONENEWAPI_MUTATION_GENERATION.fetch_add(1, Ordering::AcqRel);
-        ONENEWAPI_ACTIVE_MUTATIONS.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// Strip deleted One/New API *key cards* from config. Never removes family
-/// id `onenewapi` just because keys went away. Returns only changed keys.
-fn purge_onenewapi_from_config(cfg: &mut Value, snapshot_ids: &[String]) -> Value {
-    if snapshot_ids.is_empty() {
-        return json!({});
-    }
-    let drop: HashSet<&str> = snapshot_ids.iter().map(String::as_str).collect();
-    let mut patch = serde_json::Map::new();
-
-    if let Some(arr) = cfg.get_mut("disabled").and_then(Value::as_array_mut) {
-        let before = arr.len();
-        arr.retain(|v| v.as_str().map(|s| !drop.contains(s)).unwrap_or(true));
-        if arr.len() != before {
-            patch.insert("disabled".into(), Value::Array(arr.clone()));
-        }
-    }
-
-    let mut layout_changed = false;
-    if let Some(layout) = cfg.get_mut("layout").and_then(Value::as_object_mut) {
-        if let Some(order) = layout
-            .get_mut("providerOrder")
-            .and_then(Value::as_array_mut)
-        {
-            let before = order.len();
-            order.retain(|v| v.as_str().map(|s| !drop.contains(s)).unwrap_or(true));
-            layout_changed |= order.len() != before;
-        }
-        if let Some(providers) = layout.get_mut("providers").and_then(Value::as_object_mut) {
-            for id in snapshot_ids {
-                layout_changed |= providers.remove(id).is_some();
-            }
-        }
-    }
-    if layout_changed {
-        if let Some(layout) = cfg.get("layout") {
-            patch.insert("layout".into(), layout.clone());
-        }
-    }
-
-    let pinned_hit = cfg
-        .get("pinned")
-        .and_then(|p| p.get("provider"))
-        .and_then(Value::as_str)
-        .is_some_and(|p| drop.contains(p));
-    if pinned_hit {
-        cfg["pinned"] = Value::Null;
-        patch.insert("pinned".into(), Value::Null);
-    }
-
-    if let Some(arr) = cfg.get_mut("trayProviders").and_then(Value::as_array_mut) {
-        let before = arr.len();
-        arr.retain(|v| v.as_str().map(|s| !drop.contains(s)).unwrap_or(true));
-        if arr.len() != before {
-            patch.insert("trayProviders".into(), Value::Array(arr.clone()));
-        }
-    }
-
-    Value::Object(patch)
-}
-
-fn onenewapi_purge_restore_patch(original: &Value, purge_patch: &Value) -> Value {
-    let mut restore = serde_json::Map::new();
-    if let Some(obj) = purge_patch.as_object() {
-        for key in obj.keys() {
-            restore.insert(key.clone(), original.get(key).cloned().unwrap_or(Value::Null));
-        }
-    }
-    Value::Object(restore)
-}
-
-fn persist_onenewapi_config_purge(snapshot_ids: &[String]) -> Result<Value, String> {
-    // Tests must not rewrite the developer's real config.json.
-    if cfg!(test) {
-        return Ok(json!({}));
-    }
-    let mut cfg = config_with_defaults(load_config());
-    let original = cfg.clone();
-    let patch = purge_onenewapi_from_config(&mut cfg, snapshot_ids);
-    let restore = onenewapi_purge_restore_patch(&original, &patch);
-    if patch.as_object().is_some_and(|o| !o.is_empty()) {
-        set_config_inner(patch)?;
-    }
-    Ok(restore)
-}
-
-fn restore_onenewapi_config_purge(restore: Value) -> Result<(), String> {
-    if restore.as_object().map(|o| o.is_empty()).unwrap_or(true) {
-        return Ok(());
-    }
-    if cfg!(test) {
-        return Ok(());
-    }
-    set_config_inner(restore).map(|_| ())
-}
-
-fn purge_onenewapi_cards(key_ids: &[String]) -> Result<(), String> {
-    purge_onenewapi_cards_coordinated(
-        key_ids,
-        persist_onenewapi_config_purge,
-        |ids| forget_onenewapi_key_ids(ids.iter().cloned()),
-        restore_onenewapi_config_purge,
-    )
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-fn purge_onenewapi_cards_with(
-    key_ids: &[String],
-    persist_config: impl FnOnce(&[String]) -> Result<(), String>,
-) -> Result<(), String> {
-    purge_onenewapi_cards_coordinated(
-        key_ids,
-        |ids| persist_config(ids).map(|()| json!({})),
-        |ids| forget_onenewapi_key_ids(ids.iter().cloned()),
-        |_| Ok(()),
-    )
-}
-
-fn purge_onenewapi_cards_coordinated(
-    key_ids: &[String],
-    persist_config: impl FnOnce(&[String]) -> Result<Value, String>,
-    forget: impl FnOnce(&[String]) -> Result<(), String>,
-    restore_config: impl FnOnce(Value) -> Result<(), String>,
-) -> Result<(), String> {
-    if key_ids.is_empty() {
-        return Ok(());
-    }
-    let restore = persist_config(&onenewapi_snapshot_ids(key_ids))?;
-    if let Err(error) = forget(key_ids) {
-        return match restore_config(restore) {
-            Ok(()) => Err(error),
-            Err(restore_error) => Err(format!(
-                "{error}; restore card settings failed: {restore_error}"
-            )),
-        };
-    }
-    Ok(())
-}
-
-fn onenewapi_after_site_save(
-    previous: &providers::onenewapi::SiteDto,
-    site: &providers::onenewapi::SiteDto,
-) -> Result<(), String> {
-    if site.base_url != previous.base_url {
-        return Ok(());
-    }
-    if site.name != previous.name {
-        let renames: Vec<(String, String)> = site
-            .keys
-            .iter()
-            .map(|key| {
-                (
-                    format!("onenewapi@{}", key.id),
-                    format!("{} · {}", site.name, key.label),
-                )
-            })
-            .collect();
-        rename_cached_snapshots(&renames)?;
-    }
-    Ok(())
-}
-
-fn rename_cached_snapshot(id: &str, new_name: String) -> Result<(), String> {
-    rename_cached_snapshots(&[(id.to_string(), new_name)])
-}
-
-fn rename_cached_snapshots(renames: &[(String, String)]) -> Result<(), String> {
-    let mut map = last_ok().lock().unwrap_or_else(|e| e.into_inner());
-    rename_cached_snapshots_in(&mut map, renames, persist_last_ok)
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-fn rename_cached_snapshot_in<Persist>(
-    map: &mut HashMap<String, CachedSnap>,
-    id: &str,
-    new_name: String,
-    persist: Persist,
-) -> Result<(), String>
-where
-    Persist: FnOnce(&HashMap<String, CachedSnap>) -> Result<(), String>,
-{
-    rename_cached_snapshots_in(map, &[(id.to_string(), new_name)], persist)
-}
-
-fn rename_cached_snapshots_in<Persist>(
-    map: &mut HashMap<String, CachedSnap>,
-    renames: &[(String, String)],
-    persist: Persist,
-) -> Result<(), String>
-where
-    Persist: FnOnce(&HashMap<String, CachedSnap>) -> Result<(), String>,
-{
-    let mut next = map.clone();
-    let mut changed = false;
-    for (id, new_name) in renames {
-        if let Some(entry) = next.get_mut(id) {
-            if entry.snap.name != *new_name {
-                entry.snap.name = new_name.clone();
-                changed = true;
-            }
-        }
-    }
-    if changed {
-        persist(&next)?;
-        *map = next;
-    }
-    Ok(())
 }
 
 /// One/New API is two-level: family id `onenewapi` disables every key card.
@@ -3464,14 +3171,14 @@ async fn run_usage_fetch_inner_mode(
         }
     }
     let mut expected_onenewapi_generations = HashMap::new();
-    let onenewapi_generation_before = onenewapi_mutation_generation();
-    let onenewapi_active_before = ONENEWAPI_ACTIVE_MUTATIONS.load(Ordering::Acquire);
+    let onenewapi_generation_before = commands::mutation_generation();
+    let onenewapi_active_before = commands::active_mutations();
     if !disabled.iter().any(|d| d == "onenewapi") {
         if let Ok(cards) = providers::onenewapi::prepare_key_cards().await {
             expected_onenewapi_generations =
-                onenewapi_snapshot_generations(cards.iter().map(|card| card.id.clone()));
-            let onenewapi_generation_after = onenewapi_mutation_generation();
-            let onenewapi_active_after = ONENEWAPI_ACTIVE_MUTATIONS.load(Ordering::Acquire);
+                commands::snapshot_generations(cards.iter().map(|card| card.id.clone()));
+            let onenewapi_generation_after = commands::mutation_generation();
+            let onenewapi_active_after = commands::active_mutations();
             let stable = onenewapi_active_before == 0
                 && onenewapi_active_after == 0
                 && onenewapi_generation_before == onenewapi_generation_after;
@@ -3640,12 +3347,12 @@ async fn run_usage_fetch_inner_mode(
         .map(|s| s.id.clone())
         .collect();
     providers::apigoto::fold_same_account_keys(&mut all);
-    let current_onenewapi_generations = onenewapi_snapshot_generations(
+    let current_onenewapi_generations = commands::snapshot_generations(
         all.iter()
             .filter(|snapshot| family_of(&snapshot.id) == "onenewapi")
             .map(|snapshot| snapshot.id.clone()),
     );
-    let stale_onenewapi_ids = retain_current_onenewapi_results(
+    let stale_onenewapi_ids = commands::retain_current_results(
         &mut all,
         &expected_onenewapi_generations,
         &current_onenewapi_generations,
@@ -3721,7 +3428,7 @@ async fn run_usage_fetch_inner_mode(
             let mut failures = failure_streaks().lock().unwrap_or_else(|error| error.into_inner());
             for s in all.iter_mut() {
                 if family_of(&s.id) == "onenewapi" {
-                    let current = onenewapi_snapshot_generations([s.id.clone()]);
+                    let current = commands::snapshot_generations([s.id.clone()]);
                     if expected_onenewapi_generations.get(&s.id) != current.get(&s.id) {
                         continue;
                     }
@@ -3748,12 +3455,12 @@ async fn run_usage_fetch_inner_mode(
     // A mutation can begin after the first post-request check. Recheck after
     // the cache critical section so an old result is neither published nor
     // included in alerts while its replacement is being saved.
-    let current_onenewapi_generations = onenewapi_snapshot_generations(
+    let current_onenewapi_generations = commands::snapshot_generations(
         all.iter()
             .filter(|snapshot| family_of(&snapshot.id) == "onenewapi")
             .map(|snapshot| snapshot.id.clone()),
     );
-    let stale_onenewapi_ids = retain_current_onenewapi_results(
+    let stale_onenewapi_ids = commands::retain_current_results(
         &mut all,
         &expected_onenewapi_generations,
         &current_onenewapi_generations,
@@ -3994,7 +3701,7 @@ fn cached_usage() -> Vec<providers::Snapshot> {
         .filter(|(id, c)| {
             now_ms - c.at <= MAX_STALE_MS
                 && !card_is_disabled(id, &disabled)
-                && cached_onenewapi_id_is_configured(id, &configured_onenewapi)
+                && commands::cached_id_is_configured(id, &configured_onenewapi)
                 && cached_extra_account_id_is_configured(id, &configured_extra_accounts)
                 && !snapshot_store::identity_changed(&stored, &current, id)
         })
@@ -5367,151 +5074,6 @@ async fn get_credential_statuses(providers: Vec<String>) -> serde_json::Map<Stri
     out
 }
 
-#[tauri::command]
-fn onenewapi_list_sites() -> Result<Vec<providers::onenewapi::SiteDto>, String> {
-    providers::onenewapi::list_sites()
-}
-
-#[tauri::command]
-async fn onenewapi_probe_site(base_url: String) -> Result<providers::onenewapi::ProbeDto, String> {
-    providers::onenewapi::probe_site(base_url).await
-}
-
-#[tauri::command]
-async fn onenewapi_create_site(
-    name: String,
-    base_url: String,
-) -> Result<providers::onenewapi::CreateSiteResult, String> {
-    providers::onenewapi::create_site(name, base_url).await
-}
-
-#[tauri::command]
-async fn onenewapi_update_site(
-    id: String,
-    name: Option<String>,
-    base_url: Option<String>,
-) -> Result<providers::onenewapi::SiteDto, String> {
-    let previous = providers::onenewapi::list_sites()?
-        .into_iter()
-        .find(|s| s.id == id)
-        .ok_or_else(|| "site not found".to_string())?;
-    let normalized_base_url = base_url
-        .as_deref()
-        .map(providers::onenewapi::normalize_site_url)
-        .transpose()?;
-    let url_changed = normalized_base_url
-        .as_deref()
-        .is_some_and(|candidate| candidate != previous.base_url);
-    let (verified_base_url, display) = if url_changed {
-        let raw = base_url
-            .as_ref()
-            .ok_or_else(|| "site URL is required".to_string())?;
-        let (dto, display) = providers::onenewapi::probe_site_display(raw.clone()).await?;
-        (Some(dto.base_url), Some(display))
-    } else {
-        (normalized_base_url, None)
-    };
-    let key_ids = previous
-        .keys
-        .iter()
-        .map(|key| key.id.clone())
-        .collect::<Vec<_>>();
-    let affected_snapshot_ids = onenewapi_snapshot_ids(&key_ids);
-    let _mutation = OneNewApiMutationGuard::begin(affected_snapshot_ids);
-    providers::onenewapi::update_site_consistently(id, name, verified_base_url, display, |site| {
-        if url_changed {
-            forget_onenewapi_key_ids(key_ids)?;
-            Ok(())
-        } else {
-            onenewapi_after_site_save(&previous, site)
-        }
-    })
-}
-
-#[tauri::command]
-fn onenewapi_delete_site(id: String) -> Result<(), String> {
-    let key_ids = providers::onenewapi::list_sites()?
-        .into_iter()
-        .find(|s| s.id == id)
-        .map(|s| s.keys.into_iter().map(|k| k.id).collect::<Vec<_>>())
-        .ok_or_else(|| "site not found".to_string())?;
-    let _mutation = OneNewApiMutationGuard::begin(onenewapi_snapshot_ids(&key_ids));
-    providers::onenewapi::delete_site_consistently(id, || purge_onenewapi_cards(&key_ids))
-}
-
-#[tauri::command]
-fn onenewapi_set_site_access_token(
-    site_id: String,
-    access_token: Option<String>,
-    user_id: Option<String>,
-) -> Result<providers::onenewapi::SiteDto, String> {
-    let key_ids = providers::onenewapi::list_sites()?
-        .into_iter()
-        .find(|s| s.id == site_id)
-        .map(|s| s.keys.into_iter().map(|k| k.id).collect::<Vec<_>>())
-        .unwrap_or_default();
-    let _mutation = OneNewApiMutationGuard::begin(onenewapi_snapshot_ids(&key_ids));
-    providers::onenewapi::set_site_access_token(site_id, access_token, user_id)
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-fn onenewapi_apply_zero_to_one_enable(disabled: &mut Vec<Value>, key_id: &str) {
-    let snap_id = format!("onenewapi@{key_id}");
-    disabled.retain(|v| match v.as_str() {
-        Some("onenewapi") => false,
-        Some(id) if id == snap_id => false,
-        _ => true,
-    });
-}
-
-#[tauri::command]
-fn onenewapi_create_key(
-    site_id: String,
-    label: String,
-    api_key: String,
-) -> Result<providers::onenewapi::CreatedKey, String> {
-    let _mutation = OneNewApiMutationGuard::begin(Vec::new());
-    providers::onenewapi::create_key(site_id, label, api_key)
-}
-
-#[tauri::command]
-fn onenewapi_update_key(
-    site_id: String,
-    key_id: String,
-    label: Option<String>,
-    api_key: Option<String>,
-) -> Result<providers::onenewapi::SiteDto, String> {
-    let rotated = api_key
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty());
-    let label_changed = label.is_some();
-    let snap_id = format!("onenewapi@{key_id}");
-    let _mutation = OneNewApiMutationGuard::begin(vec![snap_id.clone()]);
-    providers::onenewapi::update_key_consistently(site_id, key_id.clone(), label, api_key, |site| {
-        if rotated {
-            forget_provider_snapshot(&snap_id)?;
-        } else if label_changed {
-            if let Some(key) = site.keys.iter().find(|k| k.id == key_id) {
-                rename_cached_snapshot(&snap_id, format!("{} · {}", site.name, key.label))?;
-            }
-        }
-        Ok(())
-    })
-}
-
-#[tauri::command]
-fn onenewapi_delete_key(
-    site_id: String,
-    key_id: String,
-) -> Result<providers::onenewapi::SiteDto, String> {
-    let _mutation = OneNewApiMutationGuard::begin(vec![format!("onenewapi@{key_id}")]);
-    let cleanup_key_id = key_id.clone();
-    providers::onenewapi::delete_key_consistently(site_id, key_id, || {
-        purge_onenewapi_cards(&[cleanup_key_id])
-    })
-}
-
 /// Opens a provider quick link in the default browser. Only plain web URLs —
 /// nothing that could launch a program.
 #[tauri::command]
@@ -6400,15 +5962,15 @@ pub fn run() {
             reveal_provider_key,
             reveal_account_key,
             change_master_password,
-            onenewapi_list_sites,
-            onenewapi_probe_site,
-            onenewapi_create_site,
-            onenewapi_update_site,
-            onenewapi_set_site_access_token,
-            onenewapi_delete_site,
-            onenewapi_create_key,
-            onenewapi_update_key,
-            onenewapi_delete_key,
+            providers::onenewapi::commands::onenewapi_list_sites,
+            providers::onenewapi::commands::onenewapi_probe_site,
+            providers::onenewapi::commands::onenewapi_create_site,
+            providers::onenewapi::commands::onenewapi_update_site,
+            providers::onenewapi::commands::onenewapi_set_site_access_token,
+            providers::onenewapi::commands::onenewapi_delete_site,
+            providers::onenewapi::commands::onenewapi_create_key,
+            providers::onenewapi::commands::onenewapi_update_key,
+            providers::onenewapi::commands::onenewapi_delete_key,
             get_base_url,
             test_api_key,
             import_scan,
@@ -6808,24 +6370,12 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        cached_extra_account_id_is_configured,
-        cached_onenewapi_id_is_configured, card_is_disabled,
-        commit_strip_state_after_apply, fail_state, load_config_from, set_config_in,
-        forget_onenewapi_key_ids, forget_provider_snapshot,
-        last_ok, onenewapi_after_site_save,
-        onenewapi_apply_zero_to_one_enable, onenewapi_snapshot_generations, persist_last_ok_at,
-        onenewapi_purge_restore_patch, purge_onenewapi_cards, purge_onenewapi_cards_coordinated,
-        purge_onenewapi_cards_with, purge_onenewapi_from_config,
-        rename_cached_snapshot, rename_cached_snapshot_in, rename_cached_snapshots_in,
-        refresh_minutes_from,
-        retain_current_onenewapi_results, strip_entry_application_order, strip_icon_ids_to_clear,
-        strip_is_active, strip_reset_ids, tray_menu_signature, updater_endpoint_strings,
-        CachedSnap, FailState,
-        OneNewApiMutationGuard, StripEntry,
+        cached_extra_account_id_is_configured, card_is_disabled,
+        commit_strip_state_after_apply, load_config_from, refresh_minutes_from, set_config_in,
+        strip_entry_application_order, strip_icon_ids_to_clear, strip_is_active, strip_reset_ids,
+        tray_menu_signature, updater_endpoint_strings, StripEntry,
     };
-    use crate::alerts;
-    use crate::providers::{Metric, Snapshot};
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     #[test]
     fn tray_signature_changes_only_with_visible_menu_state() {
@@ -6841,8 +6391,6 @@ mod tests {
         let changed = vec![("claude".to_string(), "Claude · 41% left".to_string())];
         assert_ne!(first, tray_menu_signature(&changed, true, false, "zh"));
     }
-    use std::collections::{HashMap, HashSet};
-
     fn strip_entry(id: &str, value: u32) -> StripEntry {
         StripEntry {
             id: id.into(),
@@ -6998,25 +6546,6 @@ mod tests {
         assert!(cached_extra_account_id_is_configured("claude@home", &configured));
     }
 
-    #[test]
-    fn onenewapi_zero_to_one_auto_enable_clears_family_and_new_key() {
-        let mut disabled = vec![
-            json!("onenewapi"),
-            json!("onenewapi@abc"),
-            json!("onenewapi@other"),
-            json!("claude"),
-        ];
-        onenewapi_apply_zero_to_one_enable(&mut disabled, "abc");
-        assert_eq!(disabled, vec![json!("onenewapi@other"), json!("claude")]);
-    }
-
-    #[test]
-    fn onenewapi_zero_to_one_does_not_add_the_new_key_to_disabled() {
-        let mut disabled: Vec<Value> = vec![];
-        onenewapi_apply_zero_to_one_enable(&mut disabled, "abc");
-        assert!(disabled.is_empty());
-    }
-
     struct TempConfig {
         dir: std::path::PathBuf,
     }
@@ -7068,597 +6597,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn onenewapi_snapshot_cache_write_failure_is_reported() {
-        let root =
-            std::env::temp_dir().join(format!("pane-onenewapi-cache-fail-{}", std::process::id()));
-        let _ = std::fs::remove_file(&root);
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::write(&root, "not a directory").unwrap();
-        let result = persist_last_ok_at(&root.join("last_snapshots.json"), &HashMap::new());
-        let _ = std::fs::remove_file(&root);
-        assert!(
-            result.is_err(),
-            "cache persistence errors must reach deletion cleanup"
-        );
     }
-
-    #[test]
-    fn onenewapi_cached_cards_require_a_configured_key() {
-        let configured = HashSet::from(["onenewapi@keep".to_string()]);
-        assert!(cached_onenewapi_id_is_configured(
-            "onenewapi@keep",
-            &configured
-        ));
-        assert!(!cached_onenewapi_id_is_configured(
-            "onenewapi@deleted",
-            &configured
-        ));
-        assert!(cached_onenewapi_id_is_configured("claude", &configured));
-    }
-
-    #[test]
-    fn onenewapi_stale_refresh_results_are_discarded() {
-        let expected = onenewapi_snapshot_generations(["onenewapi@old".into()]);
-        let mutation = OneNewApiMutationGuard::begin(vec!["onenewapi@old".into()]);
-        drop(mutation);
-        let current = onenewapi_snapshot_generations(["onenewapi@old".into()]);
-        let mut snapshots = vec![
-            Snapshot::ok("onenewapi@old", "Old · Key 1", None, vec![]),
-            Snapshot::ok("claude", "Claude", None, vec![]),
-        ];
-        let stale = retain_current_onenewapi_results(&mut snapshots, &expected, &current);
-        assert_eq!(stale, ["onenewapi@old"]);
-        assert_eq!(snapshots.len(), 1);
-        assert_eq!(snapshots[0].id, "claude");
-    }
-
-    struct SnapCacheGuard(String);
-
-    impl SnapCacheGuard {
-        fn new(id: &str) -> Self {
-            Self(id.to_string())
-        }
-    }
-
-    impl Drop for SnapCacheGuard {
-        fn drop(&mut self) {
-            fail_state().lock().unwrap().remove(&self.0);
-            last_ok().lock().unwrap().remove(&self.0);
-        }
-    }
-
-    #[test]
-    fn forget_provider_snapshot_clears_fail_state_and_last_ok() {
-        let id = "onenewapi@ticket03-forget";
-        let _guard = SnapCacheGuard::new(id);
-        fail_state().lock().unwrap().insert(
-            id.to_string(),
-            FailState {
-                until_ms: i64::MAX,
-                note: "benched".into(),
-                rate_limited: false,
-            },
-        );
-        last_ok().lock().unwrap().insert(
-            id.to_string(),
-            CachedSnap {
-                at: 1,
-                snap: Snapshot::ok(
-                    id,
-                    "Panel · Old",
-                    None,
-                    vec![Metric::text("Limit", "$10.00".into())],
-                ),
-            },
-        );
-        forget_provider_snapshot(id).unwrap();
-        assert!(!fail_state().lock().unwrap().contains_key(id));
-        assert!(!last_ok().lock().unwrap().contains_key(id));
-    }
-
-
-
-    #[test]
-    fn rename_cached_snapshot_updates_name_only() {
-        let id = "onenewapi@ticket03-rename";
-        let _guard = SnapCacheGuard::new(id);
-        fail_state().lock().unwrap().insert(
-            id.to_string(),
-            FailState {
-                until_ms: i64::MAX,
-                note: "benched".into(),
-                rate_limited: false,
-            },
-        );
-        last_ok().lock().unwrap().insert(
-            id.to_string(),
-            CachedSnap {
-                at: 42,
-                snap: Snapshot::ok(
-                    id,
-                    "Panel · Old",
-                    None,
-                    vec![Metric::text("Limit", "$10.00".into())],
-                ),
-            },
-        );
-        rename_cached_snapshot(id, "Panel · New".into()).unwrap();
-        let map = last_ok().lock().unwrap();
-        let entry = map.get(id).unwrap();
-        assert_eq!(entry.snap.name, "Panel · New");
-        assert_eq!(entry.at, 42);
-        assert_eq!(entry.snap.status, "ok");
-        assert_eq!(entry.snap.metrics.len(), 1);
-        assert_eq!(entry.snap.metrics[0].label, "Limit");
-        assert_eq!(entry.snap.metrics[0].value.as_deref(), Some("$10.00"));
-        drop(map);
-        assert_eq!(
-            fail_state().lock().unwrap().get(id).unwrap().note,
-            "benched"
-        );
-    }
-
-    #[test]
-    fn onenewapi_cached_rename_write_failure_keeps_old_name() {
-        let id = "onenewapi@ticket03-rename-fail";
-        let mut map = HashMap::from([(
-            id.to_string(),
-            CachedSnap {
-                at: 42,
-                snap: Snapshot::ok(id, "Panel · Old", None, vec![]),
-            },
-        )]);
-        let result = rename_cached_snapshot_in(&mut map, id, "Panel · New".into(), |_| {
-            Err("snapshot cache locked".into())
-        });
-        assert_eq!(result.unwrap_err(), "snapshot cache locked");
-        assert_eq!(map.get(id).unwrap().snap.name, "Panel · Old");
-    }
-
-    #[test]
-    fn onenewapi_multi_key_rename_write_failure_keeps_all_old_names() {
-        let a = "onenewapi@ticket06-rename-a";
-        let b = "onenewapi@ticket06-rename-b";
-        let mut map = HashMap::from([
-            (
-                a.to_string(),
-                CachedSnap {
-                    at: 1,
-                    snap: Snapshot::ok(a, "Old · One", None, vec![]),
-                },
-            ),
-            (
-                b.to_string(),
-                CachedSnap {
-                    at: 2,
-                    snap: Snapshot::ok(b, "Old · Two", None, vec![]),
-                },
-            ),
-        ]);
-        let result = rename_cached_snapshots_in(
-            &mut map,
-            &[
-                (a.to_string(), "New · One".into()),
-                (b.to_string(), "New · Two".into()),
-            ],
-            |_| Err("snapshot cache locked".into()),
-        );
-        assert_eq!(result.unwrap_err(), "snapshot cache locked");
-        assert_eq!(map.get(a).unwrap().snap.name, "Old · One");
-        assert_eq!(map.get(b).unwrap().snap.name, "Old · Two");
-        assert_eq!(map.get(a).unwrap().at, 1);
-        assert_eq!(map.get(b).unwrap().at, 2);
-    }
-
-    fn seed_onenewapi_cache(key_id: &str, name: &str) -> SnapCacheGuard {
-        let id = format!("onenewapi@{key_id}");
-        fail_state().lock().unwrap().insert(
-            id.clone(),
-            FailState {
-                until_ms: i64::MAX,
-                note: "benched".into(),
-                rate_limited: false,
-            },
-        );
-        last_ok().lock().unwrap().insert(
-            id.clone(),
-            CachedSnap {
-                at: 42,
-                snap: Snapshot::ok(
-                    &id,
-                    name,
-                    None,
-                    vec![Metric::text("Limit", "$10.00".into())],
-                ),
-            },
-        );
-        SnapCacheGuard::new(&id)
-    }
-
-    fn onenewapi_site(
-        id: &str,
-        name: &str,
-        base_url: &str,
-        keys: &[(&str, &str)],
-    ) -> crate::providers::onenewapi::SiteDto {
-        crate::providers::onenewapi::SiteDto {
-            id: id.into(),
-            name: name.into(),
-            base_url: base_url.into(),
-            has_access_token: false,
-            user_id: String::new(),
-            keys: keys
-                .iter()
-                .map(|(kid, label)| crate::providers::onenewapi::KeyDto {
-                    id: (*kid).into(),
-                    label: (*label).into(),
-                    has_api_key: true,
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn forget_onenewapi_key_ids_clears_listed_keys_only() {
-        let _a = seed_onenewapi_cache("keep-a", "Panel · A");
-        let _b = seed_onenewapi_cache("drop-b", "Panel · B");
-        let _c = seed_onenewapi_cache("drop-c", "Panel · C");
-        forget_onenewapi_key_ids(["drop-b".into(), "drop-c".into()]).unwrap();
-        assert!(last_ok().lock().unwrap().contains_key("onenewapi@keep-a"));
-        assert!(fail_state()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@keep-a"));
-        assert!(!last_ok().lock().unwrap().contains_key("onenewapi@drop-b"));
-        assert!(!fail_state()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@drop-b"));
-        assert!(!last_ok().lock().unwrap().contains_key("onenewapi@drop-c"));
-        assert!(!fail_state()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@drop-c"));
-    }
-
-    #[test]
-    fn onenewapi_url_change_forgets_that_sites_keys() {
-        let _a = seed_onenewapi_cache("site-a1", "Panel · One");
-        let _b = seed_onenewapi_cache("site-a2", "Panel · Two");
-        let _other = seed_onenewapi_cache("other-1", "Other · One");
-        let previous = onenewapi_site(
-            "site-a",
-            "Panel",
-            "http://127.0.0.1:1",
-            &[("site-a1", "One"), ("site-a2", "Two")],
-        );
-        let updated = onenewapi_site(
-            "site-a",
-            "Panel",
-            "http://127.0.0.1:2",
-            &[("site-a1", "One"), ("site-a2", "Two")],
-        );
-        forget_onenewapi_key_ids(updated.keys.iter().map(|key| key.id.clone())).unwrap();
-        onenewapi_after_site_save(&previous, &updated).unwrap();
-        assert!(!last_ok().lock().unwrap().contains_key("onenewapi@site-a1"));
-        assert!(!last_ok().lock().unwrap().contains_key("onenewapi@site-a2"));
-        assert!(!fail_state()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@site-a1"));
-        assert!(last_ok().lock().unwrap().contains_key("onenewapi@other-1"));
-        assert!(fail_state()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@other-1"));
-    }
-
-    #[test]
-    fn onenewapi_name_change_renames_child_cache_without_clearing() {
-        let _a = seed_onenewapi_cache("site-n1", "Old · One");
-        let _b = seed_onenewapi_cache("site-n2", "Old · Two");
-        let previous = onenewapi_site(
-            "site-n",
-            "Old",
-            "http://127.0.0.1:1",
-            &[("site-n1", "One"), ("site-n2", "Two")],
-        );
-        let updated = onenewapi_site(
-            "site-n",
-            "New",
-            "http://127.0.0.1:1",
-            &[("site-n1", "One"), ("site-n2", "Two")],
-        );
-        onenewapi_after_site_save(&previous, &updated).unwrap();
-        let map = last_ok().lock().unwrap();
-        assert_eq!(map.get("onenewapi@site-n1").unwrap().snap.name, "New · One");
-        assert_eq!(map.get("onenewapi@site-n2").unwrap().snap.name, "New · Two");
-        assert_eq!(map.get("onenewapi@site-n1").unwrap().at, 42);
-        assert_eq!(map.get("onenewapi@site-n1").unwrap().snap.metrics.len(), 1);
-        drop(map);
-        assert_eq!(
-            fail_state()
-                .lock()
-                .unwrap()
-                .get("onenewapi@site-n1")
-                .unwrap()
-                .note,
-            "benched"
-        );
-    }
-
-    fn sample_card_layout() -> Value {
-        json!({
-            "metricOrder": ["Usage"],
-            "onDemand": [],
-            "hidden": [],
-            "starred": ["Usage"],
-            "expanded": false
-        })
-    }
-
-    #[test]
-    fn purge_onenewapi_from_config_drops_only_those_snapshot_ids() {
-        let mut cfg = json!({
-            "disabled": ["onenewapi", "onenewapi@drop", "onenewapi@keep", "aihubmix"],
-            "layout": {
-                "providerOrder": [
-                    "aihubmix",
-                    "onenewapi",
-                    "onenewapi@drop",
-                    "onenewapi@keep",
-                    "onenewapi@other"
-                ],
-                "providers": {
-                    "aihubmix": sample_card_layout(),
-                    "onenewapi": sample_card_layout(),
-                    "onenewapi@drop": sample_card_layout(),
-                    "onenewapi@keep": sample_card_layout(),
-                    "onenewapi@other": sample_card_layout()
-                }
-            },
-            "pinned": {"provider": "onenewapi@drop", "label": "Usage"},
-            "trayProviders": ["onenewapi@drop", "aihubmix", "onenewapi@keep"]
-        });
-        let patch = purge_onenewapi_from_config(&mut cfg, &["onenewapi@drop".into()]);
-        assert_eq!(
-            cfg["disabled"],
-            json!(["onenewapi", "onenewapi@keep", "aihubmix"])
-        );
-        assert_eq!(
-            cfg["layout"]["providerOrder"],
-            json!(["aihubmix", "onenewapi", "onenewapi@keep", "onenewapi@other"])
-        );
-        assert!(cfg["layout"]["providers"].get("onenewapi@drop").is_none());
-        assert!(cfg["layout"]["providers"].get("onenewapi@keep").is_some());
-        assert!(cfg["layout"]["providers"].get("onenewapi@other").is_some());
-        assert!(cfg["layout"]["providers"].get("aihubmix").is_some());
-        assert!(cfg["layout"]["providers"].get("onenewapi").is_some());
-        assert_eq!(cfg["pinned"], Value::Null);
-        assert_eq!(cfg["trayProviders"], json!(["aihubmix", "onenewapi@keep"]));
-        assert!(patch.get("disabled").is_some());
-        assert!(patch.get("layout").is_some());
-        assert_eq!(patch["pinned"], Value::Null);
-        assert!(patch.get("trayProviders").is_some());
-    }
-
-    #[test]
-    fn purge_onenewapi_from_config_keeps_family_disabled_and_unrelated_pin() {
-        let mut cfg = json!({
-            "disabled": ["onenewapi", "onenewapi@drop"],
-            "layout": {
-                "providerOrder": ["aihubmix", "onenewapi", "onenewapi@drop"],
-                "providers": {
-                    "aihubmix": sample_card_layout(),
-                    "onenewapi@drop": sample_card_layout()
-                }
-            },
-            "pinned": {"provider": "aihubmix", "label": "Usage"},
-            "trayProviders": ["aihubmix"]
-        });
-        let patch = purge_onenewapi_from_config(&mut cfg, &["onenewapi@drop".into()]);
-        assert_eq!(cfg["disabled"], json!(["onenewapi"]));
-        assert_eq!(
-            cfg["pinned"],
-            json!({"provider": "aihubmix", "label": "Usage"})
-        );
-        assert_eq!(cfg["trayProviders"], json!(["aihubmix"]));
-        assert_eq!(
-            cfg["layout"]["providerOrder"],
-            json!(["aihubmix", "onenewapi"])
-        );
-        assert!(patch.get("pinned").is_none());
-        assert!(patch.get("trayProviders").is_none());
-    }
-
-    #[test]
-    fn purge_onenewapi_from_config_drops_all_site_keys_keeps_other_sites() {
-        let mut cfg = json!({
-            "disabled": ["onenewapi@a1", "onenewapi@a2", "onenewapi@b1", "aihubmix"],
-            "layout": {
-                "providerOrder": [
-                    "aihubmix",
-                    "onenewapi@a1",
-                    "onenewapi@a2",
-                    "onenewapi@b1"
-                ],
-                "providers": {
-                    "aihubmix": sample_card_layout(),
-                    "onenewapi@a1": sample_card_layout(),
-                    "onenewapi@a2": sample_card_layout(),
-                    "onenewapi@b1": sample_card_layout()
-                }
-            },
-            "pinned": {"provider": "onenewapi@a2", "label": "Usage"},
-            "trayProviders": ["onenewapi@a1", "onenewapi@b1", "aihubmix"]
-        });
-        let patch =
-            purge_onenewapi_from_config(&mut cfg, &["onenewapi@a1".into(), "onenewapi@a2".into()]);
-        assert_eq!(cfg["disabled"], json!(["onenewapi@b1", "aihubmix"]));
-        assert_eq!(
-            cfg["layout"]["providerOrder"],
-            json!(["aihubmix", "onenewapi@b1"])
-        );
-        assert!(cfg["layout"]["providers"].get("onenewapi@a1").is_none());
-        assert!(cfg["layout"]["providers"].get("onenewapi@a2").is_none());
-        assert!(cfg["layout"]["providers"].get("onenewapi@b1").is_some());
-        assert!(cfg["layout"]["providers"].get("aihubmix").is_some());
-        assert_eq!(cfg["pinned"], Value::Null);
-        assert_eq!(cfg["trayProviders"], json!(["onenewapi@b1", "aihubmix"]));
-        assert!(patch.get("disabled").is_some());
-    }
-
-    #[test]
-    fn purge_onenewapi_cards_drops_one_key_cache_and_alerts() {
-        let _keep = seed_onenewapi_cache("ticket07-keep", "Panel · Keep");
-        let _drop = seed_onenewapi_cache("ticket07-drop", "Panel · Drop");
-        let _other = seed_onenewapi_cache("ticket07-other", "Other · One");
-        alerts::insert_state_for_test("onenewapi@ticket07-drop:Usage");
-        alerts::insert_state_for_test("onenewapi@ticket07-keep:Usage");
-        alerts::insert_state_for_test("onenewapi@ticket07-other:Usage");
-        purge_onenewapi_cards(&["ticket07-drop".into()]).unwrap();
-        assert!(last_ok()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-keep"));
-        assert!(fail_state()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-keep"));
-        assert!(!last_ok()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-drop"));
-        assert!(!fail_state()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-drop"));
-        assert!(last_ok()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-other"));
-        assert!(fail_state()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-other"));
-        assert!(!alerts::has_state_for_test("onenewapi@ticket07-drop:Usage"));
-        assert!(alerts::has_state_for_test("onenewapi@ticket07-keep:Usage"));
-        assert!(alerts::has_state_for_test("onenewapi@ticket07-other:Usage"));
-        alerts::forget_snapshot("onenewapi@ticket07-keep");
-        alerts::forget_snapshot("onenewapi@ticket07-other");
-    }
-
-    #[test]
-    fn purge_onenewapi_cards_config_save_failure_keeps_snapshots_and_alerts() {
-        let _keep = seed_onenewapi_cache("ticket07-keep-cfg", "Panel · Keep");
-        let _drop = seed_onenewapi_cache("ticket07-drop-cfg", "Panel · Drop");
-        alerts::insert_state_for_test("onenewapi@ticket07-drop-cfg:Usage");
-        alerts::insert_state_for_test("onenewapi@ticket07-keep-cfg:Usage");
-        let result = purge_onenewapi_cards_with(&["ticket07-drop-cfg".into()], |_| {
-            Err("config locked".into())
-        });
-        assert_eq!(result.unwrap_err(), "config locked");
-        assert!(last_ok()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-drop-cfg"));
-        assert!(fail_state()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-drop-cfg"));
-        assert!(last_ok()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-keep-cfg"));
-        assert!(fail_state()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-keep-cfg"));
-        assert!(alerts::has_state_for_test(
-            "onenewapi@ticket07-drop-cfg:Usage"
-        ));
-        assert!(alerts::has_state_for_test(
-            "onenewapi@ticket07-keep-cfg:Usage"
-        ));
-        alerts::forget_snapshot("onenewapi@ticket07-drop-cfg");
-        alerts::forget_snapshot("onenewapi@ticket07-keep-cfg");
-    }
-
-    #[test]
-    fn purge_restores_card_settings_when_cache_cleanup_fails() {
-        let cfg = std::cell::RefCell::new(json!({
-            "disabled": ["onenewapi@drop", "aihubmix"],
-            "layout": {
-                "providerOrder": ["onenewapi@drop", "aihubmix"],
-                "providers": {
-                    "onenewapi@drop": {"starred": ["Usage"]},
-                    "aihubmix": {"starred": ["Usage"]}
-                }
-            },
-            "pinned": {"provider": "onenewapi@drop", "metric": "Usage"},
-            "trayProviders": ["onenewapi@drop", "aihubmix"]
-        }));
-        let original = cfg.borrow().clone();
-        let _keep = seed_onenewapi_cache("keep", "Panel · Keep");
-        let _drop = seed_onenewapi_cache("drop", "Panel · Drop");
-        alerts::insert_state_for_test("onenewapi@drop:Usage");
-        alerts::insert_state_for_test("onenewapi@keep:Usage");
-        let result = purge_onenewapi_cards_coordinated(
-            &["drop".into()],
-            |ids| {
-                let mut cfg = cfg.borrow_mut();
-                let before = cfg.clone();
-                let patch = purge_onenewapi_from_config(&mut cfg, ids);
-                assert!(!patch.as_object().unwrap().is_empty());
-                assert_ne!(*cfg, before);
-                Ok(onenewapi_purge_restore_patch(&before, &patch))
-            },
-            |_| Err("cache locked".into()),
-            |restore| {
-                let mut cfg = cfg.borrow_mut();
-                if let Some(obj) = restore.as_object() {
-                    for (k, v) in obj {
-                        cfg[k.clone()] = v.clone();
-                    }
-                }
-                Ok(())
-            },
-        );
-        assert_eq!(result.unwrap_err(), "cache locked");
-        assert_eq!(*cfg.borrow(), original);
-        assert!(last_ok().lock().unwrap().contains_key("onenewapi@drop"));
-        assert!(last_ok().lock().unwrap().contains_key("onenewapi@keep"));
-        assert!(alerts::has_state_for_test("onenewapi@drop:Usage"));
-        assert!(alerts::has_state_for_test("onenewapi@keep:Usage"));
-        alerts::forget_snapshot("onenewapi@drop");
-        alerts::forget_snapshot("onenewapi@keep");
-    }
-
-    #[test]
-    fn purge_onenewapi_cards_drops_all_site_child_cache() {
-        let _a1 = seed_onenewapi_cache("ticket07-a1", "Panel · One");
-        let _a2 = seed_onenewapi_cache("ticket07-a2", "Panel · Two");
-        let _b1 = seed_onenewapi_cache("ticket07-b1", "Other · One");
-        alerts::insert_state_for_test("onenewapi@ticket07-a1:Usage");
-        alerts::insert_state_for_test("onenewapi@ticket07-a2:Usage");
-        alerts::insert_state_for_test("onenewapi@ticket07-b1:Usage");
-        purge_onenewapi_cards(&["ticket07-a1".into(), "ticket07-a2".into()]).unwrap();
-        assert!(!last_ok()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-a1"));
-        assert!(!last_ok()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-a2"));
-        assert!(last_ok()
-            .lock()
-            .unwrap()
-            .contains_key("onenewapi@ticket07-b1"));
-        assert!(!alerts::has_state_for_test("onenewapi@ticket07-a1:Usage"));
-        assert!(!alerts::has_state_for_test("onenewapi@ticket07-a2:Usage"));
-        assert!(alerts::has_state_for_test("onenewapi@ticket07-b1:Usage"));
-        alerts::forget_snapshot("onenewapi@ticket07-b1");
-    }
-}

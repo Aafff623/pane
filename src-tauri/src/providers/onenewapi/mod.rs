@@ -1,4 +1,5 @@
 mod billing;
+pub(crate) mod commands;
 mod fingerprint;
 mod ids;
 mod snapshot;
