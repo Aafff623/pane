@@ -95,14 +95,20 @@ Local `release` profiles are never needed: releases are built by CI.
 | Frontend UI — rendering, refresh loop, settings (single-file entry point, sectioned by comment banners; by far the largest file in the repo) | `src/main.ts` |
 | Provider catalog (frontend mirror of the Rust one) | `src/providerCatalog.ts` |
 | Brand icons / colors | `src/providerVisuals.ts` |
-| OS seam (secrets, locale, processes, paths, WebView hint) | `src-tauri/src/platform/` |
-| All Tauri commands, snapshot cache, account-swap guards | `src-tauri/src/lib.rs` |
+| OS seam (secrets, locale, processes, paths, registry, WebView hint) | `src-tauri/src/platform/` |
+| Composition root — config commands, snapshot cache, refresh, tray wiring | `src-tauri/src/lib.rs` |
+| Settings store (defaults, key allowlist, patch/persist) | `src-tauri/src/config.rs` |
+| Atomic state writes (bytes/JSON/owner-only, fault injection) | `src-tauri/src/state_file.rs` |
+| Account identity views (cached paint vs snapshot retention) | `src-tauri/src/account_index.rs` |
+| Panel/popover window geometry, visibility and commands | `src-tauri/src/window_shell.rs` |
+| Login command wrappers (OAuth device/PKCE/loopback) | `src-tauri/src/login_commands.rs` |
+| Shared secret id/mask policies and URL redaction | `src-tauri/src/secret_identity.rs`, `src-tauri/src/text_scrub.rs` |
 | Local CLI-log spend scanner + model pricing | `src-tauri/src/spend.rs`, `src-tauri/src/pricing.rs` |
 | RTK command-output savings (CLI + project DB + daily snapshots) | `src-tauri/src/rtk_savings.rs` |
 | OAuth — device-code (codex/copilot/xai) · PKCE (Cursor) | `src-tauri/src/oauth.rs`, `src-tauri/src/cursor_oauth.rs` |
 | Multi-account stores (card ids are `family@<fnv1a>`) | `src-tauri/src/accounts.rs`, `antigravity_accounts.rs`, `cursor_accounts.rs` |
 | Panel-window auth center — grouped account rows (read-only assembly) | `src-tauri/src/auth_center.rs` (+ `auth_center_list` in lib.rs) |
-| One/New API relay subsystem | `src-tauri/src/providers/onenewapi/` |
+| One/New API relay subsystem (store, snapshot, billing, policy + commands) | `src-tauri/src/providers/onenewapi/` |
 | Local HTTP API `127.0.0.1:6736/v1/usage` (secret-redacting, tested) | `src-tauri/src/httpapi.rs` |
 | Provider/parsing test harness (compiles the real sources via `#[path]`) | `parse-tests/` |
 | Website — Next.js 16 static export, Pane content, business routes in the Worker | `site/src/`, `site/worker.js`, `site/wrangler.jsonc` |
@@ -110,6 +116,9 @@ Local `release` profiles are never needed: releases are built by CI.
 
 Domain vocabulary (the glossary) → [`CONTEXT.md`](CONTEXT.md); verified engineering
 facts, constraints and failure modes → [`docs/project-facts.md`](docs/project-facts.md).
+Architecture map, task pool and batch evidence → [`docs/architecture/`](docs/architecture/);
+the machine-checked import/atomic-write/config-reader rules live in
+`scripts/architecture-rules.mjs` (run it before touching module boundaries).
 
 ## UI conventions (two surfaces, two rule sets)
 
