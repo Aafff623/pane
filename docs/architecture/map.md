@@ -7,7 +7,8 @@ Baseline: `08b9dfbb` (2026-11-29), v0.13.0. Counts are from that tree.
 | Surface | Entry point | Notes |
 | --- | --- | --- |
 | Desktop frontend | `src/main.ts` (25.5k lines) | Composition root: state, rendering, DOM events, window-form switch. Already-extracted pure modules live in `src/*.ts` and `src/ui/`, `src/settings/`. |
-| Desktop backend | `src-tauri/src/lib.rs` (6.6k lines after AG-006/AG-008) | Tauri commands, managed state, snapshot cache, window lifecycle. Domain modules sit next to it. |
+| Desktop backend | `src-tauri/src/lib.rs` (6.2k lines after AG-006/AG-007/AG-008) | Tauri commands, managed state, snapshot cache, tray wiring. Domain modules sit next to it. |
+| Window shell | `src-tauri/src/window_shell.rs` | Panel bounds, panel-window build, popover placement/scale/pin, window commands. |
 | One/New API subsystem | `src-tauri/src/providers/onenewapi/` | Store, snapshot, billing, fingerprint and the command/policy module. |
 | Provider layer | `src-tauri/src/providers/` | One module per family plus shared dispatch/catalog. |
 | OS seam | `src-tauri/src/platform/` | The only place allowed to hold Win32 / Unix-specific knowledge (ADR 0002). |

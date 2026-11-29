@@ -2,6 +2,25 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## AG-007 — Panel and popover plumbing move into window_shell.rs (2026-11-29)
+
+- Problem: panel bounds persistence, panel-window construction, popover
+  placement/scale/pin and nine window commands lived in `lib.rs`; the window
+  event handler also poked the focus/auto-hide statics directly.
+- Change: `src-tauri/src/window_shell.rs` owns the native window state.
+  `lib.rs` keeps the tray/menu wiring and calls `pub(crate)` entry points
+  (`ensure_panel_window`, `toggle_popover`, `toggle_popover_centered`,
+  `dismiss_popover`, `schedule_panel_bounds_save`, `save_panel_bounds`). The
+  focus bookkeeping is now `note_focus_gained`, `focus_gained_within` and
+  `note_auto_hide`, so the event handler no longer touches the atomics.
+  `now_ms` stays in the root as a shared helper.
+- Evidence: `cargo +stable-x86_64-pc-windows-msvc check` passes; app lib tests
+  serial **1254 passed / 0 failed / 21 ignored**; parse-tests serial **1253
+  passed / 0 failed / 21 ignored**; `lib.rs` 6,600 → 6,210 lines.
+- Not verified: tray clicks, Alt+2, resize/move persistence and the
+  off-monitor restore are interactive behaviors; they need owner UI
+  acceptance on the desktop. The bodies are moves, not rewrites.
+
 ## AG-008 — One/New API coordination moves into its provider module (2026-11-29)
 
 - Problem: the family's mutation generations, config purge policy, cache
