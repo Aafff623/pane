@@ -45,6 +45,7 @@ mod windsurf_login;
 mod oauth;
 mod oauth_util;
 mod platform;
+mod state_file;
 mod secret_identity;
 mod text_scrub;
 mod window_shell;
@@ -1792,7 +1793,7 @@ fn persist_last_ok_at(
         .parent()
         .ok_or_else(|| "snapshot cache path has no parent".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| format!("create snapshot cache dir: {e}"))?;
-    accounts::write_json_atomic(path, serialized)
+    state_file::write_json_atomic(path, serialized)
 }
 
 fn persist_last_ok(map: &HashMap<String, CachedSnap>) -> Result<(), String> {
@@ -3412,7 +3413,7 @@ async fn run_usage_fetch_inner_mode(
             let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
             let _ = snapshot_store::reconcile_identities(
                 &mut map, &stored, &current, persist_last_ok, |stamp| {
-                    accounts::write_json_atomic(
+                    state_file::write_json_atomic(
                         &stamp_file,
                         serde_json::to_string_pretty(stamp).map_err(|error| error.to_string())?,
                     )

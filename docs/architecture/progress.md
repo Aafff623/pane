@@ -2,6 +2,24 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## AG-010a / AG-011 — The last named cycle is broken by a state-file leaf (2026-11-29)
+
+- Problem: `accounts` and `secretstore` imported each other; the only reason
+  was the atomic JSON writer living in `accounts`. That writer was also the
+  de-facto standard for 16 other stores.
+- Change: `src-tauri/src/state_file.rs` owns `write_json_atomic` (unique
+  temp name = pid + sequence, cleanup on failure, atomic replace) and the
+  harness fault-injection seam. Every `accounts::write_json_atomic` caller
+  (accounts, secretstore, antigravity/codex/cursor/login stores, usage
+  history, backup, lib, qodercan) now imports the leaf; the `state_file` tests
+  moved there, plus an overwrite test.
+- Guard: `architecture-rules.mjs` rejects `secretstore -> crate::accounts`.
+- Evidence: `architecture rules hold`; app test build compiles; harness
+  serial **1254 passed / 0 failed / 21 ignored** (677 s on a loaded machine).
+- Remaining: about a dozen hand-rolled `.json.tmp` writes outside the
+  account family (spend, pricing, oauth, keyvault, pricing_timeline,
+  providers/*) still bypass `state_file`; they are the rest of AG-010.
+
 ## AG-016 — Two real module cycles are broken (2026-11-29)
 
 - Problem: `limits.rs` imported `httpapi::sanitize_text`, and `search_keys.rs`

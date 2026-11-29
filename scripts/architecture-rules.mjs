@@ -64,6 +64,11 @@ export const FORBIDDEN_RUST_EDGES = [
     pattern: /\bcrate::keyvault\b/,
     why: "ids/masks live in secret_identity; search_keys must not depend on keyvault",
   },
+  {
+    file: "src-tauri/src/secretstore.rs",
+    pattern: /\bcrate::accounts\b/,
+    why: "the atomic writer lives in state_file; secretstore must not depend on accounts",
+  },
 ];
 
 export function rustEdgeViolations(relFile, source) {

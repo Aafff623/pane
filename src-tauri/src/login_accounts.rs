@@ -119,7 +119,7 @@ fn read_accounts_from(base: &Path, family: &str, migrate: bool) -> Vec<LoginAcco
         }
         // Best-effort: a failed rewrite keeps the plaintext fallback.
         if let Ok(body) = serde_json::to_string_pretty(&file_rows) {
-            let _ = crate::accounts::write_json_atomic(&accounts_file(base, family), body);
+            let _ = crate::state_file::write_json_atomic(&accounts_file(base, family), body);
         }
     }
     out.retain(|a| !a.account_id.trim().is_empty() && !a.access_token.trim().is_empty());
@@ -180,7 +180,7 @@ pub fn save_to(base: &Path, family: &str, accounts: &[LoginAccount]) -> Result<(
     // fields), but the failure mode is unacceptable, so it is a hard error.
     let body = serde_json::to_string_pretty(&rows)
         .map_err(|e| format!("serialize {family} login accounts: {e}"))?;
-    crate::accounts::write_json_atomic(&accounts_file(base, family), body)
+    crate::state_file::write_json_atomic(&accounts_file(base, family), body)
         .map_err(|e| format!("write {family} login accounts: {e}"))?;
     // GC: drop vault slots for cards no longer in the file — only now that
     // the new file is safely on disk.
@@ -699,10 +699,10 @@ mod tests {
         let file = base.join("login-accounts").join("copilot.json");
 
         // Dropping B fails at the file write: B's vault slot must survive.
-        crate::accounts::fail_json_writes_for(&file);
+        crate::state_file::fail_json_writes_for(&file);
         let err = save_to(&base, "copilot", &[a.clone()]);
         assert!(err.is_err(), "the injected write failure must surface");
-        crate::accounts::clear_json_write_failure_for(&file);
+        crate::state_file::clear_json_write_failure_for(&file);
 
         // Old file untouched and B's slot alive: a load still returns both.
         let during = load_from(&base, "copilot");

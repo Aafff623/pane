@@ -59,6 +59,14 @@ test("the two broken cycles may not grow back", () => {
     rustEdgeViolations("src-tauri/src/search_keys.rs", "crate::secret_identity::mask_key(k)"),
     [],
   );
+  assert.equal(
+    rustEdgeViolations("src-tauri/src/secretstore.rs", "crate::accounts::write_json_atomic(p, s)").length,
+    1,
+  );
+  assert.deepEqual(
+    rustEdgeViolations("src-tauri/src/secretstore.rs", "crate::state_file::write_json_atomic(p, s)"),
+    [],
+  );
 });
 
 test("the checked leaf set is non-empty", () => {

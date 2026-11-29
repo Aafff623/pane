@@ -90,7 +90,7 @@ fn read_accounts_from(base: &Path, migrate: bool) -> Vec<CursorAccount> {
     if dirty {
         // Best-effort rewrite: keeps only the non-secret row shape.
         if let Ok(body) = serde_json::to_string_pretty(&disk_rows) {
-            let _ = crate::accounts::write_json_atomic(&accounts_file(base), body);
+            let _ = crate::state_file::write_json_atomic(&accounts_file(base), body);
         }
     }
     rows.into_iter()
@@ -125,7 +125,7 @@ pub fn save_accounts_to(base: &Path, accounts: &[CursorAccount]) -> Result<(), S
     }
     let old_rows = parse_rows(&std::fs::read_to_string(accounts_file(base)).unwrap_or_default());
     std::fs::create_dir_all(base).map_err(|e| format!("create config dir: {e}"))?;
-    crate::accounts::write_json_atomic(
+    crate::state_file::write_json_atomic(
         &accounts_file(base),
         serde_json::to_string_pretty(&rows).unwrap_or_default(),
     )
@@ -335,9 +335,9 @@ mod tests {
         };
         save_accounts_to(&base, &[account.clone()]).unwrap();
         let path = accounts_file(&base);
-        crate::accounts::fail_json_writes_for(&path);
+        crate::state_file::fail_json_writes_for(&path);
         let result = save_accounts_to(&base, &[]);
-        crate::accounts::clear_json_write_failure_for(&path);
+        crate::state_file::clear_json_write_failure_for(&path);
         assert!(result.is_err());
         let rows = load_accounts_from(&base);
         assert_eq!(rows.len(), 1);

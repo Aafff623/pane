@@ -107,7 +107,7 @@ pub fn save_session(scope: &str, path: &Path, doc: &Value) -> Result<(), String>
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create session directory: {e}"))?;
     }
-    crate::accounts::write_json_atomic(path, raw)?;
+    crate::state_file::write_json_atomic(path, raw)?;
     // If a previous vault value is still readable, remove it before exposing
     // the fallback file. Otherwise the next vault-first read could resurrect
     // the old session and hide the newly rotated one.
@@ -184,7 +184,7 @@ pub fn strip_api_key_field(path: &Path) -> bool {
         return std::fs::remove_file(path).is_ok();
     }
     match serde_json::to_string_pretty(&doc) {
-        Ok(text) => crate::accounts::write_json_atomic(path, text).is_ok(),
+        Ok(text) => crate::state_file::write_json_atomic(path, text).is_ok(),
         Err(_) => false,
     }
 }

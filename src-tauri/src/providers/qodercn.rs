@@ -447,7 +447,7 @@ fn load_checkin_state() -> CheckinState {
 fn save_checkin_state(state: &CheckinState) {
     if let Some(path) = checkin_state_path() {
         if let Ok(body) = serde_json::to_string(state) {
-            let _ = crate::accounts::write_json_atomic(&path, body);
+            let _ = crate::state_file::write_json_atomic(&path, body);
         }
     }
 }

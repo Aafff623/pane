@@ -71,7 +71,7 @@ fn save_suppressed(base: &Path, ids: &HashSet<String>) -> Result<(), String> {
     let mut list: Vec<String> = ids.iter().cloned().collect();
     list.sort();
     std::fs::create_dir_all(base).map_err(|e| format!("create config dir: {e}"))?;
-    crate::accounts::write_json_atomic(
+    crate::state_file::write_json_atomic(
         &suppressed_file(base),
         serde_json::to_string_pretty(&list).unwrap_or_default(),
     )
@@ -141,7 +141,7 @@ fn read_accounts_from(base: &Path, migrate: bool) -> Vec<CodexLogin> {
             }
         }
         if let Ok(body) = serde_json::to_string_pretty(&file_rows) {
-            let _ = crate::accounts::write_json_atomic(&accounts_file(base), body);
+            let _ = crate::state_file::write_json_atomic(&accounts_file(base), body);
         }
     }
     out.retain(|a| !a.account_id.trim().is_empty() && !a.access_token.trim().is_empty());
@@ -174,7 +174,7 @@ pub fn save_accounts_to(base: &Path, accounts: &[CodexLogin]) -> Result<(), Stri
     }
     let previous = parse_accounts(&std::fs::read_to_string(accounts_file(base)).unwrap_or_default());
     std::fs::create_dir_all(base).map_err(|e| format!("create config dir: {e}"))?;
-    crate::accounts::write_json_atomic(
+    crate::state_file::write_json_atomic(
         &accounts_file(base), serde_json::to_string_pretty(&rows).unwrap_or_default(),
     ).map_err(|e| format!("write codex accounts: {e}"))?;
     for old in previous {
@@ -705,9 +705,9 @@ mod tests {
         let base = std::env::temp_dir().join(format!("pane-codex-failed-delete-{}", std::process::id()));
         let account = login("failed-delete-unique", "Keep me");
         save_accounts_to(&base, &[account]).unwrap();
-        crate::accounts::fail_json_writes_for(&accounts_file(&base));
+        crate::state_file::fail_json_writes_for(&accounts_file(&base));
         let result = save_accounts_to(&base, &[]);
-        crate::accounts::clear_json_write_failure_for(&accounts_file(&base));
+        crate::state_file::clear_json_write_failure_for(&accounts_file(&base));
         assert!(result.is_err());
         let rows = load_accounts_from(&base);
         assert_eq!(rows.len(), 1);
@@ -732,9 +732,9 @@ mod tests {
                 label: Some("Slot".into()), expires_at: String::new(),
             }).unwrap(),
         ).unwrap();
-        crate::accounts::fail_json_writes_for(&accounts_file(&base));
+        crate::state_file::fail_json_writes_for(&accounts_file(&base));
         let rows = load_with_imported_single_login_from(&base);
-        crate::accounts::clear_json_write_failure_for(&accounts_file(&base));
+        crate::state_file::clear_json_write_failure_for(&accounts_file(&base));
         assert_eq!(rows.len(), 1);
         assert!(crate::oauth::peek_from(&base.join("oauth"), "codex").is_some(),
             "the slot is retired only after the store durably owns the credential");

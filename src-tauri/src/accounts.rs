@@ -15,6 +15,8 @@ use std::path::PathBuf;
 #[cfg(feature = "harness")]
 use std::sync::Mutex;
 
+use crate::state_file::write_json_atomic;
+
 /// One row of accounts/<provider>.json. `label` may be empty (the UI shows
 /// a localized "Account N"); `base_url` is only meaningful for
 /// relaybalance, whose accounts each point at their own relay host.
@@ -150,51 +152,6 @@ pub fn load_accounts_from(base: &std::path::Path, provider: &str) -> Vec<Account
         }
     }
     out
-}
-
-/// Temp file + rename so a crash mid-write can never truncate a store that
-/// holds plaintext credentials. Shared by the other token stores.
-pub(crate) fn write_json_atomic(path: &std::path::Path, contents: String) -> Result<(), String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    #[cfg(feature = "harness")]
-    if FAIL_WRITE_PATH.lock().unwrap_or_else(|e| e.into_inner()).contains(&path.to_path_buf()) {
-        return Err(format!("replace {}: injected write failure (test)", path.display()));
-    }
-    let tmp = path.with_extension(format!(
-        "json.{}.{}.tmp", std::process::id(), SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = std::fs::write(&tmp, contents)
-        .and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.map_err(|e| format!("replace {}: {e}", path.display()))
-}
-
-/// Test-only failure injection (harness build): atomic writes to this exact
-/// path fail so the "file write failed mid-save" data-safety paths are
-/// exercisable without touching the real filesystem state of a live store.
-/// The target is an exact, test-unique path rather than a key prefix
-/// (unlike `secretstore`'s per-prefix seam): this injects a DIFFERENT fault
-/// — file-write failure rather than vault-write failure — and an exact path
-/// already keeps parallel tests from colliding. A new concurrent user of
-/// this seam needs the concurrency re-examined first.
-#[cfg(feature = "harness")]
-static FAIL_WRITE_PATH: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-
-/// Fails every [`write_json_atomic`] call targeting exactly `path` until
-/// [`clear_json_write_failure_for`]. Other paths (and every other test) are
-/// unaffected.
-#[cfg(feature = "harness")]
-pub(crate) fn fail_json_writes_for(path: &std::path::Path) {
-    FAIL_WRITE_PATH.lock().unwrap_or_else(|e| e.into_inner()).push(path.to_path_buf());
-}
-
-/// Undoes [`fail_json_writes_for`].
-#[cfg(feature = "harness")]
-pub(crate) fn clear_json_write_failure_for(path: &std::path::Path) {
-    FAIL_WRITE_PATH.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != path);
 }
 
 pub fn save_accounts_to(
@@ -614,20 +571,7 @@ pub fn display_label(stored: &str, n: usize, locale: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn atomic_write_failure_keeps_destination_and_removes_secret_staging_file() {
-        let base = std::env::temp_dir().join(format!("pane-atomic-failure-{}", std::process::id()));
-        std::fs::create_dir_all(&base).unwrap();
-        let destination = base.join("occupied");
-        std::fs::create_dir_all(&destination).unwrap();
-        std::fs::write(destination.join("marker"), "previous").unwrap();
-        assert!(super::write_json_atomic(&destination, "synthetic-private-session".into()).is_err());
-        assert_eq!(std::fs::read_to_string(destination.join("marker")).unwrap(), "previous");
-        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1);
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    use super::*;
+        use super::*;
 
     #[test]
     fn main_key_refresh_does_not_resurrect_an_archived_or_deleted_account() {
@@ -665,9 +609,9 @@ mod tests {
         let provider="main-key-save-failure-regression";
         let base=std::env::temp_dir().join(format!("pane-main-key-save-failure-{}",std::process::id()));
         crate::secretstore::put(&crate::secretstore::provider_key(provider),"synthetic-import-key").unwrap();
-        fail_json_writes_for(&accounts_file(&base,provider));
+        crate::state_file::fail_json_writes_for(&accounts_file(&base,provider));
         let failed=load_with_imported_main_key_from(&base,provider);
-        clear_json_write_failure_for(&accounts_file(&base,provider));
+        crate::state_file::clear_json_write_failure_for(&accounts_file(&base,provider));
         assert!(failed.is_err());
         assert!(crate::secretstore::resolve_provider_key(provider,&base.join(format!("{provider}.json"))).is_some());
         let rows=load_with_imported_main_key_from(&base,provider).unwrap();

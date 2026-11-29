@@ -655,7 +655,7 @@ where
                     std::fs::create_dir_all(parent)
                         .map_err(|error| format!("create {}: {error}", parent.display()))?;
                 }
-                crate::accounts::write_json_atomic(&path, merged)?;
+                crate::state_file::write_json_atomic(&path, merged)?;
                 account_files += 1;
             }
             for (key, value) in &accounts.secrets {

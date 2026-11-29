@@ -298,7 +298,7 @@ fn credit_store() -> &'static Mutex<CreditStore> {
 
 fn persist_credits_at(path: &std::path::Path, file: &CreditFile) -> Result<(), String> {
     let text = serde_json::to_string(file).map_err(|error| error.to_string())?;
-    crate::accounts::write_json_atomic(path, text)
+    crate::state_file::write_json_atomic(path, text)
 }
 
 /// Only validated structured observations can enter the persistent ledger.

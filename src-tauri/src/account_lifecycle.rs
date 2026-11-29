@@ -160,9 +160,9 @@ mod tests {
         let (base, a, id) = fixture("archive-fail");
         save(&base, "tokenrhythm", &[a.clone()]).unwrap();
         let file = base.join("login-accounts/tokenrhythm.json");
-        accounts::fail_json_writes_for(&file);
+        crate::state_file::fail_json_writes_for(&file);
         let result = archive_from(&base, "tokenrhythm", &id);
-        accounts::clear_json_write_failure_for(&file);
+        crate::state_file::clear_json_write_failure_for(&file);
         assert!(result.is_err());
         assert_eq!(load(&base, "tokenrhythm").unwrap().len(), 1);
         assert!(accounts::load_archived_external_from(&base).is_empty());
@@ -171,9 +171,9 @@ mod tests {
             archived_at: 1, payload: serde_json::to_value(&a).unwrap(),
         };
         accounts::archive_external_to(&base, tombstone).unwrap();
-        accounts::fail_json_writes_for(&file);
+        crate::state_file::fail_json_writes_for(&file);
         let result = archive_from(&base, "tokenrhythm", &id);
-        accounts::clear_json_write_failure_for(&file);
+        crate::state_file::clear_json_write_failure_for(&file);
         assert!(result.is_err());
         assert_eq!(accounts::load_archived_external_from(&base)[0].label, "Earlier archive");
     }
@@ -185,9 +185,9 @@ mod tests {
         save(&base, "tokenrhythm", &[a.clone()]).unwrap();
         archive_from(&base, "tokenrhythm", &id).unwrap();
         let file = base.join("archived_external_accounts.json");
-        accounts::fail_json_writes_for(&file);
+        crate::state_file::fail_json_writes_for(&file);
         let result = restore_from(&base, "tokenrhythm", &id);
-        accounts::clear_json_write_failure_for(&file);
+        crate::state_file::clear_json_write_failure_for(&file);
         assert!(result.is_err());
         assert!(load(&base, "tokenrhythm").unwrap().is_empty());
         assert_eq!(accounts::load_archived_external_from(&base)[0].payload["access_token"], a.access_token);
