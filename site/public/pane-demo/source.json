@@ -1,8 +1,8 @@
 {
-  "version": "0.13.0",
+  "version": "0.13.1",
   "files": {
     "index.html": "b44b9f5d812fbbd4b02653e6959d64e330fc534820021c685622f3219cdea671",
-    "package.json": "15374ac9efea30349b1a7c9434804eac29d33f85b9762897c53cbe28ab09d2c0",
+    "package.json": "0eb7e45bf7db5720196488a737c4c59b600f371ea6b331dace62ecfbbb1070e1",
     "pnpm-lock.yaml": "9441d4e016af235b7735e65741b9090ac574d73a9790efbc27c7aed6bbe16dc2",
     "src/accountDiscovery.ts": "ed66526effbab5337e1087af1db0caeedcc3f8018f6f6468224c7511ee0e4c34",
     "src/assets/brand/pane-mark.svg": "4d4c27c86050157d04f1a515b737c11fa6fee4f99b57781fb0178661a16eb721",
