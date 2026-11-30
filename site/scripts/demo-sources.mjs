@@ -17,7 +17,8 @@ export function demoSourceHashes(source, site) {
   ];
   return Object.fromEntries(entries.map(([file, absolute]) => {
     const raw = readFileSync(absolute);
-    const content = /\.(css|html|json|mjs|svg|tsx?|yaml)$/.test(file)
+    const isText = /\.(css|html|json|mjs|svg|tsx?|yaml)$/.test(file) || /\/LICENSE(?:\.[^/]+)?$/.test(file);
+    const content = isText
       ? raw.toString('utf8').replaceAll('\r\n', '\n')
       : raw;
     return [file, createHash('sha256').update(content).digest('hex')];

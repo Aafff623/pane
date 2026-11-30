@@ -6,7 +6,7 @@
     "pnpm-lock.yaml": "9441d4e016af235b7735e65741b9090ac574d73a9790efbc27c7aed6bbe16dc2",
     "src/accountDiscovery.ts": "ed66526effbab5337e1087af1db0caeedcc3f8018f6f6468224c7511ee0e4c34",
     "src/assets/brand/pane-mark.svg": "4d4c27c86050157d04f1a515b737c11fa6fee4f99b57781fb0178661a16eb721",
-    "src/assets/icons/LICENSE.phosphor": "ddbe6082ec3cf979db47e5af549d2849c5d6182b3e005ef91ce1dbb9eb122f11",
+    "src/assets/icons/LICENSE.phosphor": "b5b1f1da112d18ea2147decfd48ddc1bf2b5aeb6c265381579340e95b15a2bb2",
     "src/assets/icons/arrow-counter-clockwise-regular.svg": "4eb160d5ae781107c674481ac081962e6bce6281a646129e6c3f960b9dd5dac6",
     "src/assets/icons/arrow-left-regular.svg": "3c2001cf957d182fc54927e4b286cc8cf66dd97830f441ca2650d42a63a9006a",
     "src/assets/icons/arrow-up-bold.svg": "882583ccc7ee1e6749d5a6da0212ff244147a32b4d3274adddf034f06cd7cc2e",
@@ -169,7 +169,7 @@
     "src/styles.css": "19a0b77e481377c40e2596b5f62fb597e0b71b666d409bb6d7035bda8689a440",
     "src/themeStartup.css": "088cde4b3683db386164ef9a461e5df757e8e939c4ea3474d4a994d4db47a3d1",
     "src/themeStartup.ts": "429eb001bb21a9cebb6e63e21ab6505f2322c2aa4e3e7429ef87ec059dd7b1ed",
-    "src/ui/LICENSE.coss-ui": "5d0dd984c12418f605dd5c53a975ff80b674520e126c4a64c25931b22014638c",
+    "src/ui/LICENSE.coss-ui": "c5fd4e7b2b9cc46c144299257369d50ad025fda76e7d731928c7301810c02227",
     "src/ui/coss.css": "5ec4317f06dd22ae9df5ca951c5edb895ef703d36d931995a1574f00110e20ba",
     "src/ui/coss.tsx": "5769530e580d594388f8e8415684316d7dd6868f19b81a8ef8e6e95518b221b1",
     "src/ui/dialogShell.ts": "24fd7a1cf2b79217bbea95fffb4e2eb182e60b4ff0ae6a0b1c00e9228b51aaa2",
@@ -181,6 +181,6 @@
     "src/vite-env.d.ts": "65996936fbb042915f7b74a200fcdde7e410f32a669b1ab9597cfaa4b0faddb5",
     "site/demo/bridge.ts": "7e3176504cd75dae263ba157302e96623ec0ee2685ae869d62c2841ed845620d",
     "site/scripts/build-demo.mjs": "def8abdcd6096867827922c9fe3ea6c428cac9d87ce4602cb244df18f6e24e6e",
-    "site/scripts/demo-sources.mjs": "292d95aeb35f5c5b4be7042a62bacd87f295b160c704b445deb5fdfb2db92b00"
+    "site/scripts/demo-sources.mjs": "77318a2b2bdbf371ce88ac4195c1da1c7eb723ddae36766f56628ef30e341a03"
   }
 }
