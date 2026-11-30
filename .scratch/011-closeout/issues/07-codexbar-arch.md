@@ -32,6 +32,8 @@ Blocked by: 06
 
 所以本票的真实进度是「1/8 有骨架、0/8 接入」。
 
+架构治理分支随后移除了未接线的 `FetchStrategy` 骨架。跳过、重试和回退语义保留在 [工程事实](../../../docs/project-facts.md#fetch-failure-semantics-2026-11-29-preserved-from-the-retired-skeleton)。
+
 ## 验收
 
 - 每票专项测试；gatekeeper CI 绿；共享文件新增特判必须委托或标记理由。

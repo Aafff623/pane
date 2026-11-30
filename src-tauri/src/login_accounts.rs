@@ -32,6 +32,7 @@ pub struct LoginAccount {
     pub email: String,
     #[serde(default)]
     pub label: String,
+    #[serde(default)]
     pub access_token: String,
     #[serde(default)]
     pub refresh_token: String,
@@ -59,6 +60,16 @@ pub fn takes_login_accounts(family: &str) -> bool {
     LOGIN_FAMILIES.contains(&family)
 }
 
+pub fn tracks_web_session(family: &str) -> bool {
+    takes_login_accounts(family) && crate::provider_catalog::is_web_session(family)
+}
+
+impl LoginAccount {
+    pub fn has_credential(&self) -> bool {
+        !self.access_token.trim().is_empty()
+    }
+}
+
 fn accounts_file(base: &Path, family: &str) -> PathBuf {
     base.join("login-accounts").join(format!("{family}.json"))
 }
@@ -80,6 +91,9 @@ fn vault_scope(family: &str, account: &LoginAccount) -> String {
 /// A broken vault keeps the file working as the fallback.
 pub fn load_from(base: &Path, family: &str) -> Vec<LoginAccount> {
     read_accounts_from(base, family, true)
+        .into_iter()
+        .filter(LoginAccount::has_credential)
+        .collect()
 }
 
 fn read_accounts_from(base: &Path, family: &str, migrate: bool) -> Vec<LoginAccount> {
@@ -122,7 +136,7 @@ fn read_accounts_from(base: &Path, family: &str, migrate: bool) -> Vec<LoginAcco
             let _ = crate::state_file::write_json_atomic(&accounts_file(base, family), body);
         }
     }
-    out.retain(|a| !a.account_id.trim().is_empty() && !a.access_token.trim().is_empty());
+    out.retain(|a| !a.account_id.trim().is_empty());
     out
 }
 
@@ -206,6 +220,27 @@ pub fn save(family: &str, accounts: &[LoginAccount]) -> Result<(), String> {
     save_to(&crate::providers::config_dir(), family, accounts)
 }
 
+/// Update an existing family without dropping its rows whose vault entries are missing.
+pub(crate) fn load_for_update(family: &str) -> Vec<LoginAccount> {
+    read_accounts_from(&crate::providers::config_dir(), family, true)
+}
+
+pub(crate) fn account_position(
+    rows: &[LoginAccount],
+    family: &str,
+    index: Option<usize>,
+    card_id: Option<&str>,
+) -> Option<usize> {
+    if let Some(id) = card_id {
+        return rows.iter().position(|row| card_id_for_account(family, row) == id);
+    }
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| row.has_credential())
+        .nth(index?)
+        .map(|(position, _)| position)
+}
+
 // FNV-1a lanes copied from accounts.rs: the store mints the SAME card-id
 // shape (`family@<32hex>`) the API-key lane uses, so every consumer
 // (cache filter, layout, usage history) treats both identically.
@@ -281,9 +316,77 @@ pub fn record_login(family: &str, account: LoginAccount) -> Result<(), String> {
     if !takes_login_accounts(family) {
         return Err(format!("no login-account store for {family}"));
     }
-    let mut accounts = load(family);
+    let base = crate::providers::config_dir();
+    let _mutation = crate::account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
+    record_login_from(&base, family, account)
+}
+
+/// Caller holds the account transaction lock.
+pub(crate) fn record_login_from(base: &Path, family: &str, account: LoginAccount) -> Result<(), String> {
+    let mut accounts = read_accounts_from(base, family, true);
+    let id = account.account_id.clone();
     upsert(&mut accounts, account);
-    save(family, &accounts)
+    if let Some(row) = accounts.iter_mut().find(|row| row.account_id == id) {
+        if tracks_web_session(family) {
+            // Web login verified the session before it handed the account over.
+            set_session_status(&mut row.extra, false);
+        } else if let Some(extra) = row.extra.as_object_mut() {
+            extra.remove("needsRelogin");
+            extra.remove("lastErrorKind");
+        }
+    }
+    save_to(base, family, &accounts)
+}
+
+fn set_session_status(extra: &mut Value, expired: bool) {
+    if !extra.is_object() {
+        *extra = serde_json::json!({});
+    }
+    extra["needsRelogin"] = Value::Bool(expired);
+    if expired {
+        extra["lastErrorKind"] = Value::String("session_expired".into());
+    } else if let Some(fields) = extra.as_object_mut() {
+        fields.remove("lastErrorKind");
+    }
+}
+
+pub(crate) fn observe_web_session(family: &str, login: &LoginAccount, snapshot_status: &str) {
+    let base = crate::providers::config_dir();
+    let _mutation = crate::account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _ = observe_web_session_from(&base, family, login, snapshot_status);
+}
+
+fn observe_web_session_from(
+    base: &Path,
+    family: &str,
+    login: &LoginAccount,
+    snapshot_status: &str,
+) -> Result<(), String> {
+    let expired = match snapshot_status {
+        "no_credentials" => true,
+        "ok" | "needs_setup" => false,
+        _ => return Ok(()),
+    };
+    let path = accounts_file(base, family);
+    let mut rows = parse_accounts(&std::fs::read_to_string(&path).unwrap_or_default());
+    let Some(row) = rows.iter_mut().find(|row| row.account_id == login.account_id) else {
+        return Ok(());
+    };
+    if row.extra.get("needsRelogin").and_then(Value::as_bool) == Some(expired) {
+        return Ok(());
+    }
+    // A response from a previous session must not change the replacement.
+    let vault = crate::secretstore::get_triple(&vault_scope(family, row));
+    let (cookie, csrf) = match &vault {
+        Some(tokens) => (&tokens.access_token, &tokens.refresh_token),
+        None => (&row.access_token, &row.refresh_token),
+    };
+    if *cookie != login.access_token || *csrf != login.refresh_token {
+        return Ok(());
+    }
+    set_session_status(&mut row.extra, expired);
+    let body = serde_json::to_string_pretty(&rows).map_err(|error| error.to_string())?;
+    crate::state_file::write_json_atomic(&path, body).map_err(|error| error.to_string())
 }
 
 /// StoredTokens (oauth.rs) → a store entry for copilot/grok. Identity: the
@@ -336,6 +439,10 @@ pub fn load_with_imported_single_login(family: &str) -> Vec<LoginAccount> {
 
 /// The `_from` variant keeps tests on a temp dir.
 pub fn load_with_imported_single_login_from(base: &Path, family: &str) -> Vec<LoginAccount> {
+    load_for_auth_from(base, family).into_iter().filter(LoginAccount::has_credential).collect()
+}
+
+pub(crate) fn load_for_auth_from(base: &Path, family: &str) -> Vec<LoginAccount> {
     let _mutation = crate::account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
     load_with_imported_single_login_from_unlocked(base, family)
 }
@@ -348,6 +455,9 @@ pub(crate) fn load_with_imported_single_login_from_unlocked(base: &Path, family:
 /// Identity checks must not write a captured account list back to disk.
 pub(crate) fn preview_single_login_from(base: &Path, family: &str) -> Vec<LoginAccount> {
     merged_single_login_from(base, family, false)
+        .into_iter()
+        .filter(LoginAccount::has_credential)
+        .collect()
 }
 
 fn merged_single_login_from(base: &Path, family: &str, persist: bool) -> Vec<LoginAccount> {
@@ -358,12 +468,14 @@ fn merged_single_login_from(base: &Path, family: &str, persist: bool) -> Vec<Log
     let Ok(login) = from_stored(&tokens) else {
         return accounts;
     };
-    if accounts.iter().any(|a| a.account_id == login.account_id) {
+    if let Some(stored) = accounts.iter().find(|a| a.account_id == login.account_id) {
         // The store's copy wins: it is what cards read, and it may carry a
         // user label plus fresher rotated tokens.
-        return accounts;
+        if stored.has_credential() {
+            return accounts;
+        }
     }
-    accounts.push(login);
+    upsert(&mut accounts, login);
     if persist { let _ = save_to(base, family, &accounts); }
     accounts
 }
@@ -400,6 +512,43 @@ mod tests {
             added_at: 1,
             extra: Value::Null,
         }
+    }
+
+    #[test]
+    fn web_session_status_survives_reload_and_follows_the_current_cookie() {
+        let base = std::env::temp_dir().join(format!("pane-web-session-status-{}", std::process::id()));
+        let family = "tokenrhythm";
+        let old = account("web-session-status-first", "My account");
+        let mut missing = account("web-session-status-second", "Missing session");
+        missing.access_token.clear();
+        save_to(&base, family, &[old.clone(), missing]).unwrap();
+
+        observe_web_session_from(&base, family, &old, "no_credentials").unwrap();
+        let rows = load_for_auth_from(&base, family);
+        assert_eq!(rows[0].extra["needsRelogin"], true);
+        assert_eq!(rows[0].extra["lastErrorKind"], "session_expired");
+
+        observe_web_session_from(&base, family, &old, "error").unwrap();
+        assert_eq!(load_for_auth_from(&base, family)[0].extra, rows[0].extra);
+        observe_web_session_from(&base, family, &old, "needs_setup").unwrap();
+        assert_eq!(load_for_auth_from(&base, family)[0].extra["needsRelogin"], false);
+
+        observe_web_session_from(&base, family, &old, "no_credentials").unwrap();
+        let mut replacement = old.clone();
+        replacement.label.clear();
+        replacement.access_token = "replacement-cookie".into();
+        record_login_from(&base, family, replacement).unwrap();
+        observe_web_session_from(&base, family, &old, "no_credentials").unwrap();
+
+        let rows = load_for_auth_from(&base, family);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, old.label);
+        assert_eq!(rows[0].added_at, old.added_at);
+        assert_eq!(rows[0].extra["needsRelogin"], false);
+        assert!(rows[0].extra.get("lastErrorKind").is_none());
+        assert!(!rows[1].has_credential());
+        save_to(&base, family, &[]).unwrap();
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

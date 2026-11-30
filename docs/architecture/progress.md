@@ -2,6 +2,35 @@
 
 Newest first. Each entry records the batch, the evidence, and what is still open.
 
+## Review follow-up (2026-11-30)
+
+- Operational config readers use the primary file. The settings editor still
+  recovers from the backup. A recovered proxy retains its address with the
+  switch off, including when startup writes the recovered settings back.
+- One/New API store transactions capture current card ids under the store lock,
+  including the site id used by dashboard-token-only cards. The application
+  command module owns config, alert and cache effects. Settings and the board
+  recognize the same token-only card and clean up its local configuration on
+  transitions to key cards.
+- Unix window placement compiles against the harness stub. Ordinary Windows
+  state writes retry confirmed sharing and lock conflicts. Short mask previews
+  hide four-character values in full.
+- Fact synchronization accepts prerelease versions and preserves README line
+  endings. It updates the Cargo lock entry and rejects malformed generation
+  regions before writing. CI runs parser tests serially and loads 80 families
+  for the family gate. Demo provenance covers the app source tree, bridge and
+  build inputs. The site uses Next.js 16.4.5.
+- Local verification: 331 frontend tests, 9 site tests, and 1,247 parser tests
+  passed (21 ignored). After the final changes, 135 parser tests and 164 MSVC
+  application tests passed again. The demo and both frontends built, and the
+  website production-dependency audit reported zero findings. Desktop owner
+  acceptance is pending.
+- Windows development smoke test: the tray icon summoned the popover and
+  Alt+2 toggled it in both directions. A settings change propagated both ways
+  between the popover and panel. A temporary loopback One/New API site passed
+  creation, token-only refresh, rename, token rotation, API-key add and delete,
+  and site deletion with cache and config cleanup.
+
 ## Owner decisions closed — masks and dead skeletons (2026-11-29)
 
 - **AG-009**: `secret_identity.rs` now has one `mask_secret` algorithm and

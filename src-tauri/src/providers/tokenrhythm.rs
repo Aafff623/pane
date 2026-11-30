@@ -101,7 +101,7 @@ async fn record_session(cookie: String, csrf: String) -> Result<(), String> {
 
 fn save_verified_account(account: crate::login_accounts::LoginAccount) -> Result<(), String> {
     let _mutation = crate::account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
-    crate::login_accounts::record_login(FAMILY_ID, account)?;
+    crate::login_accounts::record_login_from(&config_dir(), FAMILY_ID, account)?;
     // Save first, then retire the single-session source so deletion cannot
     // resurrect it. No browser profile is imported automatically afterwards.
     clear()
@@ -211,6 +211,12 @@ async fn call_console(path: &str, cookie: &str, csrf: &str) -> Result<Value, Cal
     .await
     .map_err(CallErr::Other)?;
     let status = resp.status().as_u16();
+    if matches!(status, 401 | 403) {
+        return Err(CallErr::Auth);
+    }
+    if !(200..300).contains(&status) {
+        return Err(CallErr::Other(format!("HTTP {status}")));
+    }
     let bytes = resp
         .bytes()
         .await
@@ -218,13 +224,15 @@ async fn call_console(path: &str, cookie: &str, csrf: &str) -> Result<Value, Cal
     if bytes.len() > MAX_BODY_BYTES {
         return Err(CallErr::Other("response too large".into()));
     }
-    if status == 401 || status == 403 {
-        return Err(CallErr::Auth);
+    let doc = serde_json::from_slice(&bytes).map_err(|e| CallErr::Other(format!("response parse: {e}")))?;
+    console_response(doc)
+}
+
+fn console_response(doc: Value) -> Result<Value, CallErr> {
+    match doc.get("code").and_then(Value::as_i64) {
+        Some(401 | 403) => Err(CallErr::Auth),
+        _ => Ok(doc),
     }
-    if !(200..300).contains(&status) {
-        return Err(CallErr::Other(format!("HTTP {status}")));
-    }
-    serde_json::from_slice(&bytes).map_err(|e| CallErr::Other(format!("response parse: {e}")))
 }
 
 // ---------------------------------------------------------------------------
@@ -334,7 +342,7 @@ pub async fn snapshot_with_login(login: crate::login_accounts::LoginAccount) -> 
 
 pub async fn snapshot_with_login_as(login: crate::login_accounts::LoginAccount, id: &str) -> Snapshot {
     let name = card_name(&login, id);
-    match call_console(WALLET_PATH, &login.access_token, &login.refresh_token).await {
+    let snap = match call_console(WALLET_PATH, &login.access_token, &login.refresh_token).await {
         Ok(doc) => match metrics_from_wallet(&doc) {
             Some(metrics) => Snapshot::ok(id, &name, None, metrics),
             None => Snapshot::error(id, &name, format!(
@@ -344,7 +352,9 @@ pub async fn snapshot_with_login_as(login: crate::login_accounts::LoginAccount, 
         // delete it explicitly. Never clear another account's session.
         Err(CallErr::Auth) => Snapshot::no_credentials(id, &name, SIGNED_OUT_HINT.into()),
         Err(CallErr::Other(reason)) => Snapshot::error(id, &name, format!("TokenRhythm 控制台: {reason}")),
-    }
+    };
+    crate::login_accounts::observe_web_session(FAMILY_ID, &login, &snap.status);
+    snap
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +446,15 @@ pub async fn login(app: &tauri::AppHandle) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn console_auth_codes_are_rejected_even_with_http_success() {
+        for code in [401, 403] {
+            assert!(matches!(console_response(json!({ "code": code })), Err(CallErr::Auth)));
+        }
+        assert!(console_response(json!({ "code": 0, "data": { "availableBalance": 10 } })).is_ok());
+        assert!(console_response(json!({ "code": 500, "message": "try later" })).is_ok());
+    }
 
     #[test]
     fn multiple_web_logins_use_server_identity_and_relogin_keeps_label() {

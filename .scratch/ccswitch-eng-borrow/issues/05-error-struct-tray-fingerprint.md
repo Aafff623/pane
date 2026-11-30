@@ -13,3 +13,5 @@ Blocked by: —
 
 - 错误卡片显示可读信息（含路径/建议）；托盘连续悬停/刷新不重复重建（日志计数验证）。
 - `cargo +stable-x86_64-pc-windows-gnu check` 绿。
+
+架构治理移除了没有生产调用方的 `AppError` 原型。原型的错误形状记录在 [工程事实](../../../docs/project-facts.md#fetch-failure-semantics-2026-11-29-preserved-from-the-retired-skeleton)。

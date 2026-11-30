@@ -202,13 +202,17 @@ test("facts: version and provider count match the app", () => {
 });
 
 test("demo bundle: provenance hashes match the app sources", async () => {
-  const { createHash } = await import("node:crypto");
+  const { fileURLToPath } = await import("node:url");
+  const { demoSourceHashes } = await import("../scripts/demo-sources.mjs");
   const provenance = JSON.parse(readFileSync(new URL("../public/pane-demo/source.json", import.meta.url), "utf8"));
   const rootPkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
   assert.equal(provenance.version, rootPkg.version);
-  for (const [file, expected] of Object.entries(provenance.files)) {
-    const raw = readFileSync(new URL("../../" + file, import.meta.url), "utf8");
-    const digest = createHash("sha256").update(raw.split("\r\n").join("\n")).digest("hex");
-    assert.equal(digest, expected, `${file} changed; run node scripts/build-demo.mjs`);
+  const expected = demoSourceHashes(
+    fileURLToPath(new URL("../../", import.meta.url)),
+    fileURLToPath(new URL("../", import.meta.url)),
+  );
+  for (const [file, digest] of Object.entries(expected)) {
+    assert.equal(provenance.files[file], digest, `${file} changed; run npm run build:demo`);
   }
+  assert.deepEqual(Object.keys(provenance.files), Object.keys(expected), "demo source files were removed; run npm run build:demo");
 });

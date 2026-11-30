@@ -16,6 +16,7 @@ import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding }
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
 import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
+import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
 import { MECHANISMS } from "./providerMechanisms";
 import { uiIcon, type UiIconName } from "./uiIcons";
 import { fitDashboardTypography, observeDashboardTypography } from "./responsiveTypography";
@@ -1131,6 +1132,7 @@ async function runBackupImport(): Promise<void> {
   }
 }
 let lastFetch = 0;
+let usageEventGeneration = 0;
 const refreshState = new RefreshState();
 /// True while the footer status line carries the idle "已更新 HH:MM" text —
 /// the minute ticker may rewrite it; any transient message clears it.
@@ -1189,7 +1191,6 @@ function finishProviderEnable(id: string, generation: number): void {
   requestTraySync();
 }
 
-let refreshTimer: number | undefined;
 let footerTick: number | undefined;
 let lastSnapshots: Snapshot[] = [];
 let zcodeClaimTimer: number | null = null;
@@ -1354,6 +1355,7 @@ let rtkLoaded = false;
 /// Selected RTK window is a view preference, not a data slice: it is not
 /// persisted, so a fresh window opens on today like the spend card does.
 let rtkWindowTab: "today" | "d7" | "d30" | "all" = "today";
+let rtkBreakdownOpen = false;
 let rtkSetupOpen = false;
 let rtkTargets: RtkIntegrationTarget[] = [];
 let rtkTargetsLoading = false;
@@ -2019,7 +2021,7 @@ function ensureLayout(): void {
   }
   // Configured One/New API keys keep an independent layout slot even
   // when the family is off (no snapshot). Append only — never regroup.
-  if (foldOnaKeysIntoLayout(layout)) changed = true;
+  if (foldOnaCardsIntoLayout(layout)) changed = true;
 
   // One-time label migration (Cursor bucket-era rename, 0.4.35): "Auto
   // usage" → "Cursor Models", "API usage" → "Other Models". Stars, pins,
@@ -2861,10 +2863,19 @@ function renderMetric(m: Metric, providerId?: string): string {
         ? `${t(`pace.${m.pace.state}`)} · ${tempoText} — ${tipCore}`
         : `${t(`pace.${m.pace.state}`)} — ${tipCore}`;
       if (m.pace.state === "over") {
-        const runs = m.pace.run_out_at
-          ? t("pace.runsOut", { time: fmtDuration(Math.max(0, m.pace.run_out_at - Date.now())) })
-          : t("pace.over");
-        return `<span class="pace-chip pace-over" title="${escapeHtml(tip)}">${escapeHtml(runs)}</span>`;
+        const remaining = (m.pace.run_out_at ?? 0) - Date.now();
+        const runs = remaining > 0 ? t("pace.runsOut", { time: fmtDuration(remaining) }) : t("pace.over");
+        const elapsedMs = (m.period_ms ?? 0) * (m.pace.elapsed_percent ?? 0) / 100;
+        const forecast = remaining > 0 && elapsedMs > 0 && m.period_ms
+          ? t("pace.runOutBasis", {
+              window: fmtDuration(m.period_ms),
+              elapsed: fmtDuration(elapsedMs),
+              used: Math.round(used),
+              rate: (used * 3_600_000 / elapsedMs).toLocaleString(localeTag(), { maximumFractionDigits: 1 }),
+              time: fmtDuration(remaining),
+            })
+          : tip;
+        return `<span class="pace-chip pace-over" tabindex="0" title="${escapeHtml(forecast)}">${escapeHtml(runs)}</span>`;
       }
       if (m.pace.state === "close") {
         const leftAtReset = Math.max(0, 100 - projected);
@@ -6186,7 +6197,6 @@ function renderRtkSavingsBody(): string {
 
   const win = data.windows[rtkWindowTab];
   const compression = win.compressionPct == null ? "—" : `${win.compressionPct.toFixed(1)}%`;
-  const headTip = t("rtk.headTip", { window: rtkWindowLabel(rtkWindowTab) });
 
   const tabs = RTK_WINDOWS.map(
     (key) => `<button class="tab rtk-tab${rtkWindowTab === key ? " active" : ""}" data-rtk-window="${key}">${escapeHtml(rtkWindowLabel(key))}</button>`,
@@ -6295,7 +6305,7 @@ function renderRtkSavingsBody(): string {
       <div class="rtk-tabs" role="group" aria-label="${escapeHtml(t("rtk.windowsLabel"))}">${tabs}</div>
       <div class="rtk-mode-actions">
         <span class="rtk-est" title="${escapeHtml(t("rtk.estimateTip"))}">${escapeHtml(t("rtk.estimate"))}</span>
-        <span class="info rtk-info" title="${escapeHtml(headTip)}">${uiIcon("question")}</span>
+        <button type="button" class="help-tip" data-help-title="${escapeHtml(t("rtk.scopeTitle"))}" data-help-body="${escapeHtml(t("rtk.scopeTip"))}" aria-label="${escapeHtml(t("rtk.scopeTitle"))}">?</button>
         <button class="rtk-config-btn" data-rtk-setup>${uiIcon("gear")}<span>${escapeHtml(t("rtk.configure"))}</span></button>
       </div>
     </div>
@@ -6314,8 +6324,9 @@ function renderRtkSavingsBody(): string {
       </div>
     </div>
     ${spark}
-    <p class="rtk-scope-note"><span>${escapeHtml(t("rtk.scopeNote"))}</span><button type="button" class="help-tip" data-help-title="${escapeHtml(t("rtk.scopeTitle"))}" data-help-body="${escapeHtml(t("rtk.scopeTip"))}" aria-label="${escapeHtml(t("rtk.scopeTitle"))}">?</button></p>
     ${historyNote}
+    <button type="button" class="rtk-breakdown-toggle" data-rtk-breakdown aria-expanded="${rtkBreakdownOpen}" aria-controls="rtk-breakdown">${uiIcon("caretDown")}${escapeHtml(t("rtk.breakdown"))}</button>
+    <div id="rtk-breakdown" class="rtk-breakdown"${rtkBreakdownOpen ? "" : " hidden"}>
     <div class="rtk-projects">
       <div class="rtk-section-head">
         <span class="rtk-section-title" title="${escapeHtml(t("rtk.channelHint"))}">${escapeHtml(t("rtk.channels"))}</span>
@@ -6327,6 +6338,7 @@ function renderRtkSavingsBody(): string {
         <span class="rtk-section-title" title="${escapeHtml(t("rtk.sourceHint"))}">${escapeHtml(t("rtk.sources"))}</span>
       </div>
       ${projectsBody}
+    </div>
     </div>
   </div>`;
 }
@@ -6590,14 +6602,15 @@ function overviewFailureLabel(s: Snapshot): string {
   // A credential that is present but needs one more step is not a failure —
   // the card is telling the user what to do, so the tile must not contradict
   // it with "query failed" (issue #2 follow-up).
-  if (s.status === "needs_setup") return t("overview.needsSetup");
+  const failure = credentialFailure(s.error ?? "", s.status);
+  if (s.status === "needs_setup" && failure !== "subscription") return t("overview.needsSetup");
   // One classifier for drawer and tile: an expired session, an expired
   // subscription and a network failure must never read as the same thing.
-  switch (credentialFailure(s.error ?? "", s.status)) {
+  switch (failure) {
     case "credential":
       return t("overview.needsLogin");
     case "subscription":
-      return t("overview.failure.subscription");
+      return t(s.id === "xfyun" ? "quotaState.xfyunExpired" : "overview.failure.subscription"); // provider-specific: the Spark grant is a free quota rather than a paid subscription
     case "network":
       return t("overview.failure.network");
     case "rateLimit":
@@ -8710,8 +8723,10 @@ function openGroupMenu(
       ${includeGrouping ? "" : `<button class="group-menu-item" role="menuitem" data-card-help="${escapeHtml(fam)}"><span class="group-menu-check">?</span>${escapeHtml(t("customize.helpMenu"))}</button><button class="group-menu-item" role="menuitem" data-card-test="${escapeHtml(shownId)}"><span class="group-menu-check">⚡</span>${escapeHtml(t("customize.testConnection"))}</button>`}
       ${includeGrouping ? "" : `<div class="group-menu-sep"></div>
       ${accountIndex >= 0 ? `<button class="group-menu-item" role="menuitem" data-card-acct-archive="${accountIndex}"><span class="group-menu-check">⬇</span><span class="group-menu-label">${escapeHtml(t("customize.acctArchive"))} · ${escapeHtml(labelForAccount(shownId, accounts))}</span></button>` : ""}
+      ${accountIndex >= 0 ? `<button class="group-menu-item danger" role="menuitem" data-card-account-remove="${accountIndex}"><span class="group-menu-check">×</span><span class="group-menu-label">${escapeHtml(t("customize.acctDelete"))} · ${escapeHtml(labelForAccount(shownId, accounts))}</span></button>` : ""}`}
       <div class="group-menu-sep"></div>
-      ${accountIndex >= 0 ? `<button class="group-menu-item danger" role="menuitem" data-card-account-remove="${accountIndex}"><span class="group-menu-check">×</span><span class="group-menu-label">${escapeHtml(t("customize.acctDelete"))} · ${escapeHtml(labelForAccount(shownId, accounts))}</span></button>` : ""}
+      <button class="group-menu-item" role="menuitem" data-card-service-toggle><span class="group-menu-check">${isCardDisabled(fam) ? "＋" : "−"}</span>${escapeHtml(t(isCardDisabled(fam) ? "customize.enable" : "customize.disable"))}</button>
+      ${includeGrouping ? "" : `
       <button class="group-menu-item danger" role="menuitem" data-card-remove="${escapeHtml(cardId)}">
         <span class="group-menu-check">×</span>${escapeHtml(cardId.includes("@") ? t("customize.acctDelete") : t("customize.providerDelete"))}
       </button>`}
@@ -8722,6 +8737,12 @@ function openGroupMenu(
   overlay.addEventListener("click", (e) => {
     if (e.target === overlay) {
       close();
+      return;
+    }
+    if ((e.target as HTMLElement).closest("[data-card-service-toggle]")) {
+      close();
+      void setProviderEnabled(fam, isCardDisabled(fam));
+      if (customizeOpen) renderDrawerBody();
       return;
     }
     const accountRemove = (e.target as HTMLElement).closest<HTMLElement>("[data-card-account-remove]");
@@ -11948,14 +11969,17 @@ type RepairKind =
   | "unconfigured";
 
 function repairKind(snapshot: Snapshot, probe: SourceProbe | undefined): RepairKind {
-  if (snapshot.status === "needs_setup") return "needs_setup";
+  const failure = credentialFailure(snapshot.error ?? "", snapshot.status);
+  if (snapshot.status === "needs_setup") return failure === "subscription" ? "subscription" : "needs_setup";
   if (snapshot.status === "no_credentials") {
+    if (isWebSessionFamily(providerFamily(snapshot.id))) {
+      return failure === "credential" && /expired|失效|过期/i.test(snapshot.error ?? "") ? "credential" : "not_signed_in";
+    }
     if (probe?.installState === "missing") return "not_installed";
     if (probe?.installState === "installed") return "not_signed_in";
     return "unconfigured";
   }
-  const failure = credentialFailure(snapshot.error ?? "", snapshot.status);
-  return failure === "credential" ? "credential" : failure;
+  return failure;
 }
 
 interface RepairView {
@@ -11990,10 +12014,13 @@ function repairView(kind: RepairKind, family: string, hasLink: boolean, canSetup
   ];
   switch (kind) {
     case "needs_setup":
-      return { tone: "ok", dot: "green", statusKey: "quotaState.status.connected", titleKey: "quotaState.title.needsSetup", descKey: "quotaState.desc.needsSetup", primaryKey: "quotaState.action.setup", primaryAction: "setup", steps: ["quotaState.step.needsSetup.1", "quotaState.step.needsSetup.2", "quotaState.step.needsSetup.3"] };
+      return { tone: "ok", dot: "green", statusKey: "quotaState.status.connected", titleKey: "quotaState.title.needsSetup", descKey: "quotaState.desc.needsSetup", primaryKey: family === "xfyun" && hasLink ? "quotaState.xfyunConsole" : "quotaState.action.setup", primaryAction: family === "xfyun" && hasLink ? "link" : "setup", steps: ["quotaState.step.needsSetup.1", "quotaState.step.needsSetup.2", "quotaState.step.needsSetup.3"] }; // provider-specific: the Spark trial must be claimed in the provider console
     case "credential":
       return { tone: "bad", dot: "red", statusKey: "quotaState.status.signIn", titleKey: "quotaState.title.credential", descKey: "quotaState.desc.credential", primaryKey: repairKey, primaryAction: canSetup ? "setup" : "help", steps: credentialSteps };
     case "subscription":
+      if (family === "xfyun" && hasLink) { // provider-specific: Spark grant and plan availability are managed in the iFlytek console
+        return { tone: "warn", dot: "yellow", statusKey: "quotaState.status.connected", titleKey: "quotaState.xfyunExpired", descKey: "quotaState.xfyunExpiredDesc", primaryKey: "quotaState.xfyunConsole", primaryAction: "link", steps: [] };
+      }
       return { tone: "bad", dot: "red", statusKey: "quotaState.status.subscription", titleKey: "quotaState.title.subscription", descKey: "quotaState.desc.subscription", primaryKey: hasLink ? "quotaState.action.viewSubscription" : (canSetup ? "quotaState.action.setup" : "quotaState.action.help"), primaryAction: hasLink ? "link" : (canSetup ? "setup" : "help"), steps: ["quotaState.step.subscription.1", "quotaState.step.subscription.2", "quotaState.step.subscription.3"] };
     case "permission":
       return { tone: "warn", dot: "yellow", statusKey: "quotaState.status.permission", titleKey: "quotaState.title.permission", descKey: "quotaState.desc.permission", primaryKey: canSetup ? "quotaState.action.setup" : "quotaState.action.loginHelp", primaryAction: canSetup ? "setup" : "help", steps: ["quotaState.step.permission.1", "quotaState.step.permission.2", "quotaState.step.permission.3"] };
@@ -12033,8 +12060,10 @@ function repairPanelHtml(shown: Snapshot): string {
   const link = repairLink(family, shown);
   const view = repairView(kind, family, link !== null, canSetup);
   const vars = { name: providerDisplayName(family), credential: t(credentialLabelKey(family)) };
+  const browserLogin = view.primaryAction === "setup" && isWebSessionFamily(family) && kind !== "needs_setup";
   const action =
-    view.primaryAction === "setup" ? `data-needs-setup="${escapeHtml(shown.id)}"`
+    browserLogin ? `data-card-web-login="${escapeHtml(family)}"`
+      : view.primaryAction === "setup" ? `data-needs-setup="${escapeHtml(shown.id)}"`
       : view.primaryAction === "refresh" ? `data-card-refresh="${escapeHtml(shown.id)}"`
         : view.primaryAction === "link" && link ? `data-link="${escapeHtml(link)}"`
           : `data-provider-help="${escapeHtml(family)}"`;
@@ -12054,11 +12083,11 @@ function repairPanelHtml(shown: Snapshot): string {
     <h4 class="quota-state-title">${escapeHtml(t(view.titleKey, vars))}</h4>
     <p class="quota-state-desc">${escapeHtml(t(view.descKey, vars))}</p>
     <div class="quota-state-actions">
-      <button class="mini-btn primary quota-primary" type="button" ${action}>${escapeHtml(t(view.primaryKey))}</button>
+      <button class="mini-btn primary quota-primary" type="button" ${action}>${escapeHtml(t(browserLogin ? (kind === "credential" ? "auth.relogin" : "quotaState.webLogin") : view.primaryKey))}</button>
       <button class="mini-btn quota-details-toggle" type="button" data-quota-details="${escapeHtml(shown.id)}" aria-expanded="${open}">${escapeHtml(t(open ? "quotaState.hideDetails" : "quotaState.details"))}</button>
     </div>
     <div class="quota-state-details" data-quota-panel="${escapeHtml(shown.id)}"${open ? "" : " hidden"}>
-      <ol class="quota-state-steps">${view.steps.map((key) => `<li>${escapeHtml(t(key, vars))}</li>`).join("")}</ol>
+      ${view.steps.length ? `<ol class="quota-state-steps">${view.steps.map((key) => `<li>${escapeHtml(t(key, vars))}</li>`).join("")}</ol>` : ""}
       <dl class="quota-state-meta">
         <div><dt>${escapeHtml(t("quotaState.meta.source"))}</dt><dd>${escapeHtml(source)}</dd></div>
         <div><dt>${escapeHtml(t("quotaState.meta.install"))}</dt><dd>${escapeHtml(install)}</dd></div>
@@ -12093,6 +12122,9 @@ function notifyAccountsChanged(family: string): void {
 }
 
 async function afterCredentialMutation(family: string, savedId?: string, enable = true): Promise<void> {
+  for (const id of authSessionChecks.keys()) {
+    if (providerFamily(id) === family) authSessionChecks.delete(id);
+  }
   if (enable) recentlyKeyed.set(family, refreshState.generation);
   const layout = config.layout ?? { providerOrder: [], providers: {} };
   layout.providers[family] ??= { metricOrder: [], onDemand: [], hidden: [], starred: [], expanded: false };
@@ -14384,17 +14416,10 @@ function renderCustomize(): string {
       // disabled also has no snapshot (disabled providers are never
       // fetched) — that one must keep rendering, or its re-enable toggle
       // vanishes with it and the account is stuck off forever.
-      // One/New API keys with the family off have no snapshot either;
-      // configured ones still render (name from sites) so per-key toggles
-      // survive. Deleted keys with no snapshot and not in disabled skip.
-      if (id.includes("@") && !snapshot && !config.disabled.includes(id) && !onaFindConfiguredKey(id)) {
-        return false;
-      }
-      // Deleted One/New API keys must not linger as `onenewapi@…` ghosts,
-      // even when they are still in `disabled` (Claude-style re-enable
-      // does not apply — the site is gone).
-      if (onaSitesLoaded && isOnaKeyCardId(id) && !onaFindConfiguredKey(id)) {
-        return false;
+      // The site list knows which relay cards still have credentials even
+      // before the first snapshot or while the family is disabled.
+      if (onaSitesLoaded && isOnaKeyCardId(id)) {
+        return onaCardName(id) !== undefined;
       }
       return !(id.includes("@") && !snapshot && !config.disabled.includes(id));
     })
@@ -14711,8 +14736,18 @@ function renderDashboard(): void {
 /// dashboard cards; the board is for live quota, so release history now
 /// lives next to the version it describes. Colors still encode the three
 /// changelog groups; the full dialog stays behind "view all".
+function changelogPreviewText(text: string): string {
+  const heading = text.match(/^\*\*(.+?)\*\*(?=\s*[:：]|\s*$)/)?.[1];
+  if (heading) return heading;
+  const sentence = text.split(/[。！？]|[.!?]\s/, 1)[0].replace(/\*\*|`/g, "").trim();
+  const characters = [...sentence];
+  return characters.length > 70 ? characters.slice(0, 70).join("") + "…" : sentence;
+}
+
+let changelogPreviewOpen = true;
+
 function renderChangelogTimeline(): string {
-  const sections = changelogSections().slice(0, 3);
+  const sections = changelogSections().slice(0, 2);
   if (!sections.length) return "";
   const entries = sections
     .map((section) => {
@@ -14720,17 +14755,15 @@ function renderChangelogTimeline(): string {
         .slice(0, 2)
         .map(
           (item) =>
-            `<li class="cl-item ${item.type}"><span class="cl-dot" aria-hidden="true"></span><span>${changelogInline(item.text)}</span></li>`,
+            `<li class="cl-item ${item.type}"><span class="cl-dot" aria-hidden="true"></span><span>${escapeHtml(changelogPreviewText(item.text))}</span></li>`,
         )
         .join("");
-      return `<article class="cl-entry"><span class="cl-marker" aria-hidden="true"></span><div class="cl-body"><div class="cl-head"><strong>v${escapeHtml(section.version)}</strong><span>${escapeHtml(section.date)}</span></div>${
-        section.summary ? `<p class="cl-summary">${changelogInline(section.summary)}</p>` : ""
-      }${items ? `<ul>${items}</ul>` : ""}</div></article>`;
+      return `<article class="cl-entry"><span class="cl-marker" aria-hidden="true"></span><div class="cl-body"><div class="cl-head"><strong>v${escapeHtml(section.version)}</strong><span>${escapeHtml(section.date)}</span></div>${items ? `<ul>${items}</ul>` : ""}</div></article>`;
     })
     .join("");
   return `<section class="changelog-timeline is-about">
-    <div class="cl-title-row"><h3>${escapeHtml(t("changelog.timelineTitle"))}</h3><button type="button" class="mini-btn" data-open-changelog>${escapeHtml(t("changelog.viewAll"))}</button></div>
-    <div class="cl-entries">${entries}</div>
+    <div class="cl-title-row"><h3><button type="button" class="cl-toggle" data-changelog-toggle aria-controls="about-changelog-preview" aria-expanded="${changelogPreviewOpen}">${uiIcon("caretDown")}${escapeHtml(t("changelog.timelineTitle"))}</button></h3><button type="button" class="mini-btn" data-open-changelog>${escapeHtml(t("changelog.viewAll"))}</button></div>
+    <div class="cl-entries" id="about-changelog-preview"${changelogPreviewOpen ? "" : " hidden"}>${entries}</div>
   </section>`;
 }
 
@@ -15287,30 +15320,6 @@ const renderScheduler = new RenderScheduler(
 );
 
 
-const resetRefreshSeen = new Set<string>();
-
-/// One provider refresh 20s after a reset countdown reaches zero. The
-/// provider id + reset timestamp key makes this a one-shot: the 30s tick
-/// cannot schedule the same window twice, and the call never loops.
-function scheduleResetRefresh(providerId: string): void {
-  window.setTimeout(async () => {
-    if (!refreshState.requestCard(providerId)) return;
-    try {
-      const snap = await invoke<Snapshot>("refresh_provider", { providerId });
-      if (!refreshState.acceptCardResult(providerId, snap)) return;
-      const idx = lastSnapshots.findIndex((item) => item.id === providerId);
-      if (idx >= 0) lastSnapshots[idx] = snap;
-      else lastSnapshots.push(snap);
-      requestRender();
-      requestTraySync();
-    } catch {
-      // The next scheduled refresh owns recovery; never spin on this timer.
-    } finally {
-      refreshState.finishCard(providerId);
-    }
-  }, 20_000);
-}
-
 /// 30s tick: rewrite countdown text in place. A full `requestRender` would
 /// throw away the whole tree (scroll, hover, focus) just to change
 /// "Resets in 3h 41m" → "3h 40m".
@@ -15328,14 +15337,6 @@ function tickCountdowns(): void {
     const remain = at - now;
     if (remain <= 0) {
       expired = true;
-      const providerId = el.dataset.resetProvider;
-      if (providerId) {
-        const key = `${providerId}:${at}`;
-        if (!resetRefreshSeen.has(key)) {
-          resetRefreshSeen.add(key);
-          scheduleResetRefresh(providerId);
-        }
-      }
       return;
     }
     if (el.dataset.flip === "reset") {
@@ -15395,83 +15396,11 @@ async function forceUsageRefreshAttempt(usageOnly = true): Promise<void> {
   await completed;
 }
 
-interface BackoffRetryEntry {
-  attempts: number;
-  timer: number | null;
-}
-
-const backoffRetries = new Map<string, BackoffRetryEntry>();
-
-function clearBackoffRetry(cardId: string): void {
-  const entry = backoffRetries.get(cardId);
-  if (entry) {
-    if (entry.timer !== null) window.clearTimeout(entry.timer);
-    backoffRetries.delete(cardId);
-  }
-}
-
-function scheduleBackoffRetries(snapshots: Snapshot[]): void {
-  for (const s of snapshots) {
-    // A healthy card or unconfigured card clears any queued retry
-    if ((!s.stale && (s.status === "ok" || s.status === "needs_setup")) || s.status === "no_credentials" || isCardDisabled(s.id)) {
-      clearBackoffRetry(s.id);
-      continue;
-    }
-
-    // Hit when stale or error (network timeout / proxy issue)
-    const isOutdated = s.stale || s.status === "error" || s.status === "stale";
-    if (!isOutdated) continue;
-
-    const existing = backoffRetries.get(s.id);
-    if (existing && existing.timer !== null) {
-      // Already scheduled for next retry pass
-      continue;
-    }
-
-    const attempts = existing ? existing.attempts : 0;
-    // Exponential backoff: 2m, 4m, 8m, capped at 16m
-    const delayMs = Math.min(16 * 60_000, 2 * 60_000 * Math.pow(2, attempts));
-    const timer = window.setTimeout(async () => {
-      const current = backoffRetries.get(s.id);
-      if (current) current.timer = null;
-      // A per-card retry joins/owns only its own card. A full refresh keeps
-      // running; the card result is dropped if that refresh completed first.
-      if (!refreshState.requestCard(s.id)) {
-        scheduleBackoffRetries(lastSnapshots);
-        return;
-      }
-      try {
-        const snap = await invoke<Snapshot>("refresh_provider", { providerId: s.id });
-        if (!refreshState.acceptCardResult(s.id, snap)) {
-          scheduleBackoffRetries(lastSnapshots);
-          return;
-        }
-        const idx = lastSnapshots.findIndex((item) => item.id === s.id);
-        if (idx >= 0) lastSnapshots[idx] = snap;
-        else lastSnapshots.push(snap);
-        requestRender();
-        if (!snap.stale && snap.status === "ok") {
-          clearBackoffRetry(s.id);
-        } else {
-          if (current) current.attempts += 1;
-          scheduleBackoffRetries(lastSnapshots);
-        }
-      } catch {
-        if (current) current.attempts += 1;
-        scheduleBackoffRetries(lastSnapshots);
-      } finally {
-        refreshState.finishCard(s.id);
-      }
-    }, delayMs);
-
-    backoffRetries.set(s.id, { attempts, timer });
-  }
-}
-
 async function refresh(
   force = false,
   usageOnly = false,
   interactive = false,
+  reuseQuota = false,
 ): Promise<void> {
   if (!refreshState.busy && !force && Date.now() - lastFetch < STALE_MS) return;
   const myGen = refreshState.request(force, usageOnly, interactive);
@@ -15545,11 +15474,13 @@ async function refresh(
   );
   try {
     await unparkRecentlyKeyed();
+    const eventGeneration = reuseQuota ? usageEventGeneration : 0;
     let snapshots = await invoke<Snapshot[]>("fetch_usage", {
       disabled: [...new Set([...config.disabled, ...config.removedProviders])],
       // Only explicit clicks (Refresh button, Ctrl+R, overview ⟳) may
       // clear ordinary-error benches; timer/refocus passes stay polite.
       clearBenches: interactive,
+      ...(reuseQuota ? { reuse: true } : {}),
     });
     // fetch_usage has just merged this round into the meter ledger, so read
     // it back before layout: a pre-fetch read lagged one tick and left
@@ -15597,7 +15528,7 @@ async function refresh(
     }
     const firstData = lastSnapshots.length === 0;
     lastFetch = Date.now();
-    lastSnapshots = snapshots;
+    if (!reuseQuota || eventGeneration === usageEventGeneration) lastSnapshots = snapshots;
     syncZcodeClaimPoll();
     // The read finished: an empty list now means "nothing enabled", not
     // "still loading". Render-failed vs add-provider is decided in renderEmptyBoard.
@@ -15607,7 +15538,6 @@ async function refresh(
       lastLayoutSnapshot = JSON.stringify(config.layout);
     }
     requestRender();
-    scheduleBackoffRetries(lastSnapshots);
     if (firstData && !customizeOpen && !document.hidden) playReveal();
     requestTraySync();
     if (configSaveError) {
@@ -15689,20 +15619,15 @@ async function refresh(
 }
 
 function scheduleAutoRefresh(): void {
-  if (refreshTimer !== undefined) window.clearInterval(refreshTimer);
-  const minutes = Math.max(1, config.refreshMinutes || 5);
-  refreshTimer = window.setInterval(() => {
-    // A hidden WebView2 throttles intervals to a halt; the Rust-side
-    // refresh loop owns fetching then and pushes "usage-updated". This
-    // timer only covers the visible window.
-    if (document.hidden) return;
-    void refresh();
-  }, minutes * 60 * 1000);
-  // The freshness line walks even when no refresh runs.
   if (footerTick === undefined) {
     footerTick = window.setInterval(() => {
       if (!document.hidden) renderIdleFooter();
     }, 60_000);
+    if (!IS_PANEL_FORM) {
+      window.setInterval(() => {
+        if (!document.hidden && !refreshState.busy) void refresh(true, false, false, true);
+      }, 5 * 60_000);
+    }
   }
 }
 
@@ -16648,37 +16573,43 @@ function withPendingToggles(base: string[]): string[] {
   return [...s];
 }
 
+function setProviderEnabled(id: string, enable: boolean): Promise<unknown> {
+  const enableGeneration = enable ? markProviderEnablePending(id) : null;
+  if (!enable) {
+    pendingProviderEnables.delete(id);
+    recentlyKeyed.delete(id);
+  }
+  pendingToggles.push({ id, enable });
+  config.disabled = withPendingToggles(config.disabled); // optimistic
+  requestRender(); // disabled cards vanish from the dashboard immediately
+  if (!enable) requestTraySync();
+  disabledSaveQueue = disabledSaveQueue.then(async () => {
+    // Fresh base at save time: includes server truth plus anything
+    // refresh() changed while earlier saves were in flight.
+    const want = withPendingToggles(config.disabled);
+    try {
+      await patchConfig({ disabled: want });
+    } catch {
+      // keep going — the delta stays applied locally
+    }
+    pendingToggles.shift(); // this task's toggle is now persisted
+    // Merge any newer still-pending toggles back on top of the saved state.
+    config.disabled = withPendingToggles(config.disabled);
+    // Only an unmatched enable generation still needs a usage attempt.
+    if (
+      enableGeneration !== null &&
+      pendingProviderEnables.get(id) === enableGeneration
+    ) {
+      await forceUsageRefreshAttempt();
+      finishProviderEnable(id, enableGeneration);
+    }
+  });
+  return disabledSaveQueue;
+}
+
 async function handleCustomizeChange(target: HTMLInputElement): Promise<void> {
   if (target.dataset.enable !== undefined) {
-    const id = target.dataset.enable;
-    const enable = target.checked;
-    const enableGeneration = enable ? markProviderEnablePending(id) : null;
-    if (!enable) pendingProviderEnables.delete(id);
-    pendingToggles.push({ id, enable });
-    config.disabled = withPendingToggles(config.disabled); // optimistic
-    requestRender(); // disabled cards vanish from the dashboard immediately
-    if (!enable) requestTraySync();
-    disabledSaveQueue = disabledSaveQueue.then(async () => {
-      // Fresh base at save time: includes server truth plus anything
-      // refresh() changed while earlier saves were in flight.
-      const want = withPendingToggles(config.disabled);
-      try {
-        await patchConfig({ disabled: want });
-      } catch {
-        // keep going — the delta stays applied locally
-      }
-      pendingToggles.shift(); // this task's toggle is now persisted
-      // Merge any newer still-pending toggles back on top of the saved state.
-      config.disabled = withPendingToggles(config.disabled);
-      // Only an unmatched enable generation still needs a usage attempt.
-      if (
-        enableGeneration !== null &&
-        pendingProviderEnables.get(id) === enableGeneration
-      ) {
-        await forceUsageRefreshAttempt();
-        finishProviderEnable(id, enableGeneration);
-      }
-    });
+    void setProviderEnabled(target.dataset.enable, target.checked);
     return;
   }
   if (target.dataset.visible !== undefined) {
@@ -16756,21 +16687,6 @@ function setupCustomizeDnD(providersEl: HTMLElement): void {
 // Settings pane
 // ---------------------------------------------------------------------------
 
-interface OneNewApiKeyDto {
-  id: string;
-  label: string;
-  has_api_key: boolean;
-}
-
-interface OneNewApiSiteDto {
-  id: string;
-  name: string;
-  base_url: string;
-  has_access_token: boolean;
-  user_id: string;
-  keys: OneNewApiKeyDto[];
-}
-
 interface OneNewApiCreatedKeyDto {
   site: OneNewApiSiteDto;
   key_id: string;
@@ -16798,30 +16714,22 @@ function onaSnapshotId(keyId: string): string {
   return `${ONA_FAMILY}@${keyId}`;
 }
 
-function onaFindConfiguredKey(
-  snapshotId: string,
-): { site: OneNewApiSiteDto; key: OneNewApiKeyDto } | undefined {
-  if (providerFamily(snapshotId) !== ONA_FAMILY) return undefined;
-  const keyId = snapshotId.slice(ONA_FAMILY.length + 1);
-  if (!keyId) return undefined;
+function onaCardName(snapshotId: string): string | undefined {
+  if (!isOnaKeyCardId(snapshotId)) return undefined;
+  const id = snapshotId.slice(ONA_FAMILY.length + 1);
   for (const site of onaSites) {
-    const key = site.keys.find((k) => k.id === keyId);
-    if (key) return { site, key };
+    const card = oneNewApiCards(site).find((card) => card.id === id);
+    if (card) return card.name;
   }
   return undefined;
 }
 
-function onaCardName(snapshotId: string): string | undefined {
-  const found = onaFindConfiguredKey(snapshotId);
-  return found ? `${found.site.name} · ${found.key.label}` : undefined;
-}
-
-function foldOnaKeysIntoLayout(layout: Layout | null = config.layout): boolean {
+function foldOnaCardsIntoLayout(layout: Layout | null = config.layout): boolean {
   if (!layout) return false;
   let changed = false;
   for (const site of onaSites) {
-    for (const key of site.keys) {
-      const id = onaSnapshotId(key.id);
+    for (const card of oneNewApiCards(site)) {
+      const id = onaSnapshotId(card.id);
       if (!layout.providerOrder.includes(id)) {
         layout.providerOrder.push(id);
         changed = true;
@@ -16834,50 +16742,55 @@ function foldOnaKeysIntoLayout(layout: Layout | null = config.layout): boolean {
 function configuredOnaSnapshotIds(): Set<string> {
   const keep = new Set<string>();
   for (const site of onaSites) {
-    for (const key of site.keys) keep.add(onaSnapshotId(key.id));
+    for (const card of oneNewApiCards(site)) keep.add(onaSnapshotId(card.id));
   }
   return keep;
 }
 
-/// Drop layout/disabled/pin/cache for keys that are no longer in onaSites.
+/// Drop layout/disabled/pin/cache for cards no longer supplied by onaSites.
 /// Only call after a successful list — an empty failed load would wipe live cards.
-function pruneGoneOnaKeys(): boolean {
+function pruneGoneOnaCards(): boolean {
   const keep = configuredOnaSnapshotIds();
+  return pruneOneNewApiCards((id) => isOnaKeyCardId(id) && !keep.has(id));
+}
+
+function pruneOneNewApiCards(isGone: (id: string) => boolean): boolean {
   let changed = false;
   const beforeSnaps = lastSnapshots.length;
-  lastSnapshots = lastSnapshots.filter((s) => !isOnaKeyCardId(s.id) || keep.has(s.id));
+  lastSnapshots = lastSnapshots.filter((s) => !isGone(s.id));
   if (lastSnapshots.length !== beforeSnaps) changed = true;
 
   const layout = config.layout;
   if (layout) {
-    const nextOrder = layout.providerOrder.filter((id) => !isOnaKeyCardId(id) || keep.has(id));
+    const nextOrder = layout.providerOrder.filter((id) => !isGone(id));
     if (nextOrder.length !== layout.providerOrder.length) {
       layout.providerOrder = nextOrder;
       changed = true;
     }
     for (const id of Object.keys(layout.providers)) {
-      if (isOnaKeyCardId(id) && !keep.has(id)) {
+      if (isGone(id)) {
         delete layout.providers[id];
         changed = true;
       }
     }
   }
 
-  const nextDisabled = config.disabled.filter((id) => !isOnaKeyCardId(id) || keep.has(id));
+  const nextDisabled = config.disabled.filter((id) => !isGone(id));
   if (nextDisabled.length !== config.disabled.length) {
     config.disabled = nextDisabled;
     changed = true;
   }
 
-  if (config.pinned && isOnaKeyCardId(config.pinned.provider) && !keep.has(config.pinned.provider)) {
+  if (config.pinned && isGone(config.pinned.provider)) {
     config.pinned = null;
     changed = true;
   }
+  const nextTrayProviders = config.trayProviders.filter((id) => !isGone(id));
+  if (nextTrayProviders.length !== config.trayProviders.length) {
+    config.trayProviders = nextTrayProviders;
+    changed = true;
+  }
   return changed;
-}
-
-function onaTotalKeys(sites: OneNewApiSiteDto[] = onaSites): number {
-  return sites.reduce((n, site) => n + site.keys.length, 0);
 }
 
 function applyOneNewApiSite(site: OneNewApiSiteDto): void {
@@ -16887,11 +16800,9 @@ function applyOneNewApiSite(site: OneNewApiSiteDto): void {
 }
 
 function paintOneNewApiCardNames(site: OneNewApiSiteDto): void {
-  for (const key of site.keys) {
-    const id = onaSnapshotId(key.id);
-    const name = `${site.name} · ${key.label}`;
-    const snap = lastSnapshots.find((s) => s.id === id);
-    if (snap) snap.name = name;
+  for (const card of oneNewApiCards(site)) {
+    const snap = lastSnapshots.find((s) => s.id === onaSnapshotId(card.id));
+    if (snap) snap.name = card.name;
   }
   requestRender();
   requestTraySync();
@@ -17073,13 +16984,14 @@ async function loadOneNewApiSites(opts?: { focusId?: string }): Promise<void> {
     }
     return;
   }
-  const folded = foldOnaKeysIntoLayout();
-  const pruned = pruneGoneOnaKeys();
-  if ((folded || pruned) && config.layout) {
+  const folded = foldOnaCardsIntoLayout();
+  const pruned = pruneGoneOnaCards();
+  if (folded || pruned) {
     void patchConfig({
       layout: config.layout,
       disabled: config.disabled,
       pinned: config.pinned,
+      trayProviders: config.trayProviders,
     }).catch(() => {});
   }
   for (const site of onaSites) {
@@ -17121,7 +17033,6 @@ async function createOneNewApiSite(): Promise<void> {
       return;
     }
     if (apiKey.trim() && siteId) {
-      const wasZeroKeys = onaTotalKeys() === 0;
       const keyResult = await invoke<OneNewApiCreatedKeyDto>("onenewapi_create_key", {
         siteId,
         label: "",
@@ -17130,7 +17041,7 @@ async function createOneNewApiSite(): Promise<void> {
       if (secretInput) secretInput.value = "";
       applyOneNewApiSite(keyResult.site);
       setOneNewApiStatus("footer.onenewapiKeySaved");
-      await enableNewOneNewApiKey(keyResult.key_id, wasZeroKeys);
+      await enableNewOneNewApiKey(keyResult);
       await loadOneNewApiSites(siteId ? { focusId: siteId } : undefined);
       return;
     }
@@ -17288,7 +17199,11 @@ async function deleteOneNewApiSite(id: string): Promise<void> {
   }
 }
 
-async function enableNewOneNewApiKey(keyId: string, wasZeroKeys: boolean): Promise<void> {
+async function enableNewOneNewApiKey({ key_id: keyId, first_key: wasZeroKeys, site }: OneNewApiCreatedKeyDto): Promise<void> {
+  // The store may have replaced a token-only card. Remove its old settings
+  // from our copy before submitting a config snapshot to enable the key.
+  const replacedCard = onaSnapshotId(site.id);
+  pruneOneNewApiCards((id) => id === replacedCard);
   const snapshotId = keyId ? onaSnapshotId(keyId) : "";
   // Mark before patch/refresh so first-run auto-disable cannot park them.
   if (snapshotId) recentlyKeyed.set(snapshotId, refreshState.generation);
@@ -17329,7 +17244,6 @@ async function createOneNewApiKey(siteId: string): Promise<void> {
     secretInput?.focus();
     return;
   }
-  const wasZeroKeys = onaTotalKeys() === 0;
   onaBusy = true;
   try {
     const created = await invoke<OneNewApiCreatedKeyDto>("onenewapi_create_key", {
@@ -17343,7 +17257,7 @@ async function createOneNewApiKey(siteId: string): Promise<void> {
     onaEditingKeyId = null;
     onaExpanded.add(siteId);
     setOneNewApiStatus("footer.onenewapiKeySaved");
-    await enableNewOneNewApiKey(created.key_id, wasZeroKeys);
+    await enableNewOneNewApiKey(created);
     await loadOneNewApiSites();
   } catch (err) {
     setOneNewApiStatus("footer.onenewapiFailed", { err: String(err) });
@@ -20250,11 +20164,12 @@ async function initSettings(): Promise<void> {
   }
 
   const interval = document.querySelector<HTMLInputElement>("#interval")!;
-  interval.value = String(config.refreshMinutes);
+  interval.max = "5";
+  interval.value = String(Math.min(5, config.refreshMinutes));
   interval.addEventListener("change", () => {
-    const minutes = Math.max(1, Math.min(120, Number(interval.value) || 5));
+    const minutes = Math.max(1, Math.min(5, Number(interval.value) || 5));
     interval.value = String(minutes);
-    void patchConfig({ refreshMinutes: minutes }).then(scheduleAutoRefresh);
+    void patchConfig({ refreshMinutes: minutes });
   });
 
   const autostart = document.querySelector<HTMLInputElement>("#autostart")!;
@@ -20757,7 +20672,7 @@ function syncSettingsControls(): void {
     if (el) el.value = v;
     syncSelectPill(el);
   };
-  setNum("#interval", String(config.refreshMinutes));
+  setNum("#interval", String(Math.min(5, config.refreshMinutes)));
   setSelect("#locale", config.locale);
   setSelect("#update-frequency", String(config.updateCheckHours ?? 4));
   setCheck("#notify-almost", config.notifyAlmostOut);
@@ -22878,6 +22793,10 @@ function authNeedsReauth(snap: Snapshot | undefined): string | null {
 /// show a readable reason instead of the raw enum.
 function authReloginReason(kind: string | undefined): string {
   switch (kind) {
+    case "credential_missing":
+      return t("auth.reloginMissing");
+    case "session_expired":
+      return t("auth.reloginExpired");
     case "refresh_rejected":
       return t("auth.reloginRejected");
     case "network":
@@ -22886,6 +22805,25 @@ function authReloginReason(kind: string | undefined): string {
       return t("auth.reloginVendor");
     default:
       return t("auth.reloginUnknown");
+  }
+}
+
+const authSessionChecks = new Map<string, "checking" | "failed">();
+
+async function checkAuthSession(id: string): Promise<void> {
+  if (authSessionChecks.get(id) === "checking") return;
+  authSessionChecks.set(id, "checking");
+  renderAuthCenter();
+  try {
+    await invoke<Snapshot>("refresh_provider", { providerId: id, checkSession: true });
+    if (authSessionChecks.get(id) !== "checking") return;
+    authSessionChecks.delete(id);
+    await loadAuthCenter();
+  } catch {
+    if (authSessionChecks.get(id) !== "checking") return;
+    authSessionChecks.set(id, "failed");
+    // The vault entry may have gone away since this row was opened.
+    await loadAuthCenter();
   }
 }
 
@@ -22934,23 +22872,28 @@ function authRowHtml(family: string, acct: AuthAccountRow, index: number): strin
   // so it can't need a re-login and has no remove menu.
   const reloginKind =
     !local && acct.needsRelogin === true ? acct.lastErrorKind ?? "unknown" : null;
-  const reauth = local
-    ? null
-    : reloginKind
-      ? authReloginReason(reloginKind)
-      : authNeedsReauth(snap);
-  // A network failure is not a credential problem: show the reason without
-  // the "needs sign-in" pill.
-  const showReauthPill = !local && (reloginKind ? reloginKind !== "network" : reauth !== null);
+  const webSession = !local && isWebSessionFamily(family);
+  const reauth = reloginKind
+    ? authReloginReason(reloginKind)
+    : !local && !webSession ? authNeedsReauth(snap) : null;
+  const showReauthPill = reauth !== null && reloginKind !== "network";
+  const check = authSessionChecks.get(acct.id);
+  const live = snap && !snap.boot_cache;
+  const queryFailed = check === "failed" || reloginKind === "network"
+    || (live && (snap.stale || snap.status === "error" || snap.status === "no_credentials"));
+  const verified = acct.needsRelogin === false || (live && (snap.status === "ok" || snap.status === "needs_setup"));
+  const status = showReauthPill ? ["reauth", "auth.needsReauth"] as const
+    : queryFailed ? ["warning", "auth.statusQueryFailed"] as const
+    : verified ? ["healthy", "auth.statusVerified"] as const
+    : ["", "auth.statusUnchecked"] as const;
   const lastChecked = authLastChecked(acct);
   const lastUsed = authLastUsed(acct);
   const name = authRowName(family, acct);
   const statusBits = [snap?.warning, snap?.error].filter((bit): bit is string => Boolean(bit));
   let sub: string;
   if (reauth) {
-    // cc-switch swaps the second line for the reauth reason.
     const title = [reauth, ...statusBits, lastUsed, lastChecked].filter(Boolean).join(" · ");
-    sub = `<div class="auth-sub reauth" title="${escapeHtml(title)}">${escapeHtml(reauth)}</div>`;
+    sub = `<div class="auth-sub${showReauthPill ? " reauth" : ""}" title="${escapeHtml(title)}">${escapeHtml(reauth)}</div>`;
   } else if (local) {
     const details = [
       acct.current ? t("auth.source.current") : t("auth.source.local"),
@@ -22976,8 +22919,8 @@ function authRowHtml(family: string, acct: AuthAccountRow, index: number): strin
     }
     if (lastUsed) details.push(lastUsed);
     if (lastChecked) details.push(lastChecked);
-    details.push(acct.maskedKey);
-    details.push(snap ? t("auth.monitoring") : t("auth.noCard"));
+    if (acct.maskedKey) details.push(acct.maskedKey);
+    if (snap) details.push(t("auth.monitoring"));
     sub = `<div class="auth-sub" title="${escapeHtml([...details, ...statusBits].filter(Boolean).join(" · "))}">${escapeHtml(details.join(" · "))}</div>`;
   }
   const localPills = local
@@ -23002,6 +22945,11 @@ function authRowHtml(family: string, acct: AuthAccountRow, index: number): strin
     const phase = authFlows.get(family)?.phase;
     return phase === "starting" || phase === "polling" || phase === "browser";
   })();
+  const sessionAction = showReauthPill
+    ? `<button class="mini-btn" type="button" data-auth-add="${escapeHtml(family)}"${busy ? " disabled" : ""}>${escapeHtml(t("auth.relogin"))}</button>`
+    : webSession
+      ? `<button class="mini-btn" type="button" data-auth-check-session="${escapeHtml(acct.id)}"${busy || check === "checking" ? " disabled" : ""}>${escapeHtml(t(check === "checking" ? "auth.statusChecking" : "auth.checkSession"))}</button>`
+      : "";
   const action = local
     ? snap
       ? ""
@@ -23014,14 +22962,14 @@ function authRowHtml(family: string, acct: AuthAccountRow, index: number): strin
       <div class="auth-name-line">
         <span class="auth-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
         ${
-          showReauthPill
-            ? `<span class="auth-pill reauth">${escapeHtml(t("auth.needsReauth"))}</span>`
-            : localPills
+          local ? localPills
+            : `<span class="auth-pill ${status[0]}">${escapeHtml(t(status[1]))}</span>`
         }
       </div>
       ${sub}
     </div>
     ${authQuotaHtml(snap, showReauthPill ? reauth : null)}
+    ${sessionAction}
     ${action}
   </div>`;
 }
@@ -23338,6 +23286,11 @@ function handleAuthCenterClick(target: HTMLElement): void {
   }
   if (target.closest("[data-auth-batch-remove]")) {
     void removeSelectedAuthAccounts();
+    return;
+  }
+  const sessionCheck = target.closest<HTMLButtonElement>("[data-auth-check-session]");
+  if (sessionCheck) {
+    void checkAuthSession(sessionCheck.dataset.authCheckSession!);
     return;
   }
   const add = target.closest<HTMLElement>("[data-auth-add]");
@@ -24188,8 +24141,15 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
   });
 });
   document.addEventListener("click", (event) => {
-    if (!(event.target as HTMLElement).closest("[data-open-changelog]")) return;
-    showChangelogDialog(t("dialog.changelog"), parseChangelog());
+    const target = event.target as HTMLElement;
+    const toggle = target.closest<HTMLButtonElement>("[data-changelog-toggle]");
+    if (toggle) {
+      changelogPreviewOpen = !changelogPreviewOpen;
+      toggle.setAttribute("aria-expanded", String(changelogPreviewOpen));
+      document.getElementById("about-changelog-preview")!.hidden = !changelogPreviewOpen;
+    } else if (target.closest("[data-open-changelog]")) {
+      showChangelogDialog(t("dialog.changelog"), parseChangelog());
+    }
   });
   document.querySelector("#customize-btn")!.addEventListener("click", () => {
     setDrawer(!customizeOpen);
@@ -24523,6 +24483,11 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
       openProviderHelp(family, help, returnSelector);
       return;
     }
+    const webLogin = target.closest<HTMLButtonElement>("[data-card-web-login]");
+    if (webLogin) {
+      void addWebSessionAccount(webLogin, webLogin.dataset.cardWebLogin!);
+      return;
+    }
     const needsSetup = target.closest<HTMLElement>("[data-needs-setup]");
     if (needsSetup) {
       // Straight to the place the hint talks about: the provider's own
@@ -24580,23 +24545,32 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
       if (btn.classList.contains("spinning")) return;
       if (!refreshState.requestCard(id)) return;
       btn.classList.add("spinning");
+      btn.setAttribute("aria-busy", "true");
       void invoke<Snapshot>("refresh_provider", { providerId: id })
         .then((snap) => {
           if (!refreshState.acceptCardResult(id, snap)) return;
           const idx = lastSnapshots.findIndex((s) => s.id === id);
           if (idx >= 0) lastSnapshots[idx] = snap;
           else lastSnapshots.push(snap);
-          if (!snap.stale && snap.status === "ok") clearBackoffRetry(id);
-          else scheduleBackoffRetries(lastSnapshots);
           requestRender();
         })
-        .catch(() => {
-          // On failure the button just stops spinning; the card keeps
-          // showing its last-known values (or stale badge if cached).
+        .catch((reason) => {
+          const idx = lastSnapshots.findIndex((s) => s.id === id);
+          const prior = lastSnapshots.find((s) => s.id === id);
+          const failure: Snapshot = {
+            ...(prior ?? { name: providerDisplayName(providerFamily(id)), plan: null, metrics: [] }),
+            id, status: "error", error: String(reason), warning: null, stale: false, boot_cache: false,
+          };
+          if (!refreshState.acceptCardResult(id, failure)) return;
+          if (idx >= 0) lastSnapshots[idx] = failure;
+          else lastSnapshots.push(failure);
+          quotaDetailsOpen.add(id);
+          requestRender();
         })
         .finally(() => {
           refreshState.finishCard(id);
           btn.classList.remove("spinning");
+          btn.removeAttribute("aria-busy");
         });
       return;
     }
@@ -24647,6 +24621,13 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
       config.layout.spendCollapsed = !isSpendFolded();
       saveLayout(false);
       requestRender();
+      return;
+    }
+    const rtkBreakdown = target.closest<HTMLButtonElement>("[data-rtk-breakdown]");
+    if (rtkBreakdown) {
+      rtkBreakdownOpen = !rtkBreakdownOpen;
+      rtkBreakdown.setAttribute("aria-expanded", String(rtkBreakdownOpen));
+      document.getElementById("rtk-breakdown")!.hidden = !rtkBreakdownOpen;
       return;
     }
     const rtkSetup = target.closest<HTMLElement>("[data-rtk-setup]");
@@ -25035,7 +25016,6 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
   // A bare array is still accepted: dropping an unrecognised payload would
   // stop updates silently, which is worse than an extra render.
   interface UsageUpdate { origin?: string; at?: number; snapshots: Snapshot[] }
-  let usageEventGeneration = 0;
   void listen<UsageUpdate | Snapshot[]>("usage-updated", async (e) => {
     const update: UsageUpdate = Array.isArray(e.payload)
       ? { origin: "backend", snapshots: e.payload }
@@ -25065,7 +25045,6 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
     boardLoadPhase = "ready";
     ensureLayout();
     requestRender();
-    scheduleBackoffRetries(lastSnapshots);
     requestTraySync();
     // Auth center: fresh quota columns and account lists (a login/import
     // finishing elsewhere also lands here). A live login flow owns its
@@ -25079,7 +25058,6 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && pendingFontGuide !== "skip") dismissWhatsNew?.(true);
     if (!document.hidden) renderScheduler.flush();
-    if (!document.hidden && !IS_PANEL_FORM) void refresh(true);
   });
 
   void listen<{
@@ -25128,7 +25106,6 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
     updateTrailActive();
     if (lastSnapshots.length && !customizeOpen) playReveal();
     requestTraySync();
-    void refresh();
     // First-run spotlight tour: after the render above. The splash decides
     // here — it plays (and calls back when it clears), or it doesn't and
     // the tour starts right away.
@@ -25163,7 +25140,7 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
     void refreshSourceProbes();
     scheduleAutoRefresh();
     void paintCachedSnapshots();
-    void refresh(true).finally(() => {
+    void refresh(true, false, false, true).finally(() => {
       // refresh() can queue its paint for the next animation frame. The
       // tour must discover anchors after that paint, including first boot.
       if (lastSnapshots.length) flushRender();

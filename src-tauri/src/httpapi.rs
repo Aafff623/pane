@@ -574,11 +574,11 @@ fn route(method: &tiny_http::Method, url: &str) -> (u16, String) {
                     .unwrap_or_else(|_| "[]".into());
                 (200, body)
             } else if path == "/v1/providers" {
-                (200, providers_payload(&crate::config::load_config_from(&crate::providers::config_dir()), &now_iso()).to_string())
+                (200, providers_payload(&crate::config::load_primary_config_from(&crate::providers::config_dir()), &now_iso()).to_string())
             } else if path == "/v1/status" {
-                (200, status_payload(&crate::config::load_config_from(&crate::providers::config_dir()), &now_iso()).to_string())
+                (200, status_payload(&crate::config::load_primary_config_from(&crate::providers::config_dir()), &now_iso()).to_string())
             } else if path == "/v1/doctor" {
-                (200, doctor_payload(&crate::config::load_config_from(&crate::providers::config_dir()), &now_iso()).to_string())
+                (200, doctor_payload(&crate::config::load_primary_config_from(&crate::providers::config_dir()), &now_iso()).to_string())
             } else if path == "/v1/sources" {
                 (200, sources_payload(&now_iso()).to_string())
             } else if path == "/v1/limits" {

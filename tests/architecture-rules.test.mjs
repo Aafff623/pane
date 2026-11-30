@@ -30,15 +30,22 @@ test("importsOf sees static, dynamic and require forms", () => {
 test("a leaf importing main is a violation", () => {
   assert.equal(mainImportViolations("src/ui/example.ts", 'import { t } from "../main";').length, 1);
   assert.equal(mainImportViolations("src/example.ts", 'import { t } from "./main.ts";').length, 1);
+  assert.equal(mainImportViolations("src/ui/example.ts", 'export * from "../main.js";').length, 1);
+  assert.equal(mainImportViolations("src/ui/example.ts", 'const main = import(`/src/main.ts`);').length, 1);
 });
 
 test("a leaf importing a sibling module is not", () => {
   assert.deepEqual(mainImportViolations("src/ui/example.ts", 'import { place } from "./tooltip";'), []);
   assert.deepEqual(mainImportViolations("src/main.ts", 'import { place } from "./ui/tooltip";'), []);
+  assert.deepEqual(mainImportViolations("src/ui/example.ts", '// import "../main.js"'), []);
 });
 
 test("the platform seam may not reference crate modules", () => {
   assert.equal(platformSeamViolations("src-tauri/src/platform/windows.rs", "use crate::providers::Config;").length, 1);
+  assert.equal(platformSeamViolations("src-tauri/src/platform/windows.rs", "use crate as root;").length, 1);
+  assert.equal(platformSeamViolations("src-tauri/src/platform/mod.rs", "use super::providers;").length, 1);
+  assert.deepEqual(platformSeamViolations("src-tauri/src/platform/windows.rs", "use super::RegistryEnvironment;"), []);
+  assert.deepEqual(platformSeamViolations("src-tauri/src/platform/windows.rs", "// Called by crate::providers."), []);
   assert.deepEqual(platformSeamViolations("src-tauri/src/platform/windows.rs", "use windows::Win32::Foundation::HWND;"), []);
 });
 
@@ -51,6 +58,9 @@ test("the two broken cycles may not grow back", () => {
     rustEdgeViolations("src-tauri/src/search_keys.rs", "crate::keyvault::entry_id(s, k)").length,
     1,
   );
+  for (const source of ["use crate::{secret_identity, keyvault::entry_id};", "use super::keyvault::entry_id;"]) {
+    assert.equal(rustEdgeViolations("src-tauri/src/search_keys.rs", source).length, 1);
+  }
   assert.deepEqual(
     rustEdgeViolations("src-tauri/src/limits.rs", "crate::text_scrub::sanitize_text(x)"),
     [],
@@ -83,6 +93,9 @@ test("atomic writes outside state_file are rejected", () => {
     atomicWriteViolations("src-tauri/src/backup.rs", 'path.with_extension("backup.tmp")').length,
     1,
   );
+  assert.equal(atomicWriteViolations("src-tauri/src/backup.rs", 'path.with_extension("tmp")').length, 1);
+  assert.deepEqual(atomicWriteViolations("src-tauri/src/backup.rs", 'dir.join("tmp")'), []);
+  assert.deepEqual(atomicWriteViolations("src-tauri/src/backup.rs", '// Previously used dest.with_extension("tmp").'), []);
   assert.deepEqual(
     atomicWriteViolations("src-tauri/src/pricing.rs", "crate::state_file::write_json_atomic(&path, raw)"),
     [],
@@ -96,6 +109,10 @@ test("atomic writes outside state_file are rejected", () => {
 test("direct config.json readers outside config.rs are rejected", () => {
   assert.equal(
     configReaderViolations("src-tauri/src/wsl.rs", 'config_dir().join("config.json")').length,
+    1,
+  );
+  assert.equal(
+    configReaderViolations("src-tauri/src/wsl.rs", 'let dir = providers::config_dir(); std::fs::read(dir.join("config.json"));').length,
     1,
   );
   assert.deepEqual(

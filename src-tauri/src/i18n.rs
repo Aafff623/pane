@@ -46,6 +46,14 @@ pub fn refresh_all_label(cfg: &Value) -> &'static str {
     }
 }
 
+pub fn refresh_failed_notification(cfg: &Value, providers: &str) -> (&'static str, String) {
+    match resolved_locale(cfg) {
+        "zh" => ("Pane · 额度查询连续失败", format!("{providers} 连续 3 次查询失败。打开 Pane 查看原因和处理方式。")),
+        "ru" => ("Pane · Не удалось обновить квоты", format!("{providers}: три неудачные проверки подряд. Откройте Pane, чтобы узнать причину.")),
+        _ => ("Pane · Quota refresh failed", format!("{providers} failed three checks in a row. Open Pane to see the error and next steps.")),
+    }
+}
+
 pub fn tray_left_label(cfg: &Value, n: i64) -> String {
     match resolved_locale(cfg) {
         "zh" => format!("剩余 {n}%"),

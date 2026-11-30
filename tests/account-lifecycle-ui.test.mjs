@@ -127,6 +127,34 @@ test('TokenRhythm retries use the dedicated web login and ignore obsolete outcom
   assert.equal(authFlows.get('tokenrhythm').phase, 'success');
 });
 
+test('authorization rows show a distinct status for lost credentials, failed checks and verified sessions', () => {
+  const context = load(['authRowHtml', 'authReloginReason'], {
+    t: key => key, escapeHtml: value => value, authFlows: new Map(), authSelectMode: false,
+    authSessionChecks: new Map(), authRowSnapshot: row => row.snapshot, authRowName: (_, row) => row.label,
+    authLastChecked: () => null, authLastUsed: () => null, authQuotaHtml: () => '',
+  });
+  const family = 'tokenrhythm';
+  const row = { id: 'tokenrhythm@account', label: 'My account', kind: 'account' };
+  assert.match(context.authRowHtml(family, row, 0), /auth.statusUnchecked/);
+  for (const [reason, message] of [
+    ['credential_missing', 'auth.reloginMissing'],
+    ['session_expired', 'auth.reloginExpired'],
+  ]) {
+    const html = context.authRowHtml(family, { ...row, needsRelogin: true, lastErrorKind: reason }, 0);
+    assert.match(html, /auth-pill reauth/);
+    assert.ok(html.includes(message));
+    assert.match(html, /data-auth-add="tokenrhythm"/);
+    assert.doesNotMatch(html, /data-auth-check-session/);
+  }
+  const verified = { ...row, needsRelogin: false };
+  assert.match(context.authRowHtml(family, verified, 0), /auth-pill healthy/);
+  context.authSessionChecks.set(row.id, 'failed');
+  const retry = context.authRowHtml(family, verified, 0);
+  assert.match(retry, /auth-pill warning/);
+  assert.match(retry, /data-auth-check-session/);
+  assert.doesNotMatch(retry, /data-auth-add/);
+});
+
 
 test('default card menus resolve and capture the managed stable identity', () => {
   const context = load(['managedAccountForCard'], { providerDefinition: family => providerCatalog.find(p => p.familyId === family) });

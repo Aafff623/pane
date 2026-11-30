@@ -35,7 +35,7 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 const PROBE_ALLOW: &[&str] = &[
     "code", "flag", "status", "quotaStatus", "state", "channel", "unit", "unitType", "total",
     "used", "left", "trial", "remaining", "surplus", "totalQuota", "expiresAt", "expireTime",
-    "beginTime", "endTime", "claim",
+    "beginTime", "endTime", "reasonCode",
 ];
 
 fn probe_log_path() -> std::path::PathBuf {
@@ -48,10 +48,13 @@ const SIGNED_OUT_HINT: &str =
     "Spark web session expired — sign in again from the auth center.";
 const NO_CLAIM_HINT: &str =
     "No Spark-X2.6 free quota claimed yet — claim it in the iFlytek console, then refresh.";
+const EXPIRED_HINT: &str =
+    "Spark free quota plan expired — check the iFlytek console for available plans.";
 
 #[derive(Debug, PartialEq)]
 enum Quota {
     NotClaimed,
+    Expired,
     Claimed {
         total: f64,
         used: f64,
@@ -118,15 +121,10 @@ pub async fn snapshot_with_login(login: LoginAccount) -> Snapshot {
 
 async fn snapshot_with_login_as(login: LoginAccount, id: &str) -> Snapshot {
     let name = card_name(&login, id);
-    match call_console(QUOTA_PATH, &login.access_token).await {
+    let snap = match call_console(QUOTA_PATH, &login.access_token).await {
         Ok(doc) => match parse_quota(&doc) {
-            Ok(Quota::NotClaimed) => Snapshot::needs_setup(
-                id,
-                &name,
-                Some("Spark-X2.6".into()),
-                vec![],
-                NO_CLAIM_HINT,
-            ),
+            Ok(Quota::NotClaimed) => quota_setup_snapshot(id, &name, NO_CLAIM_HINT),
+            Ok(Quota::Expired) => quota_setup_snapshot(id, &name, EXPIRED_HINT),
             Ok(Quota::Claimed { total, used, remaining, status, expires, app_id }) => {
                 let active = status.eq_ignore_ascii_case("ACTIVE");
                 let mut metrics = Vec::new();
@@ -175,7 +173,15 @@ async fn snapshot_with_login_as(login: LoginAccount, id: &str) -> Snapshot {
         Err(CallErr::Other(reason)) => {
             Snapshot::error(id, &name, format!("Spark console: {reason}"))
         }
-    }
+    };
+    crate::login_accounts::observe_web_session(FAMILY_ID, &login, &snap.status);
+    snap
+}
+
+fn quota_setup_snapshot(id: &str, name: &str, hint: &str) -> Snapshot {
+    let mut snap = Snapshot::needs_setup(id, name, Some("Spark-X2.6".into()), vec![], hint);
+    snap.dashboard_url = Some(LOGIN_URL.into());
+    snap
 }
 
 /// A cookie jar from Pane's own login window. The window's incognito
@@ -368,9 +374,6 @@ pub async fn login(app: &tauri::AppHandle) -> Result<(), String> {
         added_at: chrono::Utc::now().timestamp(),
         extra: serde_json::json!({ "sourceKind": "web_session" }),
     };
-    let _mutation = crate::account_lifecycle::mutation_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
     crate::login_accounts::record_login(FAMILY_ID, account)
 }
 
@@ -422,6 +425,11 @@ fn parse_quota(doc: &Value) -> Result<Quota, String> {
     let quota = claim
         .get("freeQuota")
         .ok_or("free-quota response has no data.claim.freeQuota")?;
+    let status = quota.get("quotaStatus").and_then(Value::as_str).unwrap_or("UNKNOWN");
+    // The console intentionally nulls both usage counters once a grant expires.
+    if status.eq_ignore_ascii_case("EXPIRED") {
+        return Ok(Quota::Expired);
+    }
     let total = parse_num(quota.get("totalTokens"))
         .ok_or("free-quota response has no totalTokens")?;
     if total <= 0.0 {
@@ -442,11 +450,7 @@ fn parse_quota(doc: &Value) -> Result<Quota, String> {
         total,
         used: used.unwrap_or(0.0),
         remaining: remaining.unwrap_or(0.0),
-        status: quota
-            .get("quotaStatus")
-            .and_then(Value::as_str)
-            .unwrap_or("UNKNOWN")
-            .to_string(),
+        status: status.into(),
         expires: parse_expiry(quota.get("expiresAt")),
         app_id: claim.get("appId").and_then(Value::as_str).map(str::to_string),
     })
@@ -539,11 +543,13 @@ mod tests {
     }
 
     #[test]
-    fn exhausted_and_expired_statuses_are_preserved() {
-        for status in ["EXHAUSTED", "EXPIRED"] {
-            let parsed = parse_quota(&quota(json!(100), json!(100), json!(0), status, json!(1790000000000_i64))).unwrap();
-            assert!(matches!(parsed, Quota::Claimed { status: ref actual, .. } if actual == status));
-        }
+    fn expired_quota_is_recognized_even_when_the_console_nulls_the_counters() {
+        assert_eq!(parse_quota(&quota(json!(100), Value::Null, Value::Null, "EXPIRED", json!("2026-11-23 08:37:57"))), Ok(Quota::Expired));
+        let snap = quota_setup_snapshot(FAMILY_ID, DISPLAY_NAME, EXPIRED_HINT);
+        assert_eq!(snap.status, "needs_setup");
+        assert_eq!(snap.dashboard_url.as_deref(), Some(LOGIN_URL));
+        let exhausted = parse_quota(&quota(json!(100), json!(100), json!(0), "EXHAUSTED", json!(1790000000000_i64))).unwrap();
+        assert!(matches!(exhausted, Quota::Claimed { status, .. } if status == "EXHAUSTED"));
     }
 
     #[test]

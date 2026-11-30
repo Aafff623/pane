@@ -62,33 +62,10 @@ pub(crate) fn write_bytes_atomic(path: &Path, contents: &[u8]) -> Result<(), Str
 
 fn write_then_replace(tmp: &Path, path: &Path, contents: &[u8]) -> std::io::Result<()> {
     std::fs::write(tmp, contents)?;
-    // Windows can refuse the replace while a reader still holds the target
-    // open (a dev restart can briefly overlap the old instance). Retry
-    // briefly instead of surfacing a transient sharing violation; the temp
-    // file is complete either way, so a retry can never publish a hybrid.
-    #[cfg(windows)]
-    {
-        let mut last: Option<std::io::Error> = None;
-        for attempt in 0..8 {
-            match std::fs::rename(tmp, path) {
-                Ok(()) => return Ok(()),
-                Err(error) => {
-                    last = Some(error);
-                    std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
-                }
-            }
-        }
-        Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
-    }
-    #[cfg(not(windows))]
-    {
-        std::fs::rename(tmp, path)
-    }
+    crate::platform::rename_state_file(tmp, path)
 }
 
-/// Owner-only staging file then replace. The temporary file never exists
-/// with the default ACL, so a crash cannot leave a readable plaintext copy
-/// beside the real store.
+/// Restrict the staging file before writing any plaintext, then replace.
 pub(crate) fn write_private_json_atomic(path: &Path, contents: &str) -> Result<(), String> {
     #[cfg(feature = "harness")]
     if injected_failure(path) {

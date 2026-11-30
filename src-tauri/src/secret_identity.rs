@@ -12,8 +12,8 @@
 //! - `mask_vault_key`: 6-character head for vault rows, which are meant to
 //!   be recognisable at a glance.
 //!
-//! Every policy keeps the last four characters and never reveals anything
-//! from a value shorter than four characters.
+//! API and login previews show a four-character tail when some of the value
+//! can remain hidden. Vault previews use stars for short values.
 
 /// `service-<16 hex>`: lowercased service + a two-lane FNV-1a of the key.
 pub(crate) fn entry_id(service: &str, key: &str) -> String {
@@ -34,7 +34,7 @@ pub(crate) fn entry_id(service: &str, key: &str) -> String {
 /// panic on a byte boundary.
 fn mask_secret(value: &str, head: usize) -> String {
     let chars: Vec<char> = value.trim().chars().collect();
-    if chars.len() < 4 {
+    if chars.len() <= 4 {
         return "…".into();
     }
     let tail: String = chars[chars.len() - 4..].iter().collect();
@@ -82,6 +82,7 @@ mod tests {
         assert_eq!(mask_api_key("sk-1234567890abcd"), "sk-…abcd");
         assert_eq!(mask_api_key("shortkey"), "…tkey");
         assert_eq!(mask_api_key("abc"), "…");
+        assert_eq!(mask_api_key("abcd"), "…");
         assert_eq!(mask_api_key(""), "…");
     }
 
@@ -89,9 +90,10 @@ mod tests {
     fn login_tokens_show_four_leading_characters() {
         assert_eq!(mask_login_token("abcd1234567890wxyz"), "abcd…wxyz");
         assert_eq!(mask_login_token("gho_abcdefgh"), "gho_…efgh");
-        // Under 12 characters the head is not shown; under 4 nothing is.
+        // Under 12 characters the head is not shown; at 4 or fewer nothing is.
         assert_eq!(mask_login_token("sk-abcdefgh"), "…efgh");
         assert_eq!(mask_login_token("ab"), "…");
+        assert_eq!(mask_login_token("一二三四"), "…");
     }
 
     #[test]

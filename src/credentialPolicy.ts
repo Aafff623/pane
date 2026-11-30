@@ -25,7 +25,7 @@ export function credentialFinality(
 // expired" is not flattened into "sign in again".
 export function credentialFailure(message: string, status = "error"): CredentialFailure {
   if (/\b429\b|rate.?limit|too many requests|限流/i.test(message)) return "rateLimit";
-  if (/network|timeout|timed out|dns|failed to connect|connection (?:reset|refused|closed|error)|error sending request|transport|proxy|tls|网络|超时|连接失败|HTTP 5\d\d/i.test(message)) return "network";
+  if (/network|timeout|timed out|dns|failed to connect|connection (?:reset|refused|closed|error)|error sending request|temporarily unavailable|transport|proxy|tls|网络|超时|连接失败|HTTP 5\d\d/i.test(message)) return "network";
   if (/(?:subscription|plan|membership).*(?:expired|ended|cancel(?:l)?ed|inactive|not active)|no active (?:subscription|plan)|订阅.*(?:到期|过期|失效|已结束|未生效)|套餐.*(?:到期|过期|失效|已结束)|会员.*(?:到期|过期|失效)|续费/i.test(message)) return "subscription";
   // The request succeeded but produced no displayable windows (StepFun's
   // "no quota data"): that is an empty result, not a rejected credential and

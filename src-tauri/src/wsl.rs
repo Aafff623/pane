@@ -15,8 +15,7 @@ pub enum WslMode {
 }
 
 pub fn mode() -> WslMode {
-    let cfg: serde_json::Value =
-        crate::config::load_config_from(&crate::providers::config_dir());
+    let cfg = crate::config::load_primary_config_from(&crate::providers::config_dir());
     let raw = cfg
         .pointer("/spend/wsl_mode")
         .or_else(|| cfg.get("wslMode"))

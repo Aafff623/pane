@@ -89,15 +89,18 @@ async fn fetch_with_login(
             .to_string();
         // Write the rotated pair back (reload first so a concurrent
         // rename/remove from the UI is not clobbered).
-        let mut accounts = crate::login_accounts::load(ID);
-        if let Some(entry) = accounts.iter_mut().find(|a| a.account_id == login.account_id) {
-            entry.access_token = new_access.clone();
-            entry.refresh_token = new_refresh;
-            if let Some(expires_at) = doc.get("expiresAt").and_then(Value::as_str) {
-                entry.expires_at = expires_at.to_string();
+        {
+            let _mutation = crate::account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
+            let mut accounts = crate::login_accounts::load_for_update(ID);
+            if let Some(entry) = accounts.iter_mut().find(|a| a.account_id == login.account_id) {
+                entry.access_token = new_access.clone();
+                entry.refresh_token = new_refresh;
+                if let Some(expires_at) = doc.get("expiresAt").and_then(Value::as_str) {
+                    entry.expires_at = expires_at.to_string();
+                }
+                let _ = crate::login_accounts::save(ID, &accounts);
             }
         }
-        let _ = crate::login_accounts::save(ID, &accounts);
         let mut updated = login.clone();
         updated.access_token = new_access;
         return Box::pin(fetch_with_login(&updated, false)).await;

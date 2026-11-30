@@ -85,21 +85,22 @@ pub fn key_cards_at(path: &Path) -> Result<Vec<KeyCard>, String> {
             // Token-only site: a dashboard access token with no relay key
             // still owns a card — the subscription endpoint is the whole
             // display, no billing fallback possible.
-            let token_only = access_token
-                .clone()
-                .filter(|_| site.keys.iter().all(|k| k.api_key.is_empty()))
-                .zip(user_id.clone())
-                .map(|_| KeyCard {
-                    id: format!("onenewapi@{}", site.id),
-                    name: site.name.clone(),
-                    origin: site.base_url.clone(),
-                    api_key: String::new(),
-                    display: site.quota_display(),
-                    per_unit,
-                    rate,
-                    access_token: access_token.clone(),
-                    user_id: user_id.clone(),
-                });
+            let token_only = super::token_only_card(
+                access_token.is_some(),
+                &site.user_id,
+                site.keys.iter().any(|key| !key.api_key.is_empty()),
+            )
+            .then(|| KeyCard {
+                id: format!("onenewapi@{}", site.id),
+                name: site.name.clone(),
+                origin: site.base_url.clone(),
+                api_key: String::new(),
+                display: site.quota_display(),
+                per_unit,
+                rate,
+                access_token: access_token.clone(),
+                user_id: user_id.clone(),
+            });
             let key_cards = site
                 .keys
                 .iter()

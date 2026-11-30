@@ -871,6 +871,36 @@ pub(crate) fn dacl_sddl(path: &Path) -> Result<String, String> {
     }
 }
 
+pub fn rename_state_file(replacement: &Path, destination: &Path) -> std::io::Result<()> {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+
+    fn delete_sharing_denied(path: &Path) -> bool {
+        use std::os::windows::fs::OpenOptionsExt;
+        let result = std::fs::OpenOptions::new().access_mode(DELETE_ACCESS).open(path);
+        result.is_err_and(|error| error.raw_os_error() == Some(SHARING_VIOLATION))
+    }
+
+    // Rename can report access denied for a target held without delete
+    // sharing. Requesting a handle with DELETE access distinguishes that
+    // case from a permanent access denial, without altering the file.
+    for delay_ms in (10..80).step_by(10) {
+        match std::fs::rename(replacement, destination) {
+            Ok(()) => return Ok(()),
+            Err(error) => match error.raw_os_error() {
+                Some(SHARING_VIOLATION | LOCK_VIOLATION) => {}
+                Some(ACCESS_DENIED)
+                    if delete_sharing_denied(destination) || delete_sharing_denied(replacement) => {}
+                _ => return Err(error),
+            },
+        }
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+    }
+    std::fs::rename(replacement, destination)
+}
+
 pub fn replace_file(replacement: &Path, destination: &Path) -> std::io::Result<()> {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::{

@@ -7,7 +7,7 @@ import ts from 'typescript';
 // Evaluate the real pure functions without starting Tauri or the DOM entrypoint.
 const source = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('main.ts', source, ts.ScriptTarget.Latest, true);
-const names = ['cardMetricRows', 'isCoreQuotaMetric', 'isDerivedCeilingDetail', 'isSnapshotMaxed', 'extractOverviewQuota', 'healthDotTitle', 'scheduleBackoffRetries', 'metricNotStarted'];
+const names = ['cardMetricRows', 'isCoreQuotaMetric', 'isDerivedCeilingDetail', 'isSnapshotMaxed', 'extractOverviewQuota', 'healthDotTitle', 'metricNotStarted'];
 const functions = ast.statements.filter((node) => ts.isFunctionDeclaration(node) && names.includes(node.name?.text));
 assert.equal(functions.length, names.length);
 const context = vm.createContext({
@@ -60,14 +60,6 @@ test('healthy peak-hour account does not inherit sibling setup tooltip', () => {
   context.lastSnapshots = [{ id: 'stepfun-plan@a', status: 'ok' }, { id: 'stepfun-plan@b', status: 'needs_setup' }];
   assert.equal(context.healthDotTitle('yellow', 'stepfun-plan@a'), 'customize.acctDotYellow');
   assert.equal(context.healthDotTitle('yellow', 'stepfun-plan@b'), 'customize.acctDotSetup');
-});
-
-test('needs_setup cancels a previously queued failure retry', () => {
-  const cleared = [];
-  context.clearBackoffRetry = (id) => cleared.push(id);
-  context.isCardDisabled = () => false;
-  context.scheduleBackoffRetries([{ id: 'stepfun-plan', status: 'needs_setup', stale: false }]);
-  assert.deepEqual(cleared, ['stepfun-plan']);
 });
 
 test('fixed StepFun hints localize without changing English API messages', () => {

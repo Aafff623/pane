@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { readFile, mkdir, writeFile, rm } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createHash } from 'node:crypto';
+import { demoSourceHashes } from './demo-sources.mjs';
 
 const site = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const source = resolve(process.argv[2] || resolve(site, '..'));
@@ -84,10 +84,6 @@ await build({
 // LF markup. Normalize only the generated demo, leaving the shared app alone.
 const demoHtmlPath = resolve(outDir, 'index.html');
 await writeFile(demoHtmlPath, (await readFile(demoHtmlPath, 'utf8')).replaceAll('\r\n', '\n'));
-const files = ['index.html', 'src/main.ts', 'src/styles.css', 'src/i18n.ts', 'src/providerCatalog.ts', 'src/ui/coss.css', 'src/ui/coss.tsx', 'src/ui/providerHelp.tsx', 'src/ui/timeFormat.tsx'];
-const hashes = {};
-// Hash CRLF-normalized content so a Windows checkout (autocrlf) records the
-// same provenance as the LF checkout CI verifies against.
-for (const file of files) hashes[file] = createHash('sha256').update((await readFile(resolve(source, file), 'utf8')).replaceAll('\r\n', '\n')).digest('hex');
+const hashes = demoSourceHashes(source, site);
 await writeFile(resolve(outDir, 'source.json'), JSON.stringify({ version: pkg.version, files: hashes }, null, 2));
 console.log(`Pane ${pkg.version} real frontend bundled to ${outDir}`);

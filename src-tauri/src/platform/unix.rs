@@ -217,12 +217,20 @@ pub fn set_window_rect(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    window
-        .set_size(tauri::PhysicalSize::new(width, height))
-        .map_err(|e| e.to_string())?;
-    window
-        .set_position(tauri::PhysicalPosition::new(x, y))
-        .map_err(|e| e.to_string())
+    #[cfg(not(feature = "harness"))]
+    {
+        window
+            .set_size(tauri::PhysicalSize::new(width, height))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_position(tauri::PhysicalPosition::new(x, y))
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(feature = "harness")]
+    {
+        let _ = (window, x, y, width, height);
+        Ok(())
+    }
 }
 
 pub fn set_capture_excluded(_window: &tauri::WebviewWindow, _exclude: bool) {}

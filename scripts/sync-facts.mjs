@@ -11,8 +11,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
-const write = (rel, text) => fs.writeFileSync(path.join(ROOT, rel), text);
+const read = (root, rel) => fs.readFileSync(path.join(root, rel), "utf8");
+const NUMBER = String.raw`(?:0|[1-9]\d*)`;
+const PRERELEASE = String.raw`(?:${NUMBER}|\d*[A-Za-z-][0-9A-Za-z-]*)`;
+const VERSION = String.raw`${NUMBER}\.${NUMBER}\.${NUMBER}(?:-${PRERELEASE}(?:\.${PRERELEASE})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?`;
+const RELEASE_VERSION = new RegExp(`^${VERSION}$`);
+export const isReleaseVersion = (value) => typeof value === "string" && RELEASE_VERSION.test(value);
+const CHANGELOG_VERSION = new RegExp(`^## (${VERSION})(?=\\s|$)`, "m");
+const CARGO_VERSION = /^version = "([^"]+)"/m;
+const LOCK_VERSION = /(\[\[package\]\]\r?\nname = "pane"\r?\nversion = ")([^"]+)(")/;
 
 // The English README keeps English names for the four families whose
 // displayName is Chinese.
@@ -23,9 +30,9 @@ const EN_NAMES = {
   "xfyun-speech": "iFlytek Speech",
 };
 
-export function catalogRows() {
+export function catalogRows(root = ROOT) {
   const rows = [];
-  for (const line of read("src/providerCatalog.ts").split(/\r?\n/)) {
+  for (const line of read(root, "src/providerCatalog.ts").split(/\r?\n/)) {
     const family = line.match(/^\s*\{\s*familyId:\s*"([a-z0-9-]+)"/);
     if (!family) continue;
     const name = line.match(/displayName: "([^"]+)"/);
@@ -36,13 +43,14 @@ export function catalogRows() {
   return rows;
 }
 
-export function versionFacts() {
-  const pkg = JSON.parse(read("package.json")).version;
-  const tauri = JSON.parse(read("src-tauri/tauri.conf.json")).version;
-  const cargo = read("src-tauri/Cargo.toml").match(/^version = "([^"]+)"/m)?.[1];
-  const facts = read("site/src/content/facts.ts").match(/version: "([^"]+)"/)?.[1];
-  const changelog = read("CHANGELOG.md").match(/^## (\d+\.\d+\.\d+)/m)?.[1];
-  return { pkg, tauri, cargo, facts, changelog };
+export function versionFacts(root = ROOT) {
+  const pkg = JSON.parse(read(root, "package.json")).version;
+  const tauri = JSON.parse(read(root, "src-tauri/tauri.conf.json")).version;
+  const cargo = read(root, "src-tauri/Cargo.toml").match(CARGO_VERSION)?.[1];
+  const lock = read(root, "src-tauri/Cargo.lock").match(LOCK_VERSION)?.[2];
+  const facts = read(root, "site/src/content/facts.ts").match(/version: "([^"]+)"/)?.[1];
+  const changelog = read(root, "CHANGELOG.md").match(CHANGELOG_VERSION)?.[1];
+  return { pkg, tauri, cargo, lock, facts, changelog };
 }
 
 function replaceOnce(text, pattern, replacement, label, problems) {
@@ -53,14 +61,13 @@ function replaceOnce(text, pattern, replacement, label, problems) {
   return text.replace(pattern, replacement);
 }
 
-/// Rebuild both README summaries. The list paragraph sits between the
-/// `<summary>` line and `</details>`; everything in between is replaced.
+/// Replace only the marked provider list inside the README details block.
 function rewriteReadme(text, names, style, problems, label) {
   const joiner = style === "zh" ? "、" : ", ";
+  const newline = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);
-  const summaryAt = lines.findIndex((line) =>
-    style === "zh" ? line.includes("个服务商一览") : line.includes("providers</b>"),
-  );
+  const summary = style === "zh" ? /^<summary><b>全部 \d+ 个服务商一览<\/b>/ : /^<summary><b>All \d+ providers<\/b>/;
+  const summaryAt = lines.findIndex((line) => summary.test(line));
   if (summaryAt < 0) {
     problems.push(`${label}: provider summary not found`);
     return text;
@@ -70,23 +77,33 @@ function rewriteReadme(text, names, style, problems, label) {
     problems.push(`${label}: provider </details> not found`);
     return text;
   }
-  const body = lines.slice(summaryAt + 1, endAt).filter((line) => line.trim() !== "");
+  const start = lines.indexOf("<!-- providers:generated -->", summaryAt + 1);
+  const end = lines.indexOf("<!-- /providers:generated -->", start + 1);
+  if (start < 0 || end < 0 || end >= endAt) {
+    problems.push(`${label}: provider list markers missing inside details`);
+    return text;
+  }
+  const body = lines.slice(start + 1, end).filter((line) => line.trim() !== "");
   if (body.length !== 1) {
     problems.push(`${label}: expected one provider list line, found ${body.length}`);
     return text;
   }
-  lines.splice(summaryAt + 1, endAt - summaryAt - 1, "", names.join(joiner), "");
-  return lines.join("\n");
+  lines.splice(start + 1, end - start - 1, "", names.join(joiner), "");
+  return lines.join(newline);
 }
 
-export function checkFacts() {
-  const problems = [];
-  const rows = catalogRows();
+export function checkFacts(root = ROOT) {
+  const blocking = [];
+  const drift = [];
+  const rows = catalogRows(root);
   const count = rows.length;
-  const versions = versionFacts();
+  const versions = versionFacts(root);
+  if (!isReleaseVersion(versions.pkg)) blocking.push("package.json: invalid version");
   for (const [key, value] of Object.entries(versions)) {
-    if (!value) problems.push(`version: ${key} missing`);
-    else if (value !== versions.pkg) problems.push(`version: ${key} is ${value}, package.json is ${versions.pkg}`);
+    if (!value) blocking.push(`version: ${key} missing`);
+    else if (value !== versions.pkg) {
+      (key === "changelog" ? blocking : drift).push(`version: ${key} is ${value}, package.json is ${versions.pkg}`);
+    }
   }
 
   const files = {
@@ -114,20 +131,23 @@ export function checkFacts() {
 
   const desired = {};
   for (const [file, spec] of Object.entries(files)) {
-    const original = read(file);
+    const original = read(root, file);
     let text = original;
     for (const [pattern, replacement, label] of spec.patterns) {
-      text = replaceOnce(text, pattern, replacement, `${file}: ${label}`, problems);
+      text = replaceOnce(text, pattern, replacement, `${file}: ${label}`, blocking);
     }
-    text = rewriteReadme(text, spec.names, spec.style, problems, file);
-    desired[file] = text;
-    if (text !== original) problems.push(`${file}: provider facts differ`);
+    text = rewriteReadme(text, spec.names, spec.style, blocking, file);
+    if (text !== original) {
+      desired[file] = text;
+      drift.push(`${file}: provider facts differ`);
+    }
   }
 
   const factsPath = "site/src/content/facts.ts";
-  const factsText = read(factsPath);
+  const factsText = read(root, factsPath);
   const factsCount = Number(factsText.match(/providers: (\d+)/)?.[1]);
-  if (factsCount !== count) problems.push(`site facts providers ${factsCount}, catalog has ${count}`);
+  if (!Number.isFinite(factsCount)) blocking.push("site facts: provider count missing");
+  else if (factsCount !== count) drift.push(`site facts providers ${factsCount}, catalog has ${count}`);
   const wantsFacts = factsCount !== count || versions.facts !== versions.pkg;
   if (wantsFacts) {
     desired[factsPath] = factsText
@@ -135,24 +155,23 @@ export function checkFacts() {
       .replace(/version: "[^"]+"/, `version: "${versions.pkg}"`);
   }
 
-  return { problems, desired, count, versions };
+  const versionFiles = [
+    ["tauri", "src-tauri/tauri.conf.json", /"version"\s*:\s*"[^"]+"/, `"version": "${versions.pkg}"`],
+    ["cargo", "src-tauri/Cargo.toml", CARGO_VERSION, `version = "${versions.pkg}"`],
+    ["lock", "src-tauri/Cargo.lock", LOCK_VERSION, (_, prefix, _old, suffix) => `${prefix}${versions.pkg}${suffix}`],
+  ];
+  for (const [key, file, pattern, replacement] of versionFiles) {
+    if (versions[key] !== versions.pkg) {
+      desired[file] = replaceOnce(read(root, file), pattern, replacement, file, blocking);
+    }
+  }
+  return { problems: [...blocking, ...drift], blocking, desired, count, versions };
 }
 
-export function applyFacts() {
-  const { problems, desired, versions } = checkFacts();
-  const blocking = problems.filter((problem) => problem.includes("changelog"));
-  if (blocking.length > 0) {
-    throw new Error(`cannot generate:\n${blocking.join("\n")}`);
-  }
-  if (!versions.pkg) throw new Error("package.json has no version");
-  for (const [file, text] of Object.entries(desired)) write(file, text);
-
-  const tauriPath = "src-tauri/tauri.conf.json";
-  const tauriText = read(tauriPath);
-  write(tauriPath, tauriText.replace(/"version": "[^"]+"/, `"version": "${versions.pkg}"`));
-  const cargoPath = "src-tauri/Cargo.toml";
-  const cargoText = read(cargoPath);
-  write(cargoPath, cargoText.replace(/^version = "[^"]+"/m, `version = "${versions.pkg}"`));
+export function applyFacts(root = ROOT) {
+  const { blocking, desired } = checkFacts(root);
+  if (blocking.length > 0) throw new Error(`cannot generate:\n${blocking.join("\n")}`);
+  for (const [file, text] of Object.entries(desired)) fs.writeFileSync(path.join(root, file), text);
 }
 
 const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

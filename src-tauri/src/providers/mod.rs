@@ -340,7 +340,7 @@ impl Snapshot {
 /// Optional outbound proxy from config.json `proxy: { enabled, url }`.
 /// Re-read for each client lookup; loopback requests stay direct.
 pub(crate) fn configured_proxy_url() -> Option<String> {
-    let cfg: serde_json::Value = crate::config::load_config_from(&config_dir());
+    let cfg = crate::config::load_primary_config_from(&config_dir());
     let proxy = cfg.get("proxy")?;
     if !proxy.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(false) {
         return None;
@@ -803,7 +803,7 @@ pub(crate) fn account_scan_roots() -> Vec<std::path::PathBuf> {
 /// must not make network calls — including a folded-in wallet fetch that
 /// lives on another card (Kimi Code's Moonshot API bar).
 pub fn provider_disabled(id: &str) -> bool {
-    let cfg = crate::config::load_config_from(&config_dir());
+    let cfg = crate::config::load_primary_config_from(&config_dir());
     let disabled = cfg
         .get("disabled")
         .and_then(serde_json::Value::as_array)
@@ -1020,15 +1020,10 @@ pub fn mirror_week_wall(card_id: &str, snap: &mut Snapshot) {
         })
         .max_by_key(|m| m.period_ms.unwrap_or(0));
     let Some(wall) = wall else { return };
-    let (used, resets_at, period_ms, label) = (
-        wall.used_percent,
-        wall.resets_at,
-        wall.period_ms,
-        wall.label.clone(),
-    );
+    let (resets_at, period_ms, label) = (wall.resets_at, wall.period_ms, wall.label.clone());
     for m in snap.metrics.iter_mut() {
         if m.kind == "progress" && m.period_ms.is_some_and(|p| p < WALL_MIN_PERIOD_MS) {
-            m.used_percent = Some(used.unwrap_or(100.0).max(100.0).min(100.0));
+            m.used_percent = Some(100.0);
             m.resets_at = resets_at;
             m.period_ms = period_ms;
             m.detail = Some(exhaustion_detail(&label, resets_at));

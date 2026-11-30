@@ -100,7 +100,8 @@ async fn login_access_token(login: &crate::login_accounts::LoginAccount) -> Resu
         Ok(Some(refreshed)) => {
             // Rotated pair goes back into the login store; reload first so a
             // concurrent rename or remove from the UI is not clobbered.
-            let mut accounts = crate::login_accounts::load(ID);
+            let _mutation = crate::account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
+            let mut accounts = crate::login_accounts::load_for_update(ID);
             if let Some(entry) = accounts.iter_mut().find(|a| a.account_id == login.account_id) {
                 entry.access_token = refreshed.access_token.clone();
                 if !refreshed.refresh_token.is_empty() {

@@ -52,6 +52,7 @@ fn retire_legacy(base: &Path, family: &str, row: &LoginAccount) -> Result<(), St
 pub fn delete_from(base: &Path, family: &str, id: &str) -> Result<Option<usize>, String> {
     let mut rows = load(base, family)?;
     let index = rows.iter().position(|row| card_id(family, row) == id);
+    let active_index = index.and_then(|index| active_position(&rows, index));
     if let Some(index) = index {
         // Removing the source before replacing the active list prevents lazy
         // import from resurrecting the row. A failed save retains the active row.
@@ -64,12 +65,19 @@ pub fn delete_from(base: &Path, family: &str, id: &str) -> Result<Option<usize>,
     }
     accounts::remove_archived_external_from(base, id)?;
     accounts::remove_archived_from(base, id)?;
-    Ok(index)
+    Ok(active_index)
 }
 
-pub fn archive_from(base: &Path, family: &str, id: &str) -> Result<usize, String> {
+fn active_position(rows: &[LoginAccount], index: usize) -> Option<usize> {
+    rows[index].has_credential().then(|| {
+        rows[..index].iter().filter(|row| row.has_credential()).count()
+    })
+}
+
+pub fn archive_from(base: &Path, family: &str, id: &str) -> Result<Option<usize>, String> {
     let mut rows = load(base, family)?;
     let index = rows.iter().position(|row| card_id(family, row) == id).ok_or("account no longer exists")?;
+    let active_index = active_position(&rows, index);
     let row = rows.remove(index);
     let archived = accounts::ArchivedExternalAccount {
         provider: family.into(), card_id: id.into(),
@@ -84,7 +92,7 @@ pub fn archive_from(base: &Path, family: &str, id: &str) -> Result<usize, String
         }
         save(base, family, &rows)
     })?;
-    Ok(index)
+    Ok(active_index)
 }
 
 pub fn restore_from(base: &Path, family: &str, id: &str) -> Result<(), String> {
@@ -126,7 +134,7 @@ mod tests {
         let (base, a, id) = fixture("roundtrip");
         let mut b = a.clone(); b.account_id.push_str("-other"); b.access_token = "other-cookie".into();
         save(&base, "tokenrhythm", &[a.clone(), b.clone()]).unwrap();
-        assert_eq!(archive_from(&base, "tokenrhythm", &id).unwrap(), 0);
+        assert_eq!(archive_from(&base, "tokenrhythm", &id).unwrap(), Some(0));
         assert_eq!(load(&base, "tokenrhythm").unwrap()[0].account_id, b.account_id);
         let raw = std::fs::read_to_string(base.join("archived_external_accounts.json")).unwrap();
         assert!(!raw.contains(&a.access_token));

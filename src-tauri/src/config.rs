@@ -34,10 +34,16 @@ fn note_config_error(dir: &Path, context: &str) {
     eprintln!("[pane] {context}");
 }
 
-fn parse_config_file(path: &PathBuf) -> Result<Value, String> {
+fn parse_config_file(path: &Path) -> Result<Value, String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
     // Tolerate a UTF-8 BOM (Notepad and PowerShell 5.1 both write one).
     serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| format!("parse: {e}"))
+}
+
+/// Operational readers use the live file so a retired proxy or provider
+/// setting cannot become active again from the editor's recovery copy.
+pub(crate) fn load_primary_config_from(dir: &Path) -> Value {
+    parse_config_file(&config_path_in(dir)).unwrap_or_else(|_| json!({}))
 }
 
 pub(crate) fn load_config_from(dir: &Path) -> Value {
@@ -54,7 +60,15 @@ pub(crate) fn load_config_from(dir: &Path) -> Value {
             );
             let backup = dir.join("config.json.bak");
             match parse_config_file(&backup) {
-                Ok(cfg) => cfg,
+                Ok(mut cfg) => {
+                    // Settings patches can write the recovered document back
+                    // on startup. Keep the address for the editor, but never
+                    // send traffic through a proxy enabled only in a backup.
+                    if let Some(proxy) = cfg.get_mut("proxy").and_then(Value::as_object_mut) {
+                        proxy.insert("enabled".into(), Value::Bool(false));
+                    }
+                    cfg
+                }
                 Err(e2) => {
                     note_config_error(
                         dir,
@@ -374,4 +388,35 @@ pub(crate) fn refresh_minutes_from(cfg: &Value) -> u64 {
         .and_then(Value::as_u64)
         .unwrap_or(5)
         .max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_damaged_primary_does_not_reenable_an_old_proxy() {
+        let dir = std::env::temp_dir().join(format!("pane-config-recovery-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let backup = json!({ "appearance": "light", "proxy": { "enabled": true, "url": "http://old-proxy.invalid" } });
+        std::fs::write(dir.join("config.json.bak"), backup.to_string()).unwrap();
+        std::fs::write(dir.join("config.json"), "{").unwrap();
+        assert_eq!(load_primary_config_from(&dir), json!({}));
+        let recovered = load_config_from(&dir);
+        assert_eq!(recovered["appearance"], "light");
+        assert_eq!(
+            recovered["proxy"],
+            json!({ "enabled": false, "url": "http://old-proxy.invalid" })
+        );
+        set_config_in(&dir, json!({ "lastStartupBootId": "boot" })).unwrap();
+        assert_eq!(load_primary_config_from(&dir)["proxy"]["enabled"], false);
+
+        std::fs::write(
+            dir.join("config.json"),
+            "\u{feff}{\"proxy\":{\"enabled\":false}}",
+        )
+        .unwrap();
+        assert_eq!(load_primary_config_from(&dir)["proxy"]["enabled"], false);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

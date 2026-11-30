@@ -362,7 +362,8 @@ async fn refresh_login(
 /// `needsRelogin` is a non-secret flag the auth center and card can show;
 /// it is cleared as soon as a range request succeeds again.
 fn mark_relogin(family_id: &str, account_id: &str, kind: &str) {
-    let mut accounts = crate::login_accounts::load(family_id);
+    let _mutation = crate::account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut accounts = crate::login_accounts::load_for_update(family_id);
     let Some(entry) = accounts.iter_mut().find(|account| account.account_id == account_id) else {
         return;
     };
@@ -380,7 +381,8 @@ fn mark_relogin(family_id: &str, account_id: &str, kind: &str) {
 }
 
 fn clear_relogin(family_id: &str, account_id: &str) {
-    let mut accounts = crate::login_accounts::load(family_id);
+    let _mutation = crate::account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut accounts = crate::login_accounts::load_for_update(family_id);
     let Some(entry) = accounts.iter_mut().find(|account| account.account_id == account_id) else {
         return;
     };
@@ -416,7 +418,8 @@ fn write_back(
     refresh_token: &str,
     rotated: &Value,
 ) {
-    let mut accounts = crate::login_accounts::load(family_id);
+    let _mutation = crate::account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut accounts = crate::login_accounts::load_for_update(family_id);
     if let Some(entry) = accounts.iter_mut().find(|a| a.account_id == login.account_id) {
         entry.access_token = token.to_string();
         entry.refresh_token = refresh_token.to_string();

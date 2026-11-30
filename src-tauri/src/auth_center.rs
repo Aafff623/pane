@@ -50,12 +50,12 @@ pub struct AuthAccountRow {
     /// rows stay unclaimed instead of guessing which one is current.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub current: bool,
-    /// Persisted by the CodeBuddy/WorkBuddy refresh path when a token
-    /// refresh is rejected. None means no flag — never a claim of health.
+    /// True when credentials are missing or rejected, false when a web
+    /// session was verified. No flag means no recorded login verdict.
     #[serde(rename = "needsRelogin", skip_serializing_if = "Option::is_none")]
     pub needs_relogin: Option<bool>,
     /// Coarse, non-secret class paired with needsRelogin
-    /// (refresh_rejected / network / vendor / unknown).
+    /// (credential_missing / session_expired / refresh_rejected / network / vendor).
     #[serde(rename = "lastErrorKind", skip_serializing_if = "Option::is_none")]
     pub last_error_kind: Option<String>,
     /// Public avatar URL when the vendor exposes one; frontend falls back to
@@ -178,14 +178,18 @@ fn rows_for_family_from(base: &Path, family: &str) -> Vec<AuthAccountRow> {    m
             .collect(),
         "codebuddy" | "codebuddycn" | "workbuddy" | "workbuddyai" | "copilot" | "grok" | "kiro"
         | "qoder" | "trae" | "windsurf" | "zed" | "tokenrhythm" | "xfyun" | "xfyun-speech" => {
-            crate::login_accounts::load_with_imported_single_login_from(base, family)
+            crate::login_accounts::load_for_auth_from(base, family)
                 .iter()
                 .map(|login| {
-                    let needs_relogin = login
-                        .extra
-                        .get("needsRelogin")
-                        .and_then(serde_json::Value::as_bool)
-                        .filter(|flag| *flag);
+                    let (needs_relogin, last_error_kind) = if !login.has_credential() {
+                        (Some(true), Some("credential_missing".into()))
+                    } else {
+                        let status = login.extra.get("needsRelogin").and_then(serde_json::Value::as_bool)
+                            .filter(|flag| *flag || crate::login_accounts::tracks_web_session(family));
+                        let reason = status.filter(|flag| *flag)
+                            .and_then(|_| extra_text(&login.extra, "lastErrorKind"));
+                        (status, reason)
+                    };
                     AuthAccountRow {
                         id: crate::login_accounts::card_id_for_account(family, login),
                         label: login.label.clone(),
@@ -196,8 +200,7 @@ fn rows_for_family_from(base: &Path, family: &str) -> Vec<AuthAccountRow> {    m
                         last_used_at: None,
                         current: false,
                         needs_relogin,
-                        last_error_kind: needs_relogin
-                            .and_then(|_| extra_text(&login.extra, "lastErrorKind")),
+                        last_error_kind,
                         kind: "account",
                         source: extra_text(&login.extra, "sourceKind"),
                         enterprise_name: extra_text(&login.extra, "enterpriseName"),
@@ -675,6 +678,27 @@ mod tests {
         assert_eq!(qoder.accounts.len(), 2);
         assert_eq!(qoder.accounts[1].id, "qodercn");
         assert!(!qoder.accounts[1].identity_unknown);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn missing_managed_credential_keeps_the_account_and_requires_relogin() {
+        let base = temp_base("missing-managed-credential");
+        for family in ["tokenrhythm", "xfyun", "xfyun-speech", "copilot"] {
+            let login: crate::login_accounts::LoginAccount = serde_json::from_value(serde_json::json!({
+                "account_id": format!("missing-credential-{family}"),
+                "label": "Saved account",
+                "access_token": "",
+            })).unwrap();
+            crate::login_accounts::save_to(&base, family, &[login.clone()]).unwrap();
+            let rows = rows_for_family_from(&base, family);
+            assert_eq!(rows.len(), 1, "{family}");
+            assert_eq!(rows[0].id, crate::login_accounts::card_id_for_account(family, &login));
+            assert_eq!(rows[0].label, "Saved account");
+            assert_eq!(rows[0].needs_relogin, Some(true));
+            assert_eq!(rows[0].last_error_kind.as_deref(), Some("credential_missing"));
+            assert!(crate::login_accounts::load_from(&base, family).is_empty());
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

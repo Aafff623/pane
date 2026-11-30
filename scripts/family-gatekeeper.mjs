@@ -7,6 +7,8 @@
 // file and cannot hide a new one.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const TARGET_FILES = [
   "src-tauri/src/lib.rs",
@@ -79,8 +81,12 @@ export function parseAddedLines(diffText) {
 function main() {
   const base = process.argv[2] ?? process.env.GITHUB_BASE_REF ?? "origin/main";
   if (!base || /^0+$/.test(base)) return;
-  const catalog = readFileSync(new URL("../src-tauri/src/provider_catalog.rs", import.meta.url), "utf8");
+  const catalog = readFileSync(new URL("../src/providerCatalog.ts", import.meta.url), "utf8");
   const families = catalogFamilies(catalog);
+  if (families.size === 0) {
+    console.error("family gatekeeper: no families found in the provider catalog");
+    process.exit(2);
+  }
   let diff = "";
   try {
     diff = execFileSync(
@@ -104,4 +110,4 @@ function main() {
   console.log(`family gatekeeper: ${families.size} families, no new unjustified branches`);
 }
 
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}`) main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) main();

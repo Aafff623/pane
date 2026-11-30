@@ -404,28 +404,34 @@ pub async fn snapshot_with_login(login: LoginAccount) -> Snapshot {
 }
 
 async fn snapshot_with_login_as(login: LoginAccount, id: String) -> Snapshot {
-    let cookie = login.access_token.clone();
-    let name = card_name(&login, &id);
+    let snap = session_snapshot(&login, &id).await;
+    crate::login_accounts::observe_web_session(FAMILY_ID, &login, &snap.status);
+    snap
+}
+
+async fn session_snapshot(login: &LoginAccount, id: &str) -> Snapshot {
+    let cookie = &login.access_token;
+    let name = card_name(login, id);
     // Login state is decided by the console itself, never by "a cookie exists".
-    match call_get(PROBE_PATH, &cookie).await {
-        Ok(doc) if envelope_error(&doc).is_none() => {}
-        Ok(_) | Err(CallErr::Auth) => {
-            return Snapshot::no_credentials(&id, &name, SIGNED_OUT_HINT);
+    match call_get(PROBE_PATH, cookie).await {
+        Ok(_) => {}
+        Err(CallErr::Auth) => {
+            return Snapshot::no_credentials(id, &name, SIGNED_OUT_HINT);
         }
-        Err(CallErr::Other(error)) => return Snapshot::error(&id, &name, error),
+        Err(CallErr::Other(error)) => return Snapshot::error(id, &name, error),
     }
 
     let mut metrics = Vec::new();
-    let apps = match call_get(APP_LIST_PATH, &cookie).await {
+    let apps = match call_get(APP_LIST_PATH, cookie).await {
         Ok(doc) => parse_apps(&doc),
         Err(CallErr::Auth) => {
-            return Snapshot::no_credentials(&id, &name, SIGNED_OUT_HINT);
+            return Snapshot::no_credentials(id, &name, SIGNED_OUT_HINT);
         }
-        Err(CallErr::Other(error)) => return Snapshot::error(&id, &name, error),
+        Err(CallErr::Other(error)) => return Snapshot::error(id, &name, error),
     };
     if apps.is_empty() {
         return Snapshot::needs_setup(
-            &id,
+            id,
             &name,
             None,
             vec![],
@@ -436,7 +442,7 @@ async fn snapshot_with_login_as(login: LoginAccount, id: String) -> Snapshot {
     for app in &apps {
         for channel in COUNT_CHANNELS {
             let path = format!("{METER_PATH}?businessId={channel}&appId={}", app.app_id);
-            match call_get(&path, &cookie).await {
+            match call_get(&path, cookie).await {
                 Ok(doc) => {
                     if let Some(meter) = parse_count_meter(&doc) {
                         metrics.extend(count_metrics(&app.name, channel, &meter));
@@ -444,7 +450,7 @@ async fn snapshot_with_login_as(login: LoginAccount, id: String) -> Snapshot {
                 }
                 Err(CallErr::Auth) => {
                     return Snapshot::no_credentials(
-                        &id,
+                        id,
                         &name,
                         SIGNED_OUT_HINT,
                     );
@@ -456,7 +462,7 @@ async fn snapshot_with_login_as(login: LoginAccount, id: String) -> Snapshot {
             }
         }
 
-        match call_get(&format!("{LFASR_PATH}?appId={}", app.app_id), &cookie).await {
+        match call_get(&format!("{LFASR_PATH}?appId={}", app.app_id), cookie).await {
             Ok(doc) => {
                 for pack in parse_hour_packs(&doc) {
                     metrics.push(hour_pack_metric(&app.name, &pack));
@@ -464,7 +470,7 @@ async fn snapshot_with_login_as(login: LoginAccount, id: String) -> Snapshot {
             }
             Err(CallErr::Auth) => {
                 return Snapshot::no_credentials(
-                    &id,
+                    id,
                     &name,
                     SIGNED_OUT_HINT,
                 );
@@ -472,7 +478,7 @@ async fn snapshot_with_login_as(login: LoginAccount, id: String) -> Snapshot {
             Err(CallErr::Other(_)) => {}
         }
 
-        match call_get(&format!("{RTASR_PATH}?appId={}", app.app_id), &cookie).await {
+        match call_get(&format!("{RTASR_PATH}?appId={}", app.app_id), cookie).await {
             Ok(doc) => {
                 if let Some(row) = parse_realtime(&doc) {
                     metrics.extend(realtime_metrics(&app.name, &row));
@@ -480,7 +486,7 @@ async fn snapshot_with_login_as(login: LoginAccount, id: String) -> Snapshot {
             }
             Err(CallErr::Auth) => {
                 return Snapshot::no_credentials(
-                    &id,
+                    id,
                     &name,
                     SIGNED_OUT_HINT,
                 );
@@ -491,14 +497,14 @@ async fn snapshot_with_login_as(login: LoginAccount, id: String) -> Snapshot {
 
     if metrics.is_empty() {
         return Snapshot::needs_setup(
-            &id,
+            id,
             &name,
             None,
             vec![],
             "No speech resource pack under this account yet — claim one in the console, then refresh.",
         );
     }
-    Snapshot::ok(&id, &name, None, metrics)
+    Snapshot::ok(id, &name, None, metrics)
 }
 
 /// Count channels: the console renders ONE number, "剩余服务量", computed as
@@ -703,9 +709,6 @@ pub async fn login(app: &tauri::AppHandle) -> Result<(), String> {
         added_at: chrono::Utc::now().timestamp(),
         extra: serde_json::json!({ "sourceKind": "web_session" }),
     };
-    let _mutation = crate::account_lifecycle::mutation_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
     crate::login_accounts::record_login(FAMILY_ID, account)
 }
 

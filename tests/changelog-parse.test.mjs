@@ -33,6 +33,28 @@ function parse(changelogRaw) {
   return { sections: context.parseChangelog(), items: context.parseChangelogItems };
 }
 
+test("the About preview renders two versions with at most two short headlines each", () => {
+  const published = parse(readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8")).sections;
+  const reference = published.findIndex(section => section.version === "0.13.0");
+  assert.ok(reference >= 0 && published.length > reference + 2);
+  const sections = published.slice(reference);
+  const names = ["renderChangelogTimeline", "changelogPreviewText"];
+  const code = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
+    .map(node => node.getText(ast)).join("\n");
+  const context = vm.createContext({
+    changelogSections: () => sections, changelogPreviewOpen: true, t: key => key,
+    escapeHtml: value => value, uiIcon: () => "",
+  });
+  vm.runInContext(ts.transpile(code), context);
+  const timeline = context.renderChangelogTimeline();
+  assert.equal((timeline.match(/class="cl-entry"/g) ?? []).length, 2);
+  assert.equal((timeline.match(/class="cl-item /g) ?? []).length, 4);
+  assert.match(timeline, /多级弹窗按 Esc 只关一层/);
+  assert.doesNotMatch(timeline, /确认框叠在菜单上时/);
+  context.changelogPreviewOpen = false;
+  assert.match(context.renderChangelogTimeline(), /id="about-changelog-preview" hidden/);
+});
+
 const fixture = `# Changelog
 
 ## Unreleased

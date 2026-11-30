@@ -69,7 +69,14 @@ Last reconciled: 2026-11-24 (0.12.4: batched credential probe, BibiGPT web-sessi
 
 ## Key code paths and relationships
 
-- Frontend `refresh()` (`src/main.ts`) drives everything. Boot paints
+- The native scheduler runs while Pane's windows are closed. It starts
+  each card at one minute and increases the interval after successful
+  checks to 1, 1, 2, 4, then at most 5 minutes. An ordinary failure returns
+  that card to one minute. A provider rate-limit cooldown can last longer.
+  The third consecutive background failure requests a desktop notification.
+  Rendering the view and reading local usage statistics reuse the published
+  quota snapshots.
+- Boot paints
   `cached_usage()` from `last_snapshots.json`, filtered by: disabled cards,
   removed One/New API keys, deleted accounts, and **account swaps**
   (`cache_identities.json` vs current claude/codex identity — a swapped
@@ -822,6 +829,13 @@ changes.
 - These paths have synthetic loopback, temp-store and frontend regression
   coverage. Real two-account OAuth and TokenRhythm login require owner UI
   acceptance; automated tests are not evidence of completed consent.
+- The shared login store keeps account identity and labels available to the
+  authorization center when a saved credential is missing. Usage queries
+  still require a readable credential. TokenRhythm, Spark and iFlytek
+  Speech record confirmed session rejection against the credential that was
+  queried. Sign-in with the same vendor identity restores the same row.
+  The authorization center offers a session check even with monitoring
+  disabled. A network or quota-query failure appears separately.
 
 ## Provider onboarding descriptor (2026-10-19)
 
@@ -1269,10 +1283,9 @@ changes.
   migrates once and remains only for legacy compatibility. A single capture
   dispatcher routes the command table; recording and onboarding short-circuit
   it.
-- **Adaptive cadence** — `adaptive_interval` shortens the background loop to
-  60 s when any healthy card is under 20% remaining or a reset is within
-  30 minutes. Any active provider backoff suppresses acceleration. No session
-  file activity probe (deliberate decision).
+- **Adaptive cadence** — `adaptive_interval` tracks query intervals and
+  consecutive failures per card. Rate-limit cooldowns apply to the card
+  that received the response.
 - **Cockpit mechanisms** — `identity_guard` (three-valued match + SHA-256
   fingerprint), `account_token_lock` (per-account double-check; no refresh
   worker exists in Pane yet), `retry_after_secs` (delta + HTTP-date, capped at
@@ -1696,3 +1709,11 @@ architecture cleanup, and this is the contract it encoded:
   `ApiFailure`; not after `RateLimited` or `ParseFailure`.
 - **A fallback must carry the original failure kind in its diagnostic** so
   the UI does not pretend the backup path was the first choice.
+- **Availability is checked before fetch.** An unavailable strategy is
+  skipped before running its request or considering its failure policy.
+
+The retired `AppError` prototype used an I/O variant with path and source and a
+localized variant with code plus English and Chinese text. It kept the Tauri
+IPC error type as a string, with an optional JSON `{code, context, suggestion}`
+representation for callers that understood it. These shapes had no production
+callers when the prototype was removed.

@@ -24,6 +24,20 @@ pub struct SiteDto {
     pub keys: Vec<KeyDto>,
 }
 
+impl SiteDto {
+    pub(crate) fn has_token_only_card(&self) -> bool {
+        token_only_card(
+            self.has_access_token,
+            &self.user_id,
+            self.keys.iter().any(|key| key.has_api_key),
+        )
+    }
+}
+
+fn token_only_card(has_access_token: bool, user_id: &str, has_api_key: bool) -> bool {
+    has_access_token && !user_id.is_empty() && !has_api_key
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct KeyDto {
     pub id: String,
@@ -68,17 +82,26 @@ fn lock_store_mutation() -> Result<MutexGuard<'static, ()>, String> {
 /// The cleanup closure must not re-enter this module's store interface.
 fn coordinate_store_mutation_at<T, Mutate, Cleanup>(
     path: &Path,
+    site_id: &str,
     mutate: Mutate,
     cleanup: Cleanup,
 ) -> Result<T, String>
 where
     Mutate: FnOnce(&Path) -> Result<T, String>,
-    Cleanup: FnOnce(&T) -> Result<(), String>,
+    Cleanup: FnOnce(&SiteDto, &T) -> Result<(), String>,
 {
     let _lock = lock_store_mutation()?;
     let checkpoint = store::load(path)?;
+    let previous = checkpoint
+        .sites
+        .iter()
+        .find(|site| site.id == site_id)
+        .ok_or_else(|| "site not found".to_string())?
+        .to_dto();
+    let _mutation =
+        commands::MutationGuard::begin(commands::snapshot_ids(&commands::site_ids(&previous)));
     let result = mutate(path)?;
-    if let Err(cleanup_error) = cleanup(&result) {
+    if let Err(cleanup_error) = cleanup(&previous, &result) {
         return match store::save(path, &checkpoint) {
             Ok(()) => Err(cleanup_error),
             Err(rollback_error) => Err(format!(
@@ -104,7 +127,9 @@ pub(crate) async fn probe_site_display(
     probe_site_url(&base_url).await
 }
 
-async fn probe_site_url(base_url: &str) -> Result<(ProbeDto, fingerprint::SiteFingerprint), String> {
+async fn probe_site_url(
+    base_url: &str,
+) -> Result<(ProbeDto, fingerprint::SiteFingerprint), String> {
     let normalized = url::normalize_base_url(base_url)?;
     let display = fingerprint::probe(&normalized.origin).await?;
     Ok((
@@ -165,7 +190,7 @@ pub(crate) fn update_site_consistently<Cleanup>(
     cleanup: Cleanup,
 ) -> Result<SiteDto, String>
 where
-    Cleanup: FnOnce(&SiteDto) -> Result<(), String>,
+    Cleanup: FnOnce(&SiteDto, &SiteDto) -> Result<(), String>,
 {
     let normalized = base_url
         .as_deref()
@@ -173,6 +198,7 @@ where
         .transpose()?;
     coordinate_store_mutation_at(
         &store_path(),
+        &id,
         |path| store::update_site(path, &id, name, normalized, fingerprint),
         cleanup,
     )
@@ -215,12 +241,13 @@ pub fn delete_site(id: String) -> Result<(), String> {
 
 pub(crate) fn delete_site_consistently<Cleanup>(id: String, cleanup: Cleanup) -> Result<(), String>
 where
-    Cleanup: FnOnce() -> Result<(), String>,
+    Cleanup: FnOnce(&SiteDto) -> Result<(), String>,
 {
     coordinate_store_mutation_at(
         &store_path(),
+        &id,
         |path| store::delete_site(path, &id),
-        |_| cleanup(),
+        |previous, _| cleanup(previous),
     )
 }
 
@@ -231,9 +258,18 @@ pub struct CreatedKey {
     pub first_key: bool,
 }
 
-pub fn create_key(site_id: String, label: String, api_key: String) -> Result<CreatedKey, String> {
-    let _lock = lock_store_mutation()?;
-    store::create_key(&store_path(), &site_id, &label, &api_key)
+pub(crate) fn create_key_consistently(
+    site_id: String,
+    label: String,
+    api_key: String,
+    cleanup: impl FnOnce(&SiteDto, &CreatedKey) -> Result<(), String>,
+) -> Result<CreatedKey, String> {
+    coordinate_store_mutation_at(
+        &store_path(),
+        &site_id,
+        |path| store::create_key(path, &site_id, &label, &api_key),
+        cleanup,
+    )
 }
 
 #[allow(dead_code)]
@@ -255,10 +291,11 @@ pub(crate) fn update_key_consistently<Cleanup>(
     cleanup: Cleanup,
 ) -> Result<SiteDto, String>
 where
-    Cleanup: FnOnce(&SiteDto) -> Result<(), String>,
+    Cleanup: FnOnce(&SiteDto, &SiteDto) -> Result<(), String>,
 {
     coordinate_store_mutation_at(
         &store_path(),
+        &site_id,
         |path| store::update_key(path, &site_id, &key_id, label, api_key),
         cleanup,
     )
@@ -280,8 +317,9 @@ where
 {
     coordinate_store_mutation_at(
         &store_path(),
+        &site_id,
         |path| store::delete_key(path, &site_id, &key_id),
-        |_| cleanup(),
+        |_, _| cleanup(),
     )
 }
 
@@ -328,14 +366,21 @@ fn set_fingerprint_at(
 
 /// Saves (or clears) the site's NewAPI dashboard access token / user id
 /// pair that enables the subscription display. `None` keeps a value.
-pub fn set_site_access_token(
+pub(crate) fn set_site_access_token_consistently(
     site_id: String,
     access_token: Option<String>,
     user_id: Option<String>,
+    cleanup: impl FnOnce(&SiteDto, &SiteDto) -> Result<(), String>,
 ) -> Result<SiteDto, String> {
-    set_site_access_token_at(&store_path(), &site_id, access_token, user_id)
+    coordinate_store_mutation_at(
+        &store_path(),
+        &site_id,
+        |path| store::set_site_auth(path, &site_id, access_token.as_deref(), user_id.as_deref()),
+        cleanup,
+    )
 }
 
+#[cfg(test)]
 fn set_site_access_token_at(
     path: &Path,
     site_id: &str,
@@ -650,23 +695,18 @@ mod tests {
         let listed = store::load(&tmp.path).unwrap();
         assert_eq!(listed.sites[0].access_token, "at-7");
 
-        let paired = super::set_site_access_token_at(
-            &tmp.path,
-            &site.id,
-            None,
-            Some(" 42 ".into()),
-        )
-        .unwrap();
+        let paired =
+            super::set_site_access_token_at(&tmp.path, &site.id, None, Some(" 42 ".into()))
+                .unwrap();
         assert!(paired.has_access_token);
         assert_eq!(paired.user_id, "42");
 
-        let cleared = super::set_site_access_token_at(&tmp.path, &site.id, Some("".into()), None)
-            .unwrap();
+        let cleared =
+            super::set_site_access_token_at(&tmp.path, &site.id, Some("".into()), None).unwrap();
         assert!(!cleared.has_access_token);
         assert_eq!(cleared.user_id, "42");
         assert!(
-            super::set_site_access_token_at(&tmp.path, "missing", Some("x".into()), None)
-                .is_err()
+            super::set_site_access_token_at(&tmp.path, "missing", Some("x".into()), None).is_err()
         );
     }
 
@@ -742,8 +782,9 @@ mod tests {
         let before = derived.borrow().clone();
         let result = coordinate_store_mutation_at(
             &tmp.path,
+            "missing-site",
             |path| store::update_site(path, "missing-site", Some("New".into()), None, None),
-            |_| {
+            |_, _| {
                 derived.borrow_mut().clear();
                 Ok(())
             },
@@ -759,6 +800,7 @@ mod tests {
         let before = derived.borrow().clone();
         let result = coordinate_store_mutation_at(
             &tmp.path,
+            &site.id,
             |path| {
                 store::update_key(
                     path,
@@ -768,7 +810,7 @@ mod tests {
                     Some("sk-new".into()),
                 )
             },
-            |_| {
+            |_, _| {
                 derived.borrow_mut().clear();
                 Ok(())
             },
@@ -784,8 +826,9 @@ mod tests {
         let before = derived.borrow().clone();
         let result = coordinate_store_mutation_at(
             &tmp.path,
+            "missing-site",
             |path| store::delete_site(path, "missing-site"),
-            |_| {
+            |_, _| {
                 derived.borrow_mut().clear();
                 Ok(())
             },
@@ -801,8 +844,9 @@ mod tests {
         let before = derived.borrow().clone();
         let result = coordinate_store_mutation_at(
             &tmp.path,
+            &site.id,
             |path| store::delete_key(path, &site.id, "missing-key"),
-            |_| {
+            |_, _| {
                 derived.borrow_mut().clear();
                 Ok(())
             },
@@ -817,8 +861,9 @@ mod tests {
         let cleaned = std::cell::Cell::new(false);
         let updated = coordinate_store_mutation_at(
             &tmp.path,
+            &site.id,
             |path| store::update_key(path, &site.id, &key.key_id, Some("Renamed".into()), None),
-            |saved| {
+            |_, saved| {
                 assert_eq!(
                     saved
                         .keys
@@ -846,14 +891,55 @@ mod tests {
     }
 
     #[test]
+    fn site_edit_guards_the_token_card_and_keys_added_since_the_initial_read() {
+        let tmp = TempStore::new();
+        let CreateSiteResult::Created { site } = store::insert_site(
+            &tmp.path,
+            "Panel",
+            &url::normalize_base_url("https://panel.example").unwrap(),
+            fingerprint::SiteFingerprint::from(fingerprint::DisplayUnit::Usd),
+        )
+        .unwrap() else {
+            panic!("expected a new site")
+        };
+        let token_only =
+            store::set_site_auth(&tmp.path, &site.id, Some("dashboard-token"), Some("42")).unwrap();
+        assert!(token_only.has_token_only_card());
+        let created =
+            store::create_key(&tmp.path, &site.id, "Added while probing", "relay-key").unwrap();
+        let expected_ids = commands::snapshot_ids(&[site.id.clone(), created.key_id.clone()]);
+        let before = commands::snapshot_generations(expected_ids.clone());
+
+        coordinate_store_mutation_at(
+            &tmp.path,
+            &site.id,
+            |path| store::update_site(path, &site.id, Some("Renamed".into()), None, None),
+            |previous, saved| {
+                assert_eq!(
+                    commands::snapshot_ids(&commands::site_ids(previous)),
+                    expected_ids
+                );
+                assert_eq!(saved.name, "Renamed");
+                let during = commands::snapshot_generations(expected_ids.clone());
+                assert!(expected_ids.iter().all(|id| before[id] < during[id]));
+                Ok(())
+            },
+        )
+        .unwrap();
+        let after = commands::snapshot_generations(expected_ids.clone());
+        assert!(expected_ids.iter().all(|id| before[id] + 2 == after[id]));
+    }
+
+    #[test]
     fn cleanup_failure_restores_primary_store() {
         let tmp = TempStore::new();
         let (site, _) = seed_site_with_key(&tmp);
         let before = fs::read_to_string(&tmp.path).unwrap();
         let result = coordinate_store_mutation_at(
             &tmp.path,
+            &site.id,
             |path| store::delete_site(path, &site.id),
-            |_| Err("config locked".into()),
+            |_, _| Err("config locked".into()),
         );
         assert_eq!(result.unwrap_err(), "config locked");
         assert_eq!(fs::read_to_string(&tmp.path).unwrap(), before);
@@ -865,8 +951,9 @@ mod tests {
         let (site, _) = seed_site_with_key(&tmp);
         let result = coordinate_store_mutation_at(
             &tmp.path,
+            &site.id,
             |path| store::delete_site(path, &site.id),
-            |_| {
+            |_, _| {
                 fs::remove_file(&tmp.path).unwrap();
                 fs::create_dir(&tmp.path).unwrap();
                 Err("config locked".into())

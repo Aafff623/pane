@@ -4100,8 +4100,27 @@ body.ui-scaled .popover {
   margin-top: 12px;
 }
 .about-changelog .cl-entry {
-  margin-bottom: 14px;
+  margin-bottom: 8px;
 }
+
+.cl-toggle,
+.rtk-breakdown-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.cl-toggle .ui-icon,
+.rtk-breakdown-toggle .ui-icon { width: 12px; height: 12px; }
+
+.cl-toggle[aria-expanded="false"] .ui-icon,
+.rtk-breakdown-toggle[aria-expanded="false"] .ui-icon { transform: rotate(-90deg); }
 .about-changelog .cl-entry:last-child {
   margin-bottom: 4px;
 }
@@ -4291,7 +4310,7 @@ body.ui-scaled .popover {
 .rtk-panel {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 7px;
 }
 .rtk-mode-head {
   display: flex;
@@ -4352,9 +4371,9 @@ body.ui-scaled .popover {
 .rtk-stat {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 0;
   min-width: 0;
-  padding: 6px 8px;
+  padding: 4px 7px;
   border-radius: 8px;
   background: color-mix(in oklab, var(--foreground) 4%, transparent);
 }
@@ -4364,7 +4383,7 @@ body.ui-scaled .popover {
 .rtk-stat-value {
   overflow: hidden;
   color: var(--secondary-foreground);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
@@ -4380,6 +4399,14 @@ body.ui-scaled .popover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.rtk-breakdown-toggle {
+  align-self: flex-start;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.rtk-breakdown-toggle:hover { color: var(--foreground); }
+.rtk-breakdown:not([hidden]) { display: grid; gap: 8px; }
 .rtk-trend {
   display: flex;
   flex-direction: column;
@@ -10707,6 +10734,16 @@ body.panel-form #drawer {
   background: color-mix(in srgb, var(--destructive, #dc2626) 14%, transparent);
   color: var(--destructive, #dc2626);
 }
+
+.auth-pill.healthy,
+.auth-pill.warning {
+  border: none;
+  background: color-mix(in srgb, var(--auth-status-color) 16%, transparent);
+  color: color-mix(in srgb, var(--auth-status-color) 75%, var(--foreground));
+}
+
+.auth-pill.healthy { --auth-status-color: var(--chart-green, #16a34a); }
+.auth-pill.warning { --auth-status-color: var(--chart-amber, #b7791f); }
 
 .auth-pill.local {
   border: none;

@@ -5,6 +5,7 @@ mod account_token_lock;
 mod identity_guard;
 mod limits;
 mod login_commands;
+mod onenewapi_commands;
 mod meter_samples;
 mod skill_usage;
 mod wsl;
@@ -75,7 +76,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rand_core::RngCore;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1449,6 +1449,11 @@ fn forget_provider_snapshots(ids: &[String]) -> Result<(), String> {
         failures.remove(id);
         alerts::forget_snapshot(id);
     }
+    drop(failures);
+    let mut polls = provider_polls().lock().unwrap_or_else(|error| error.into_inner());
+    for id in ids {
+        polls.remove(id);
+    }
     Ok(())
 }
 
@@ -1489,12 +1494,9 @@ fn forget_account_layout(card_id: &str) -> Result<(), String> {
 }
 
 /// One/New API is two-level: family id `onenewapi` disables every key card.
-/// Claude/Codex extra accounts stay independent of the bare family id.
 fn card_is_disabled(id: &str, disabled: &[String]) -> bool {
-    if disabled.iter().any(|d| d == id) {
-        return true;
-    }
-    family_of(id) == "onenewapi" && disabled.iter().any(|d| d == "onenewapi")
+    let family = family_of(id);
+    disabled.iter().any(|d| d == id || d == &family)
 }
 
 // Qoder CN daily benefit check-in (default off, `qoderCheckin`): runs where
@@ -1516,37 +1518,17 @@ async fn apply_qoder_checkin(card_id: &str, snap: &mut providers::Snapshot) {
 
 // Owned id/name so dynamically discovered account cards (claude@<hash>)
 // can ride the same guard as the static providers under a 'static spawn.
-async fn guarded<F>(id: String, name: String, fut: F) -> providers::Snapshot
+async fn guarded<F>(id: String, _name: String, fut: F) -> providers::Snapshot
 where
     F: std::future::Future<Output = providers::Snapshot> + Send + 'static,
 {
     let id = id.as_str();
-    let name = name.as_str();
-    let now = now_ms() as i64;
-    let benched = {
-        let map = fail_state().lock().unwrap_or_else(|e| e.into_inner());
-        map.get(id)
-            .filter(|f| now < f.until_ms)
-            .map(|f| f.note.clone())
-    };
-    if let Some(note) = benched {
-        return providers::Snapshot::error(id, name, note);
-    }
     let mut snap = fut.await;
     // Long-window wall mirroring: while a weekly/monthly cap stands, short
     // windows would show a green mirage. Family-gated in
     // providers::WEEK_WALL_MIRROR_FAMILIES.
     providers::mirror_week_wall(id, &mut snap);
     apply_qoder_checkin(id, &mut snap).await;
-    let mut map = fail_state().lock().unwrap_or_else(|e| e.into_inner());
-    if snap.status == "error" {
-        let interval_ms = (refresh_minutes_from(&load_config()) as i64).saturating_mul(60_000);
-        map.insert(id.to_string(), snapshot_store::bench_after_error(
-            snap.error.as_deref().unwrap_or_default(), now, interval_ms,
-        ));
-    } else {
-        map.remove(id);
-    }
     snap
 }
 
@@ -1566,18 +1548,23 @@ fn settle_bench_after(snap: &providers::Snapshot) {
     let now = now_ms() as i64;
     let mut map = fail_state().lock().unwrap_or_else(|e| e.into_inner());
     if snap.status == "error" {
-        let interval_ms = (refresh_minutes_from(&load_config()) as i64).saturating_mul(60_000);
         map.insert(
             snap.id.clone(),
             snapshot_store::bench_after_error(
                 snap.error.as_deref().unwrap_or_default(),
                 now,
-                interval_ms,
+                60_000,
             ),
         );
     } else {
         map.remove(&snap.id);
     }
+}
+
+fn provider_cooldown(id: &str) -> Option<String> {
+    let map = fail_state().lock().unwrap_or_else(|error| error.into_inner());
+    map.get(id).filter(|state| state.rate_limited && (now_ms() as i64) < state.until_ms)
+        .map(|state| state.note.clone())
 }
 
 fn cached_kimi_ok() -> bool {
@@ -2227,7 +2214,17 @@ async fn fetch_usage(
     disabled: Option<Vec<String>>,
     clear_benches: Option<bool>,
     probe_all: Option<bool>,
+    reuse: Option<bool>,
 ) -> Vec<providers::Snapshot> {
+    if reuse == Some(true) {
+        let cfg = config_with_defaults(load_config());
+        let disabled = effective_disabled_list(&cfg);
+        let snapshots: Vec<_> = provider_polls().lock().unwrap_or_else(|error| error.into_inner())
+            .values().filter_map(|poll| poll.snapshot.as_ref())
+            .filter(|snapshot| !card_is_disabled(&snapshot.id, &disabled))
+            .cloned().collect();
+        return if snapshots.is_empty() { cached_usage() } else { snapshots };
+    }
     // Only an explicit user click (Refresh button, Ctrl+R, the overview ⟳)
     // may knock again on ordinary-error benches; timer and refocus passes
     // stay bench-respecting so a failing provider isn't re-probed on every
@@ -2235,7 +2232,7 @@ async fn fetch_usage(
     if clear_benches.unwrap_or(false) {
         clear_soft_benches();
     }
-    let snapshots = run_usage_fetch_inner_mode(&app, disabled, probe_all.unwrap_or(false)).await;
+    let snapshots = run_usage_fetch_inner_mode(&app, disabled, probe_all.unwrap_or(false), None).await;
     // The caller applies the returned snapshots itself, so the broadcast names
     // it and that window skips its own echo (#104-17).
     emit_usage_coalesced(&app, window.label(), &snapshots);
@@ -2248,7 +2245,13 @@ async fn fetch_usage(
 /// belong to the global cycle. The returned snapshot is merged into the
 /// frontend's `lastSnapshots` by the caller.
 #[tauri::command]
-async fn refresh_provider(provider_id: String) -> Result<providers::Snapshot, String> {
+async fn refresh_provider(provider_id: String, check_session: Option<bool>) -> Result<providers::Snapshot, String> {
+    let family = family_of(&provider_id);
+    let allow_disabled = check_session == Some(true) && family != provider_id
+        && login_accounts::tracks_web_session(&family);
+    if let Some(note) = provider_cooldown(&provider_id) {
+        return Err(note);
+    }
     // One fetch per card: a second ⟳ while the periodic scan is already
     // asking this provider joins that result instead of doubling the request
     // (qoder check-in is a network side effect — a duplicate is not free).
@@ -2256,7 +2259,7 @@ async fn refresh_provider(provider_id: String) -> Result<providers::Snapshot, St
     let name = snapshot_name_for(&id);
     let gate_id = id.clone();
     let snap = refresh_gate::run(&gate_id, refresh_gate::Kind::Manual, async move {
-        let mut snap = match fetch_provider_snapshot(id.clone(), false).await {
+        let mut snap = match fetch_provider_snapshot(id.clone(), allow_disabled).await {
             Ok(snap) => snap,
             Err(error) => providers::Snapshot::error(&id, &name, error),
         };
@@ -2270,8 +2273,16 @@ async fn refresh_provider(provider_id: String) -> Result<providers::Snapshot, St
         snap
     })
     .await?;
+    settle_bench_after(&snap);
     if snap.status == "error" {
         return Err(snap.error.unwrap_or_else(|| "refresh failed".into()));
+    }
+    if !allow_disabled {
+        if let Ok(mut polls) = provider_polls().lock() {
+            if let Some(poll) = polls.get_mut(&snap.id) {
+                poll.snapshot = Some(snap.clone());
+            }
+        }
     }
     Ok(snap)
 }
@@ -2503,12 +2514,18 @@ fn usage_fetch_lock() -> &'static tauri::async_runtime::Mutex<()> {
 /// The full refresh with no webview involved. The tray popover spends most
 /// of its life hidden, where WebView2 throttles the frontend's setInterval
 /// to a halt — so the auto-refresh loop in setup() drives this directly.
-async fn run_usage_fetch(app: &tauri::AppHandle) -> Vec<providers::Snapshot> {
-    run_usage_fetch_inner(app, None).await
+type PollIdentity = (Option<String>, Option<u64>);
+
+#[derive(Default)]
+struct ProviderPoll {
+    identity: PollIdentity,
+    cadence: adaptive_interval::Cadence,
+    snapshot: Option<providers::Snapshot>,
 }
 
-async fn run_usage_fetch_inner(app: &tauri::AppHandle, extra_disabled: Option<Vec<String>>) -> Vec<providers::Snapshot> {
-    run_usage_fetch_inner_mode(app, extra_disabled, false).await
+fn provider_polls() -> &'static Mutex<HashMap<String, ProviderPoll>> {
+    static POLLS: OnceLock<Mutex<HashMap<String, ProviderPoll>>> = OnceLock::new();
+    POLLS.get_or_init(Default::default)
 }
 
 /// `probe_all` ignores the config's own disabled list and probes every
@@ -2520,6 +2537,7 @@ async fn run_usage_fetch_inner_mode(
     app: &tauri::AppHandle,
     extra_disabled: Option<Vec<String>>,
     probe_all: bool,
+    scheduled_at: Option<std::time::Instant>,
 ) -> Vec<providers::Snapshot> {
     let _guard = usage_fetch_lock().lock().await;
     let cfg = config_with_defaults(load_config());
@@ -2888,22 +2906,50 @@ async fn run_usage_fetch_inner_mode(
         .into_iter()
         .filter(|(id, _)| !card_is_disabled(id, &disabled))
         .collect();
-    let handles: Vec<_> = futs
-        .into_iter()
+    let mut all = Vec::with_capacity(futs.len());
+    let mut queued = Vec::new();
+    let mut identities = HashMap::new();
+    {
+        let mut polls = provider_polls().lock().unwrap_or_else(|error| error.into_inner());
+        let maximum_minutes = refresh_minutes_from(&cfg).min(5);
+        for (id, fut) in futs {
+            let identity = (expected_key_identities.get(&id).cloned(), expected_onenewapi_generations.get(&id).copied());
+            let previous = polls.get(&id).filter(|poll| poll.identity == identity);
+            let waiting = scheduled_at.zip(previous).is_some_and(|(now, poll)| !poll.cadence.due(now, maximum_minutes));
+            let cooldown = provider_cooldown(&id);
+            if waiting || cooldown.is_some() {
+                if let Some(snapshot) = previous.and_then(|poll| poll.snapshot.as_ref()) {
+                    all.push(snapshot.clone());
+                } else if let Some(note) = cooldown {
+                    all.push(providers::Snapshot::error(&id, &snapshot_name_for(&id), note));
+                }
+            } else {
+                queued.push((id.clone(), fut));
+            }
+            identities.insert(id, identity);
+        }
+        if scheduled_at.is_some() {
+            polls.retain(|id, poll| identities.get(id) == Some(&poll.identity));
+        }
+    }
+    let handles: Vec<_> = queued.into_iter()
         .map(|(id, fut)| {
             let name = snapshot_name_for(&id);
             tauri::async_runtime::spawn(async move {
-                let snap = refresh_gate::run(&id, refresh_gate::Kind::Background, fut)
-                    .await
-                    .unwrap_or_else(|error| providers::Snapshot::error(&id, &name, error));
+                let snap = match refresh_gate::run(&id, refresh_gate::Kind::Background, fut).await {
+                    Ok(snap) => snap,
+                    Err(error) if error == "deferred by newer manual refresh" => return None,
+                    Err(error) => providers::Snapshot::error(&id, &name, error),
+                };
                 settle_bench_after(&snap);
-                snap
+                Some(snap)
             })
         })
         .collect();
-    let mut all = Vec::with_capacity(handles.len());
+    let mut observed = HashMap::new();
     for h in handles {
-        if let Ok(snap) = h.await {
+        if let Ok(Some(snap)) = h.await {
+            observed.insert(snap.id.clone(), snap.status == "error" || snap.stale);
             all.push(snap);
         }
     }
@@ -2935,7 +2981,7 @@ async fn run_usage_fetch_inner_mode(
         }
     }
 
-    for s in &all {
+    for s in all.iter().filter(|snapshot| observed.contains_key(&snapshot.id)) {
         let log_id = if family_of(&s.id) == "onenewapi" {
             "onenewapi"
         } else {
@@ -2997,7 +3043,7 @@ async fn run_usage_fetch_inner_mode(
             let mut credit_samples = Vec::new();
             let mut daily_samples = Vec::new();
             let mut failures = failure_streaks().lock().unwrap_or_else(|error| error.into_inner());
-            for s in all.iter_mut() {
+            for s in all.iter_mut().filter(|snapshot| observed.contains_key(&snapshot.id)) {
                 if family_of(&s.id) == "onenewapi" {
                     let current = commands::snapshot_generations([s.id.clone()]);
                     if expected_onenewapi_generations.get(&s.id) != current.get(&s.id) {
@@ -3011,7 +3057,9 @@ async fn run_usage_fetch_inner_mode(
                 credit_samples.extend(credits.into_iter().map(|reading| (s.id.clone(), reading)));
                 daily_samples.extend(daily.into_iter().map(|days| (s.id.clone(), days)));
             }
-            meter_samples::record(&all, now_ms);
+            let observed_samples: Vec<_> = all.iter()
+                .filter(|snapshot| observed.contains_key(&snapshot.id)).cloned().collect();
+            meter_samples::record(&observed_samples, now_ms);
             if dirty {
                 if let Err(error) = persist_last_ok(&map) {
                     eprintln!("[pane] snapshot cache refresh: {error}");
@@ -3075,7 +3123,38 @@ async fn run_usage_fetch_inner_mode(
         }
     }
 
+    if scheduled_at.is_some() {
+        let current_disabled = effective_disabled_list(&config_with_defaults(load_config()));
+        all.retain(|snapshot| !card_is_disabled(&snapshot.id, &current_disabled));
+    }
     httpapi::publish(&all);
+
+    let mut failed_providers = std::collections::BTreeSet::new();
+    if !probe_all {
+        let mut polls = provider_polls().lock().unwrap_or_else(|error| error.into_inner());
+        for snapshot in all.iter().filter(|snapshot| observed.contains_key(&snapshot.id)) {
+            let Some(identity) = identities.get(&snapshot.id) else { continue };
+            let poll = polls.entry(snapshot.id.clone()).or_default();
+            if &poll.identity != identity {
+                *poll = ProviderPoll { identity: identity.clone(), ..ProviderPoll::default() };
+            }
+            if let Some(started) = scheduled_at {
+                if poll.cadence.observe(started, observed[&snapshot.id]) {
+                    failed_providers.insert(snapshot_name_for(&snapshot.id));
+                }
+            }
+            poll.snapshot = Some(snapshot.clone());
+        }
+    }
+    if !failed_providers.is_empty() {
+        use tauri_plugin_notification::NotificationExt;
+        let names = failed_providers.into_iter().collect::<Vec<_>>().join(", ");
+        let (title, body) = i18n::refresh_failed_notification(&cfg, &names);
+        match app.notification().builder().title(title).body(body).show() {
+            Ok(()) => eprintln!("[pane] refresh failure notification sent: {names}"),
+            Err(error) => eprintln!("[pane] refresh failure notification: {error}"),
+        }
+    }
 
     for alert in alerts::evaluate(&all, &cfg) {
         use tauri_plugin_notification::NotificationExt;
@@ -3110,8 +3189,8 @@ fn tray_projection_config_from(cfg: &Value) -> Option<tray_projection::TrayProje
 /// main tray numbers, and emit "usage-updated" so any open window can adopt
 /// the fresh snapshots. Shared by the background loop and the tray menu's
 /// "Refresh all quotas".
-async fn fetch_and_broadcast_usage(app: &tauri::AppHandle) -> Vec<providers::Snapshot> {
-    let mut snapshots = run_usage_fetch(app).await;
+async fn fetch_and_broadcast_usage(app: &tauri::AppHandle, scheduled_at: Option<std::time::Instant>) {
+    let mut snapshots = run_usage_fetch_inner_mode(app, None, false, scheduled_at).await;
     // The tray strip's provider logos are rasterized by the webview,
     // so the background loop only refreshes the main tray icon and
     // treats the last applied strip as the strip state.
@@ -3135,81 +3214,16 @@ async fn fetch_and_broadcast_usage(app: &tauri::AppHandle) -> Vec<providers::Sna
     rebuild_tray_menu(&app);
     // No webview asked for this pass, so no window may skip it.
     emit_usage_coalesced(&app, "backend", &snapshots);
-    snapshots
 }
 
-/// Auto-refresh that does not depend on the webview: fetches first (an
-/// immediate live pass at launch — the webview's startup refresh dies with
-/// the network at boot), then sleeps refreshMinutes (re-read every cycle,
-/// so a Settings change applies without a restart).
-/// Lowest remaining percentage and nearest future reset across healthy
-/// cards; the adaptive cadence consumes both (#63-03).
-fn quota_urgency(snapshots: &[providers::Snapshot]) -> (Option<f64>, Option<i64>) {
-    let now = chrono::Utc::now().timestamp_millis();
-    let mut remaining: Option<f64> = None;
-    let mut reset: Option<i64> = None;
-    for snapshot in snapshots.iter().filter(|snapshot| snapshot.status == "ok") {
-        for metric in &snapshot.metrics {
-            if let Some(used) = metric.used_percent {
-                let left = 100.0 - used.clamp(0.0, 100.0);
-                remaining = Some(remaining.map_or(left, |value: f64| value.min(left)));
-            }
-            if let Some(at) = metric.resets_at.filter(|at| *at > now) {
-                reset = Some(reset.map_or(at, |value: i64| value.min(at)));
-            }
-        }
-    }
-    (remaining, reset.map(|at| at - now))
-}
-
-/// A provider in cooldown pauses acceleration for every card; the loop must
-/// not poll a 429 bench just because another quota is nearly spent.
-fn max_backoff_until_ms() -> i64 {
-    fail_state()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .values()
-        .map(|state| state.until_ms)
-        .max()
-        .unwrap_or(0)
-}
-
+/// The native scheduler keeps working while both windows are closed.
 fn spawn_auto_refresh(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut outage_retries = 0u32;
+        let mut ticks = tokio::time::interval(adaptive_interval::TICK);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            let snapshots = fetch_and_broadcast_usage(&app).await;
-
-            // Nothing came back live (boot with the network still coming up,
-            // Wi-Fi down, …): the failed pass just benched every provider,
-            // so retry soon instead of idling a full interval. Bounded, and
-            // rate-limit cooldowns survive so a 429 is never hammered.
-            let got_live = snapshots
-                .iter()
-                .any(|s| s.status == "ok" && !s.stale);
-            let minutes = refresh_minutes_from(&config_with_defaults(load_config()));
-            if !snapshots.is_empty() && !got_live && outage_retries < 5 {
-                outage_retries += 1;
-                clear_soft_benches();
-                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-            } else {
-                outage_retries = 0;
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                let (remaining, to_reset) = quota_urgency(&snapshots);
-                let base_ms = (minutes as i64).saturating_mul(60_000);
-                let cadence_ms = adaptive_interval::adaptive_interval_ms(
-                    base_ms,
-                    remaining,
-                    to_reset,
-                    max_backoff_until_ms(),
-                    now_ms,
-                );
-                // ±10% jitter on the cadence so a fleet of providers never
-                // lines up against one rate-limit window on every tick.
-                let jitter = 90 + (rand_core::OsRng.next_u64() % 21) as u64;
-                let seconds = (cadence_ms as u64).saturating_mul(jitter) / 100;
-                tokio::time::sleep(std::time::Duration::from_secs(seconds.max(60))).await;
-            }
+            let started = ticks.tick().await.into_std();
+            fetch_and_broadcast_usage(&app, Some(started)).await;
         }
     });
 }
@@ -3778,10 +3792,9 @@ fn account_remove(provider: String, index: usize) -> Result<(), String> {
     }
     if login_accounts::takes_login_accounts(&provider) {
         let mut logins = login_accounts::load_with_imported_single_login_from_unlocked(&providers::config_dir(), &provider);
-        if index >= logins.len() {
-            return Err(format!("no {provider} account #{index}"));
-        }
-        let removed = logins.remove(index);
+        let position = login_accounts::account_position(&logins, &provider, Some(index), None)
+            .ok_or_else(|| format!("no {provider} account #{index}"))?;
+        let removed = logins.remove(position);
         // The legacy single OAuth slot imports lazily, so if the removed
         // account IS the slot's, delete the file too — otherwise the next
         // load resurrects the row and the bare family card keeps rendering
@@ -3934,12 +3947,17 @@ fn account_archive(provider: String, index: Option<usize>, card_id: Option<Strin
     let _account_mutation = account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
     let base = crate::providers::config_dir();
     if account_lifecycle::manages(&provider) {
-        let index = account_action_index(&provider, index, card_id.as_deref())?;
-        let rows = account_list_unlocked(provider.clone())?;
-        let id = rows.get(index).and_then(|r| r["id"].as_str()).ok_or("account no longer exists")?;
-        if id == "codex" { return Err("默认 CLI 账号由本地环境管理，无法归档".into()); }
-        let removed = account_lifecycle::archive_from(&base, &provider, id)?;
-        finish_account_removal(&provider, id, Some(removed), true);
+        let id = match card_id {
+            Some(id) => id,
+            None => {
+                let index = account_action_index(&provider, index, None)?;
+                let rows = account_list_unlocked(provider.clone())?;
+                rows.get(index).and_then(|row| row["id"].as_str()).ok_or("account no longer exists")?.to_string()
+            }
+        };
+        if id == "codex" { return Err("默认 CLI 账号由本地环境管理，无法归档".into()); } // provider-specific: the bare Codex row is the external CLI account
+        let removed = account_lifecycle::archive_from(&base, &provider, &id)?;
+        finish_account_removal(&provider, &id, removed, true);
         return Ok(());
     }
     let index = account_action_index(&provider, index, card_id.as_deref())?;
@@ -4186,12 +4204,14 @@ fn account_set_default(provider: String, index: Option<usize>, card_id: Option<S
     let _account_mutation = account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
     let index = account_action_index(&provider, index, card_id.as_deref())?;
     if provider_catalog::is_web_session(&provider) {
-        let mut entries = login_accounts::load(&provider);
-        if index >= entries.len() { return Err("account no longer exists".into()); }
+        let mut entries = login_accounts::load_for_update(&provider);
+        let position = login_accounts::account_position(&entries, &provider, Some(index), None)
+            .ok_or("account no longer exists")?;
         if index > 0 {
-            let old = login_accounts::card_id_for_account(&provider, &entries[0]);
-            let promoted = login_accounts::card_id_for_account(&provider, &entries[index]);
-            let entry = entries.remove(index);
+            let old = entries.iter().find(|row| row.has_credential()).unwrap();
+            let old = login_accounts::card_id_for_account(&provider, old);
+            let entry = entries.remove(position);
+            let promoted = login_accounts::card_id_for_account(&provider, &entry);
             entries.insert(0, entry);
             login_accounts::save(&provider, &entries)?;
             usage_history::migrate_card_id(&provider, &old);
@@ -4242,6 +4262,13 @@ fn account_set_default(provider: String, index: Option<usize>, card_id: Option<S
 #[tauri::command]
 fn account_rename(provider: String, index: Option<usize>, card_id: Option<String>, label: String) -> Result<(), String> {
     let _account_mutation = account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if login_accounts::takes_login_accounts(&provider) {
+        let mut logins = login_accounts::load_with_imported_single_login_from_unlocked(&providers::config_dir(), &provider);
+        let position = login_accounts::account_position(&logins, &provider, index, card_id.as_deref())
+            .ok_or("account no longer exists")?;
+        logins[position].label = label.trim().to_string();
+        return login_accounts::save(&provider, &logins);
+    }
     let index = account_action_index(&provider, index, card_id.as_deref())?;
     if provider == "antigravity" {
         let mut slots = antigravity_accounts::load_slots();
@@ -4275,14 +4302,6 @@ fn account_rename(provider: String, index: Option<usize>, card_id: Option<String
         }
         logins[target_idx].label = label.trim().to_string();
         return codex_accounts::save_accounts(&logins);
-    }
-    if login_accounts::takes_login_accounts(&provider) {
-        let mut logins = login_accounts::load_with_imported_single_login_from_unlocked(&providers::config_dir(), &provider);
-        if index >= logins.len() {
-            return Err(format!("no {provider} account #{index}"));
-        }
-        logins[index].label = label.trim().to_string();
-        return login_accounts::save(&provider, &logins);
     }
     if !accounts::provider_takes_accounts(&provider) {
         return Err(format!("unknown multi-account provider: {provider}"));
@@ -4416,7 +4435,8 @@ fn account_list_unlocked(provider: String) -> Result<Vec<Value>, String> {
     // store; the generic branch below reads the API-key store, which these
     // families never use (supports_api_key: false).
     if login_accounts::takes_login_accounts(&provider) {
-        let logins = login_accounts::load_with_imported_single_login_from_unlocked(&providers::config_dir(), &provider);
+        let mut logins = login_accounts::load_with_imported_single_login_from_unlocked(&providers::config_dir(), &provider);
+        logins.retain(login_accounts::LoginAccount::has_credential);
         return Ok(login_accounts::account_rows(&provider, &logins));
     }
     if !accounts::provider_takes_accounts(&provider) {
@@ -4452,7 +4472,8 @@ fn retain_current_key_accounts(snapshots: &mut Vec<providers::Snapshot>, expecte
 /// The panel window's auth center (M3): every auth family with its account
 /// rows — antigravity slots, cursor accounts, and the single OAuth login of
 /// codex/copilot/grok. Read-only assembly over the existing stores; quota
-/// and needs-reauth state come from the snapshot cache on the frontend.
+/// history comes from the snapshot cache. Saved session status comes from
+/// the owning credential store.
 #[tauri::command]
 fn auth_center_list() -> Vec<auth_center::AuthFamilyGroup> {
     let mut groups = auth_center::collect();
@@ -5103,15 +5124,15 @@ pub fn run() {
             reveal_provider_key,
             reveal_account_key,
             change_master_password,
-            providers::onenewapi::commands::onenewapi_list_sites,
-            providers::onenewapi::commands::onenewapi_probe_site,
-            providers::onenewapi::commands::onenewapi_create_site,
-            providers::onenewapi::commands::onenewapi_update_site,
-            providers::onenewapi::commands::onenewapi_set_site_access_token,
-            providers::onenewapi::commands::onenewapi_delete_site,
-            providers::onenewapi::commands::onenewapi_create_key,
-            providers::onenewapi::commands::onenewapi_update_key,
-            providers::onenewapi::commands::onenewapi_delete_key,
+            onenewapi_commands::onenewapi_list_sites,
+            onenewapi_commands::onenewapi_probe_site,
+            onenewapi_commands::onenewapi_create_site,
+            onenewapi_commands::onenewapi_update_site,
+            onenewapi_commands::onenewapi_set_site_access_token,
+            onenewapi_commands::onenewapi_delete_site,
+            onenewapi_commands::onenewapi_create_key,
+            onenewapi_commands::onenewapi_update_key,
+            onenewapi_commands::onenewapi_delete_key,
             get_base_url,
             test_api_key,
             import_scan,
@@ -5352,7 +5373,7 @@ pub fn run() {
                                 // button: ordinary error benches must not
                                 // stand between the click and a real fetch.
                                 clear_soft_benches();
-                                fetch_and_broadcast_usage(&handle).await;
+                                fetch_and_broadcast_usage(&handle, None).await;
                             });
                         }
                         "autostart" => {
@@ -5659,7 +5680,7 @@ mod tests {
 
 
     #[test]
-    fn card_is_disabled_onenewapi_family_gates_keys_not_claude() {
+    fn disabling_a_service_pauses_its_accounts_and_leaves_other_services_running() {
         let family = vec!["onenewapi".into()];
         assert!(card_is_disabled("onenewapi@abc", &family));
         assert!(card_is_disabled("onenewapi", &family));
@@ -5669,7 +5690,7 @@ mod tests {
         assert!(!card_is_disabled("onenewapi@def", &one_key));
         let claude = vec!["claude".into()];
         assert!(card_is_disabled("claude", &claude));
-        assert!(!card_is_disabled("claude@home", &claude));
+        assert!(card_is_disabled("claude@home", &claude));
     }
 
     #[test]

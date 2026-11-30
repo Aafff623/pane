@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import {
   catalogFamilies,
   parseAddedLines,
@@ -43,4 +45,10 @@ test("diff parsing tracks target files and added lines only", () => {
 test("the catalog is the single family source", () => {
   const list = catalogFamilies('family_id: "x", familyId: "claude", familyId: "zcode"');
   assert.deepEqual([...list], ["claude", "zcode"]);
+});
+
+test("the CLI loads the real catalog and validates changed lines", () => {
+  const script = fileURLToPath(new URL("../scripts/family-gatekeeper.mjs", import.meta.url));
+  const output = execFileSync(process.execPath, [script, "HEAD"], { encoding: "utf8" });
+  assert.match(output, /family gatekeeper: [1-9]\d* families, no new unjustified branches/);
 });

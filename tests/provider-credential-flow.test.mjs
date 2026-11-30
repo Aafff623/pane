@@ -70,6 +70,7 @@ for (const healthy of [true, false]) {
       config: { disabled: ['clinepass'], removedProviders: [], layout: { providers: {} } },
       accountsCache: new Map([['clinepass', existing]]),
       accountProbeSnapshots: new Map([['clinepass', { status: healthy ? 'ok' : 'error', metrics: [], error: healthy ? null : 'HTTP 401' }]]),
+      authSessionChecks: new Map(),
       lastSnapshots: snapshots, recentlyKeyed: new Map(), refreshState: new RefreshState(), IS_PANEL_FORM: false,
       providerDefinition: (family) => providerCatalog.find((p) => p.familyId === family),
       enabledAccountCount, providerFamily: (id) => id.split('@')[0], providerDisplayName: (family) => family,
@@ -138,9 +139,11 @@ test('repair views keep action, status and steps aligned with the failure kind',
 
 test('repair kind understands installed, missing and failure states', () => {
   const code = actualFunctions(['repairKind']);
-  const context = vm.createContext({ credentialFailure });
+  const context = vm.createContext({ credentialFailure, providerFamily: id => id, isWebSessionFamily: id => id === 'xfyun' });
   vm.runInContext(code, context);
   assert.equal(context.repairKind({ status: 'needs_setup', error: '' }, undefined), 'needs_setup');
+  assert.equal(context.repairKind({ id: 'xfyun', status: 'needs_setup', error: 'Spark free quota plan expired — check the iFlytek console for available plans.' }, undefined), 'subscription');
+  assert.equal(context.repairKind({ id: 'xfyun', status: 'no_credentials', error: 'Spark web session expired — sign in again from the auth center.' }, undefined), 'credential');
   assert.equal(context.repairKind({ status: 'no_credentials' }, { installState: 'installed' }), 'not_signed_in');
   assert.equal(context.repairKind({ status: 'no_credentials' }, { installState: 'missing' }), 'not_installed');
   assert.equal(context.repairKind({ status: 'error', error: 'Step Plan returned no quota data' }), 'empty');

@@ -512,6 +512,14 @@ pub(crate) fn replace_file(replacement: &Path, destination: &Path) -> std::io::R
     imp::replace_file(replacement, destination)
 }
 
+/// Replace ordinary state files with a short retry for Windows contention.
+pub(crate) fn rename_state_file(replacement: &Path, destination: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return imp::rename_state_file(replacement, destination);
+    #[cfg(not(windows))]
+    std::fs::rename(replacement, destination)
+}
+
 /// Reject relative and Windows current-drive-root paths for credential homes.
 pub(crate) fn path_is_fully_absolute(path: &Path) -> bool { imp::path_is_fully_absolute(path) }
 

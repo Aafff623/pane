@@ -87,7 +87,11 @@ Multiple accounts per provider each get an independent card (ClinePass, One/New 
 <details>
 <summary><b>All 80 providers</b> (mirrors <code>src/providerCatalog.ts</code>)</summary>
 
+<!-- providers:generated -->
+
 Claude, Codex, CodeBuddy, CodeBuddy CN, WorkBuddy, WorkBuddy AI, Cursor, OpenCode, Copilot, Grok, Devin, MiniMax, OpenRouter, Z.ai, Antigravity, DeepSeek, Kimi API, ElevenLabs, Ollama, Codebuff, Kilo, AihubMix, One/New API, Qwen Code, Hermes, Kimi Code, StepFun, StepFun Step Plan, BibiGPT, Shandianshuo, SiliconFlow, Novita AI, Custom Relay, Qoder CN, Tencent Cloud OrcaTerm, Trae CN, Command Code, Doubao, ClawsGO, BochaAI, Tavily, Firecrawl, Brave Search, GIPHY, ClinePass, SenseNova, APIGOTO, OpenDesign, MiniMax Code, Amp, AWS Bedrock, Chutes, Deepgram, DeepL, SerpApi, Stability AI, Kiro, OpenAI API, Poe, TokenRhythm, iFlytek Spark, ZCode, iFlytek Speech, Venice, Vertex AI, Warp, Windsurf, MiMo, Trae, Qoder, Zed, Droid, JetBrains AI, Groq, Hugging Face, LongCat, sub2api, Mistral, Perplexity, Volcengine Ark
+
+<!-- /providers:generated -->
 
 </details>
 
