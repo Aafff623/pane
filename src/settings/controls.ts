@@ -39,12 +39,11 @@ export const SETTINGS_CONTROLS_HTML = `<div class="acc-group open">
           </div>
           <div class="setting-row">
             <label for="ui-font" data-i18n="settings.font">Font</label>
-            <input id="ui-font" type="text" spellcheck="false" autocomplete="off" placeholder="Type to filter installed fonts" data-i18n-placeholder="settings.fontPh" />
+            <input id="ui-font" type="text" spellcheck="false" autocomplete="off" placeholder="System font" data-i18n-placeholder="fontGuide.system" />
           </div>
           <div class="setting-row">
             <label for="ui-font-cjk" data-i18n="settings.fontCjk">Chinese font</label>
-            <input id="ui-font-cjk" type="text" list="ui-font-cjk-list" spellcheck="false" autocomplete="off" placeholder="System Chinese font" data-i18n-placeholder="settings.fontCjkPh" />
-            <datalist id="ui-font-cjk-list"></datalist>
+            <input id="ui-font-cjk" type="text" spellcheck="false" autocomplete="off" placeholder="System Chinese font" data-i18n-placeholder="settings.fontCjkPh" />
           </div>
           <div class="font-pack-manager"></div>
           <div class="setting-row">

@@ -334,7 +334,7 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
     case 'hide_popover':
       if (keyboardDemoEnabled) parent.postMessage({ type: 'pane-demo-hide' }, location.origin);
       result = null; break;
-    case 'sync_tray_surfaces': case 'set_window_form': case 'set_popover_scale': result = null; break;
+    case 'sync_tray_surfaces': case 'set_window_form': case 'set_popover_scale': case 'popover_ui_ready': result = null; break;
     default: throw new Error(nativeOnly());
   }
   return copy(result) as T;

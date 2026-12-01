@@ -58,6 +58,9 @@ Acceptance requires all three signals: `127.0.0.1:1420` responds, the Pane
 API on `127.0.0.1:6736` responds, and the debug Pane appears with its tray icon
 on the interactive desktop. Press `Alt+2` (or the configured global shortcut)
 to summon the popover. A port-only `200` response is not UI acceptance.
+The popover stays hidden until its webview has built and laid out the dashboard.
+A shortcut pressed during that time is queued. A full-page reload also waits
+for the new document before showing a previously open popover again.
 
 The restart script guarantees the whole stack (2026-10-25): if Vite is not
 listening on `1420` — e.g. after a reboot — the script starts it as a detached

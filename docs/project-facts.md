@@ -1007,8 +1007,11 @@ changes.
 
 - The settings panel (`panel` window) is borderless/transparent, non-maximizable,
   default 980×700 logical (min 860×620), remembers `%APPDATA%\PaneAafff623\panel-window.json`.
-  On this dev machine Tauri's 150% scale and WebView2's 169.5% DPR make that a
-  ~868×620 CSS viewport; the 200px rail collapses to 170px at ≤1024 CSS.
+  The WebView paints to the rounded window edge, with the native frame shadow
+  disabled. At 900px CSS width or less, the settings sidebar switches to a
+  56px icon rail. The bottom button toggles labels at the current size, and
+  crossing the breakpoint restores automatic sizing. Group expansion is
+  retained when labels return.
 - `index.html` no longer contains `<aside id="settings">`. Every legacy control
   lives in `src/settings/controls.ts`; `mountSettingsControls()` appends it as an
   inert hidden source and the panel moves each node into the skeleton. The

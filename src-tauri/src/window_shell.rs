@@ -19,7 +19,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use tauri::{Emitter, Manager};
 
 // ---------------------------------------------------------------------------
@@ -151,7 +151,9 @@ pub(crate) async fn ensure_panel_window(app: &tauri::AppHandle) -> Result<(), St
             .min_inner_size(PANEL_MIN_SIZE.0, PANEL_MIN_SIZE.1)
             .center()
             .resizable(true)
-            .decorations(false);
+            // On Windows the shadow adds a native outline to undecorated windows.
+            .decorations(false)
+            .shadow(false);
     // `transparent` is gated behind tauri's macOS private API; the Windows and
     // Linux builds support it directly. macOS keeps the borderless window with
     // an opaque frame instead of failing the whole release build.
@@ -389,6 +391,67 @@ pub(crate) fn dismiss_popover(window: &tauri::WebviewWindow) {
     set_webview_memory_level(window, true);
 }
 
+#[derive(Clone, Copy)]
+enum PopoverReveal {
+    Summon,
+    Reload { focused: bool },
+    Tour,
+}
+
+struct PopoverReadiness {
+    ready: bool,
+    pending: Option<PopoverReveal>,
+}
+
+static POPOVER_READINESS: Mutex<PopoverReadiness> = Mutex::new(PopoverReadiness {
+    ready: false,
+    pending: None,
+});
+
+pub(crate) fn popover_is_ready() -> bool {
+    POPOVER_READINESS.lock().unwrap().ready
+}
+
+/// A full navigation replaces the document, including a Vite reload. A
+/// popover already on screen resumes when its replacement is ready.
+pub(crate) fn popover_document_loading(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let visible = window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false);
+    let focused = visible && window.is_focused().unwrap_or(false);
+    {
+        let mut state = POPOVER_READINESS.lock().unwrap();
+        state.ready = false;
+        if visible {
+            state.pending = Some(PopoverReveal::Reload { focused });
+        }
+    }
+    if visible {
+        let _ = window.hide();
+    }
+}
+
+#[tauri::command]
+pub(crate) fn popover_ui_ready(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Ok(());
+    }
+    let popover = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let pending = {
+                let mut state = POPOVER_READINESS.lock().unwrap();
+                state.ready = true;
+                state.pending.take()
+            };
+            if let Some(reveal) = pending {
+                show_popover(&popover, reveal);
+            }
+        })
+        .map_err(|err| err.to_string())
+}
+
 pub(crate) fn toggle_popover(app: &tauri::AppHandle, _click: tauri::PhysicalPosition<f64>) {
     // Tray, shortcut and second-instance activation use the same placement.
     toggle_popover_centered(app);
@@ -416,19 +479,41 @@ pub(crate) fn toggle_popover_centered(app: &tauri::AppHandle) {
         return;
     }
 
-    set_webview_memory_level(&window, false);
-    apply_popover_pin(&window);
+    {
+        let mut state = POPOVER_READINESS.lock().unwrap();
+        if !state.ready {
+            // A second toggle cancels a summon that has not appeared yet.
+            if state.pending.take().is_none() {
+                state.pending = Some(PopoverReveal::Summon);
+            }
+            return;
+        }
+    }
+    show_popover(&window, PopoverReveal::Summon);
+}
+
+fn show_popover(window: &tauri::WebviewWindow, reveal: PopoverReveal) {
+    set_webview_memory_level(window, false);
+    apply_popover_pin(window);
 
     // Restore out of the minimized parking position BEFORE computing geometry.
     let _ = window.unminimize();
-    if let Err(error) = restore_popover_placement(&window) {
-        eprintln!("[pane] popover placement: {error}");
+    if matches!(reveal, PopoverReveal::Summon) {
+        if let Err(error) = restore_popover_placement(window) {
+            eprintln!("[pane] popover placement: {error}");
+        }
     }
     let _ = window.show();
-    apply_capture_exclusion_now(app);
-    let _ = window.set_focus();
-    hide_window_border(&window);
-    let _ = window.emit("popover-shown", ());
+    apply_capture_exclusion_now(window.app_handle());
+    if !matches!(reveal, PopoverReveal::Reload { focused: false }) {
+        let _ = window.set_focus();
+    }
+    hide_window_border(window);
+    let event = match reveal {
+        PopoverReveal::Tour => "tour-replay",
+        _ => "popover-shown",
+    };
+    let _ = window.emit(event, ());
 }
 
 /// Shows the popover (never toggles it off) and asks it to replay the
@@ -440,13 +525,14 @@ pub(crate) fn replay_tour(app: tauri::AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    set_webview_memory_level(&window, false);
-    apply_popover_pin(&window);
-    let _ = window.unminimize();
-    let _ = window.show();
-    apply_capture_exclusion_now(&app);
-    let _ = window.set_focus();
-    let _ = window.emit("tour-replay", ());
+    {
+        let mut state = POPOVER_READINESS.lock().unwrap();
+        if !state.ready {
+            state.pending = Some(PopoverReveal::Tour);
+            return;
+        }
+    }
+    show_popover(&window, PopoverReveal::Tour);
 }
 
 /// Hide the popover from the webview (Esc key): mirrors the tray toggle's
@@ -456,7 +542,8 @@ pub(crate) fn hide_popover(app: tauri::AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    remember_popover_position(&window);
-    let _ = window.hide();
-    set_webview_memory_level(&window, true);
+    POPOVER_READINESS.lock().unwrap().pending = None;
+    if window.is_visible().unwrap_or(false) {
+        dismiss_popover(&window);
+    }
 }

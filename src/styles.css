@@ -1467,6 +1467,40 @@ select:focus-visible {
   padding: 4px;
 }
 
+.font-field {
+  position: relative;
+  display: flex;
+  width: min(200px, 100%);
+  min-width: 0;
+}
+
+.font-field :is(#ui-font, #ui-font-cjk) {
+  width: 100%;
+  padding-inline-end: 29px;
+}
+
+.font-field-arrow {
+  position: absolute;
+  inset-block: 1px;
+  inset-inline-end: 1px;
+  display: grid;
+  width: 28px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: var(--muted-foreground);
+  background: transparent;
+  cursor: pointer;
+}
+
+.font-field-arrow:hover {
+  color: var(--foreground);
+  background: var(--control-hover);
+}
+
+.font-field-arrow .ui-icon { width: 13px; height: 13px; }
+
 .font-option {
   position: relative;
   padding: 6px 26px 6px 9px;
@@ -1488,15 +1522,6 @@ select:focus-visible {
   content: "✓";
   position: absolute;
   right: 9px;
-  color: var(--muted-foreground);
-}
-
-.font-recommended {
-  margin-left: 6px;
-  font-size: 10px;
-  padding: 0 5px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
   color: var(--muted-foreground);
 }
 
@@ -3879,10 +3904,23 @@ body.ui-scaled .popover {
 
 .overview-bar-item .ovbar-line1 {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 3px 5px;
   min-width: 0;
 }
+
+.ovbar-identity,
+.ovbar-details,
+.ovbar-reading {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.ovbar-identity { flex: 1 0 auto; }
+.ovbar-details { flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; }
 
 .overview-bar-item .overview-item-icon {
   width: clamp(16px, 3.3cqi, 22px);
@@ -3903,9 +3941,9 @@ body.ui-scaled .popover {
   max-width: none;
   font-size: var(--compact-label-size, 10.5px);
   color: var(--secondary-foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .overview-bar-item .overview-item-name.is-note {
@@ -3942,7 +3980,8 @@ body.ui-scaled .popover {
 }
 
 .overview-bar-item .ovbar-pct {
-  flex: none;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: clamp(12px, 2.6cqi, 18px);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -10262,39 +10301,6 @@ body.panel-form #drawer {
   height: 20px;
 }
 
-/* Hover tip: the rail is icon-only, so the name has to come from somewhere.
-   Self-drawn (dataset.tip) instead of the OS title bubble to match the
-   panel's own chrome. */
-.panel-nav-item::after {
-  content: attr(data-tip);
-  position: absolute;
-  top: 50%;
-  left: calc(100% + 10px);
-  z-index: 30;
-  padding: 5px 9px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--card);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  backdrop-filter: blur(16px) saturate(140%);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
-  color: var(--foreground);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.2;
-  white-space: nowrap;
-  pointer-events: none;
-  opacity: 0;
-  transform: translate(-3px, -50%);
-  transition: opacity 0.12s ease, transform 0.12s ease;
-}
-
-.panel-nav-item:hover::after,
-.panel-nav-item:focus-visible::after {
-  opacity: 1;
-  transform: translate(0, -50%);
-}
-
 .panel-nav-spacer {
   flex: 1;
 }
@@ -11801,12 +11807,24 @@ body.reduce-anim .spend-bolt.tier-3 svg {
 }
 
 /* ---------------------------------------------------------------------------
-   New settings shell: 5px transparent frame, 56px header, 200px text rail and
-   one 820px reading column. Old panel selectors stay for the migration.
+   Settings shell: full-window surface with a resizable navigation rail and
+   one 820px reading column.
    --------------------------------------------------------------------------- */
 #panel-shell.set-shell {
-  padding: 5px;
   background: transparent;
+}
+:root:not([data-skin]) body.panel-form {
+  --settings-base-text: var(--foreground);
+  --settings-base-muted: var(--muted-foreground);
+  --settings-text-pole: white;
+}
+:root[data-theme="light"]:not([data-skin]) body.panel-form {
+  --settings-text-pole: black;
+}
+:root:not([data-skin]) #panel-shell.set-shell {
+  --foreground: color-mix(in srgb, var(--settings-base-text) 54%, var(--settings-text-pole));
+  --muted-foreground: color-mix(in srgb, var(--settings-base-muted) 57%, var(--foreground));
+  color: var(--foreground);
 }
 /* `hidden` is the page switch: the skeleton's own display rules must not
    out-rank it (an author `display:flex` beats the UA `[hidden]` rule). */
@@ -11821,14 +11839,9 @@ body.reduce-anim .spend-bolt.tier-3 svg {
   overflow: hidden;
   border-radius: 8px;
   background: var(--background);
-  border: 1px solid var(--border);
-  box-shadow: 0 6px 26px var(--floating-shadow);
 }
 #panel-nav.set-shell__nav {
-  width: 200px;
   align-items: stretch;
-  padding: 12px;
-  gap: 2px;
 }
 #panel-nav.set-shell__nav #panel-logo {
   width: auto;
@@ -11874,16 +11887,17 @@ body.reduce-anim .spend-bolt.tier-3 svg {
   color: var(--foreground);
   font-weight: 600;
   box-shadow: none;
-}.set-shell__nav .panel-nav-item:hover {
+}
+.set-shell__nav .panel-nav-item {
+  color: var(--foreground);
+}
+.set-shell__nav .panel-nav-item:hover {
   background: color-mix(in srgb, var(--accent) 70%, transparent);
   color: var(--foreground);
 }
 .set-shell__nav .panel-nav-item.active:hover {
   background: color-mix(in srgb, var(--primary) 17%, transparent);
   color: var(--foreground);
-}
-#panel-nav.set-shell__nav .panel-nav-item::after {
-  display: none;
 }
 .panel-nav-label {
   min-width: 0;
@@ -12072,11 +12086,7 @@ body.reduce-anim .spend-bolt.tier-3 svg {
 }
 @media (max-width: 1024px) {
   #panel-nav.set-shell__nav {
-    width: 170px;
-    padding: 10px;
-  }
-  .panel-nav-label {
-    font-size: 13px;
+    --settings-nav-width: 170px;
   }
   #panel-head.set-shell__head {
     padding: 0 14px;
@@ -12103,8 +12113,7 @@ body.reduce-anim .spend-bolt.tier-3 svg {
   text-transform: none;
 }
 
-/* A transparent Tauri window needs a transparent webview surface; the shell's
-   own 5px frame paints the floating card. */
+/* Keep only the rounded corner cutouts transparent. */
 html:has(body.panel-form),
 body.panel-form {
   background: transparent !important;
@@ -12367,7 +12376,7 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
    rather than a hard show/hide. */
 #panel-nav.set-shell__nav{
   --nav-ease:cubic-bezier(.22,1,.36,1);
-  width:196px;padding:14px 12px;gap:4px;
+  width:var(--settings-nav-width,196px);padding:14px 10px;gap:4px;
 }
 #panel-nav.set-shell__nav .panel-nav-group{gap:4px}
 #panel-nav.set-shell__nav .panel-nav-section{display:flex;flex-direction:column;gap:3px}
@@ -12396,11 +12405,53 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
   transition:transform .2s var(--nav-ease);
 }
 #panel-nav.set-shell__nav .panel-nav-label{font-size:14px;font-weight:500}
-#panel-nav.set-shell__nav .panel-nav-child{margin-left:8px}
+#panel-nav.set-shell__nav .panel-nav-child{width:auto;margin-inline-start:8px}
 #panel-nav.set-shell__nav .panel-nav-children{transition:grid-template-rows .34s var(--nav-ease)}
 #panel-nav.set-shell__nav .panel-nav-children.open .panel-nav-child{
   animation-duration:.26s;animation-timing-function:var(--nav-ease);
   animation-delay:calc(var(--i,0)*18ms);
+}
+.set-shell__nav :is(.panel-nav-item, .panel-nav-parent):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.set-shell__nav .panel-nav-toggle {
+  color: var(--muted-foreground);
+}
+.set-shell__nav .panel-nav-toggle .panel-nav-label {
+  font-size: 12px;
+}
+#panel-nav.set-shell__nav.is-compact {
+  width: 56px;
+  padding: 10px 6px;
+}
+#panel-nav.set-shell__nav.is-compact #panel-logo {
+  justify-content: center;
+  margin-bottom: 4px;
+  padding: 0;
+}
+#panel-nav.set-shell__nav.is-compact :is(.panel-nav-parent, .panel-nav-label) {
+  display: none;
+}
+#panel-nav.set-shell__nav.is-compact .panel-nav-item {
+  justify-content: center;
+  min-height: 36px;
+  margin-inline-start: 0;
+  padding: 6px 0;
+}
+#panel-nav.set-shell__nav.is-compact .panel-nav-section:not(:first-child) {
+  margin-top: 2px;
+  padding-top: 5px;
+}
+#panel-nav.set-shell__nav.is-compact .panel-nav-children {
+  grid-template-rows: 1fr;
+  transition: none;
+}
+#panel-nav.set-shell__nav.is-compact .panel-nav-child {
+  animation: none;
+}
+#panel-nav.set-shell__nav.is-compact .panel-nav-toggle .ui-icon {
+  transform: rotate(180deg);
 }
 @media (prefers-reduced-motion:reduce){
   #panel-nav.set-shell__nav .panel-nav-item,

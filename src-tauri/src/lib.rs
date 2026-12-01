@@ -5201,6 +5201,7 @@ pub fn run() {
             save_share_image,
             set_shortcut,
             window_shell::hide_popover,
+            window_shell::popover_ui_ready,
             window_shell::replay_tour,
             codex_redeem_credit,
             install_update,
@@ -5474,6 +5475,11 @@ pub fn run() {
 
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+                window_shell::popover_document_loading(webview.app_handle());
+            }
+        })
         .on_window_event(|window, event| {
             if window.label() == "panel" {
                 match event {
@@ -5489,6 +5495,9 @@ pub fn run() {
                 if let WindowEvent::Focused(gained) = event {
                     if *gained {
                         window_shell::note_focus_gained();
+                        return;
+                    }
+                    if !window_shell::popover_is_ready() || !window.is_visible().unwrap_or(false) {
                         return;
                     }
                     // When the pane process has no foreground rights (e.g.

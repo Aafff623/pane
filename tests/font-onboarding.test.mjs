@@ -3,22 +3,20 @@ import assert from 'node:assert/strict';
 import { fontOnboardingMode } from '../src/fontOnboarding.ts';
 
 const fresh = { uiFont: '', uiFontPromptVersion: '', lastSeenVersion: '', welcomeDismissed: false };
-test('fresh install gets education on every OS, without assuming MV Boli exists', () => {
-  assert.equal(fontOnboardingMode(fresh, ['MV Boli']), 'new');
-  assert.equal(fontOnboardingMode(fresh, ['Arial']), 'new');
+test('fresh install introduces the font settings without requiring an installed family', () => {
+  assert.equal(fontOnboardingMode(fresh), 'new');
 });
 test('pending first launch survives version advancement while hidden', () => {
-  assert.equal(fontOnboardingMode({ ...fresh, lastSeenVersion: '0.8.5', uiFont: 'MV Boli', uiFontPromptVersion: 'pending-new' }, ['MV Boli']), 'new');
+  assert.equal(fontOnboardingMode({ ...fresh, lastSeenVersion: '0.8.5', uiFontPromptVersion: 'pending-new' }), 'new');
 });
-test('upgrade only recommends an installed font and protects custom fonts', () => {
+test('existing installs and old pending recommendations do not get a font prompt', () => {
   const old = { ...fresh, lastSeenVersion: '0.8.4', welcomeDismissed: true };
-  assert.equal(fontOnboardingMode(old, ['mv boli']), 'upgrade');
-  assert.equal(fontOnboardingMode(old, []), 'skip');
-  assert.equal(fontOnboardingMode({ ...old, uiFont: 'Consolas' }, ['MV Boli']), 'skip');
+  assert.equal(fontOnboardingMode(old), 'skip');
+  assert.equal(fontOnboardingMode({ ...old, uiFontPromptVersion: 'pending-upgrade' }), 'skip');
 });
 test('both consent and refusal stay dismissed across subsequent upgrades', () => {
   for (const uiFont of ['', 'MV Boli']) {
-    assert.equal(fontOnboardingMode({ ...fresh, uiFont, lastSeenVersion: '0.9.0', uiFontPromptVersion: '0.8.5' }, ['MV Boli']), 'skip');
+    assert.equal(fontOnboardingMode({ ...fresh, uiFont, lastSeenVersion: '0.9.0', uiFontPromptVersion: '0.8.5' }), 'skip');
   }
 });
 
@@ -51,6 +49,7 @@ for (const userClose of [true, false]) {
     else context.dismissWhatsNew();
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(context.config.welcomeDismissed, userClose);
+    assert.equal(context.config.uiFont, 'MV Boli');
     assert.equal(context.config.uiFontPromptVersion, userClose ? '0.8.5' : undefined);
     assert.equal(context.pendingFontGuide, userClose ? 'skip' : 'new');
   });

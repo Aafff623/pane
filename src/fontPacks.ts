@@ -45,8 +45,7 @@ export function fontPackFamilies(): string[] {
 
 export interface FontPackManagerOptions {
   t: (key: string, values?: Record<string, string | number>) => string;
-  getSelected: () => string;
-  /** Persist an empty uiFont when the removed family is currently selected. */
+  /** Reset any settings field that points to the removed family. */
   onRemoved: (family: string) => void | Promise<void>;
   onChange?: () => void | Promise<void>;
 }
@@ -59,12 +58,9 @@ export async function mountFontPackManager(container: HTMLElement, options: Font
   title.dataset.i18n = "settings.fontPacks.title";
   const description = document.createElement("p"); description.textContent = tr("description");
   description.dataset.i18n = "settings.fontPacks.description";
-  // MV Boli ships with every Windows install and Pane reads it straight off
-  // the system font list, so the recommendation lives here as a note — the
-  // font itself is never redistributed as a pack.
   const hint = document.createElement("p"); hint.className = "font-pack-hint";
-  hint.textContent = tr("mvboliHint");
-  hint.dataset.i18n = "settings.fontPacks.mvboliHint";
+  hint.textContent = tr("systemHint");
+  hint.dataset.i18n = "settings.fontPacks.systemHint";
   const status = document.createElement("p"); status.setAttribute("role", "status");
   const retry = document.createElement("button");
   retry.type = "button";
@@ -145,7 +141,7 @@ export async function mountFontPackManager(container: HTMLElement, options: Font
       button.addEventListener("click", () => void run(async () => {
         if (ids.has(pack.id)) {
           await invoke("font_pack_remove", { id: pack.id });
-          if (options.getSelected() === pack.family) await options.onRemoved(pack.family);
+          await options.onRemoved(pack.family);
         } else {
           const offer = pack as FontPackOffer;
           await invoke("font_pack_download", { url: offer.url, sha256: offer.sha256 });

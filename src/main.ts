@@ -89,6 +89,7 @@ import {
   type ShortcutCommand,
 } from "./shortcutKernel";
 import { fontOnboardingMode, type FontOnboarding } from "./fontOnboarding";
+import { bindFontPicker, quoteFontFamily } from "./settings/fontPicker";
 import { credentialFailure, credentialFinality, accountFormReady, enabledAccountCount } from "./credentialPolicy";
 import { keyAvailabilityCounts, keyAvailabilityRows, keyAvailabilitySummary, overviewFoldCount } from "./keyAvailability";
 import { loadFontPacks, fontPackFamilies, mountFontPackManager } from "./fontPacks";
@@ -7087,12 +7088,17 @@ function renderQuotaOverview(): string {
     return `
       <div class="overview-bar-item tone-${itemTone}" data-jump-provider="${escapeHtml(jumpId)}" tabindex="0" title="${escapeHtml(fullTooltip)} · ${escapeHtml(t("overview.groupHint"))}">
         <div class="ovbar-line1">
-          <span class="overview-item-icon">${icon}</span>
-          <span class="overview-item-name${nameClass}" title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</span>
-          ${accountBadge}
-          ${overviewAcctFoldBtn(family, foldCount)}
-          <span class="overview-dot ${statusDot}"></span>
-          <span class="ovbar-pct ${pctClass}"${quota.status === "text" ? ` title="${escapeHtml(t("overview.ratioUnknown"))}" aria-label="${escapeHtml(t("overview.ratioUnknown"))}"` : pctLabel ? ` title="${escapeHtml(pctLabel)}" aria-label="${escapeHtml(pctLabel)}"` : ""}>${quota.status === "text" ? escapeHtml(textHeadline ?? "?") : pctLabel ? escapeHtml(pctLabel) : "—"}</span>
+          <div class="ovbar-identity">
+            <span class="overview-item-icon">${icon}</span>
+            <span class="overview-item-name${nameClass}" title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</span>
+          </div>
+          <div class="ovbar-details">
+            ${accountBadge}
+            ${overviewAcctFoldBtn(family, foldCount)}
+            <span class="ovbar-reading"><span class="overview-dot ${statusDot}"></span>
+              <span class="ovbar-pct ${pctClass}"${quota.status === "text" ? ` title="${escapeHtml(t("overview.ratioUnknown"))}" aria-label="${escapeHtml(t("overview.ratioUnknown"))}"` : pctLabel ? ` title="${escapeHtml(pctLabel)}" aria-label="${escapeHtml(pctLabel)}"` : ""}>${quota.status === "text" ? escapeHtml(textHeadline ?? "?") : pctLabel ? escapeHtml(pctLabel) : "—"}</span>
+            </span>
+          </div>
         </div>
         <div class="ovbar-line2">
           <span class="ovbar${quota.status === "text" ? " is-unknown" : ""}"${quota.status === "text" ? ` title="${escapeHtml(t("overview.ratioUnknown"))}"` : ""}>${quota.status === "text" ? "" : `<span class="ovbar-fill tone-${itemTone}" style="width:${shownPct ?? 0}%"></span>`}</span>
@@ -9840,9 +9846,7 @@ let pendingFontGuide: FontOnboarding = "skip";
 
 async function prepareFontOnboarding(): Promise<void> {
   if (IS_PANEL_FORM) return;
-  let fonts: string[] = [];
-  try { fonts = await invoke<string[]>("list_system_fonts"); } catch { return; }
-  const mode = fontOnboardingMode({ ...config, uiFontPromptVersion: config.uiFontPromptVersion ?? "" }, fonts);
+  const mode = fontOnboardingMode(config);
   pendingFontGuide = mode;
   const version = await getVersion();
   if (mode === "skip") {
@@ -9850,40 +9854,31 @@ async function prepareFontOnboarding(): Promise<void> {
       await patchConfig({ uiFontPromptVersion: version });
     return;
   }
-  const patch: Partial<Config> = { uiFontPromptVersion: `pending-${mode}` };
-  if (mode === "new" && !config.uiFont && fonts.some((font) => font.toLowerCase() === "mv boli")) patch.uiFont = "MV Boli";
-  await patchConfig(patch);
-  applyAppearance();
+  if (config.uiFontPromptVersion !== "pending-new") await patchConfig({ uiFontPromptVersion: "pending-new" });
 }
 
 function maybeShowFontGuide(): boolean {
   if (pendingFontGuide === "skip" || document.hidden || IS_PANEL_FORM) return false;
   if (document.querySelector("#whatsnew-overlay")) return true;
-  const fresh = pendingFontGuide === "new";
-  const complete = (accept: boolean) => {
+  const complete = () => {
     pendingFontGuide = "skip";
-    void getVersion().then((version) => patchConfig({ uiFontPromptVersion: version,
-      ...(fresh ? { welcomeDismissed: true } : accept ? { uiFont: "MV Boli" } : {}),
-    })).then(() => { applyAppearance(); maybeStartTour(); });
+    void getVersion().then((version) => patchConfig({ uiFontPromptVersion: version, welcomeDismissed: true })).then(maybeStartTour);
   };
   const theme = activeSkin();
   const name = theme ? theme.name : t("skin.nativeName");
-  const body = fresh
-    ? `${t("fontGuide.font", { font: config.uiFont || t("fontGuide.system") })}\n\n${t("fontGuide.theme", { theme: name, themes: skinShopEntries().filter((entry) => !entry.native).map((entry) => entry.name).join(" / ") })}`
-    : t("fontGuide.upgradeBody");
-  showChangelogDialog(t(fresh ? "fontGuide.newTitle" : "fontGuide.upgradeTitle"),
+  const body = `${t("fontGuide.font", { font: config.uiFont || t("fontGuide.system") })}\n\n${t("fontGuide.theme", { theme: name, themes: skinShopEntries().filter((entry) => !entry.native).map((entry) => entry.name).join(" / ") })}`;
+  showChangelogDialog(t("fontGuide.newTitle"),
     [{ version: appVersion, date: "", summary: "", items: [], body }], {
       kind: "plain",
       actions: {
-        confirm: t(fresh ? "dialog.gotIt" : "fontGuide.accept"),
-        cancel: fresh ? undefined : t("fontGuide.decline"),
-        accept: () => complete(!fresh), dismiss: () => complete(false),
+        confirm: t("dialog.gotIt"),
+        accept: complete, dismiss: complete,
       },
       // Escape takes the shell's own path, which never runs the actions above.
       // Without this, `pendingFontGuide` stayed "new" and the guide came back
       // on the next `maybeStartTour()` — the dialog was undismissable in
       // practice. Declining is the same answer as the ✕.
-      onClose: () => complete(false),
+      onClose: complete,
     });
   return true;
 }
@@ -10010,7 +10005,7 @@ function showConfigNotice(): void {
 function applyConfigDefaults(apply: boolean): void {
   const patch: Partial<Config> = { configNoticeVersion: appVersion, uiFontPromptVersion: appVersion };
   if (apply) {
-    patch.uiFont = "MV Boli";
+    patch.uiFont = "";
     patch.overviewStyle = "bars";
   }
   pendingFontGuide = "skip";
@@ -11092,11 +11087,11 @@ function applyUiFont(): void {
     return;
   }
   const parts: string[] = [];
-  if (latin) parts.push(`"${latin.replace(/[\\"]/g, "\\$&")}"`);
-  if (cjk) parts.push(`"${cjk.replace(/[\\"]/g, "\\$&")}"`);
+  if (latin) parts.push(quoteFontFamily(latin));
+  else parts.push('"Segoe UI Variable"', '"Segoe UI"');
+  if (cjk) parts.push(quoteFontFamily(cjk));
+  if (latin) parts.push('"Segoe UI Variable"', '"Segoe UI"');
   parts.push(
-    '"Segoe UI Variable"',
-    '"Segoe UI"',
     '"Microsoft YaHei"',
     "system-ui",
     "sans-serif",
@@ -11415,119 +11410,17 @@ async function resetPopoverSize(): Promise<void> {
   await setPopoverScale(1);
 }
 
-/// Settings font picker internals. The menu is a body-level fixed layer (the
-/// accordion clips absolutely-positioned children) styled with theme vars;
-/// each option renders its own name in its own font.
-let systemFontFamilies: string[] | null = null; // null until loaded; reset on failure = retry next open
-let fontMenu: HTMLDivElement | null = null;
-let fontMenuList: string[] = [];
-let fontMenuFocused = -1;
+/// Both settings fields share the locally installed families and font packs.
+let systemFontFamilies: Promise<string[]> | null = null;
+const settingsFontPickers: ReturnType<typeof bindFontPicker>[] = [];
 
-/// Quote a family name for use inside a CSS "..." string.
-function cssFontName(name: string): string {
-  return name.replace(/[\\"]/g, "\\$&");
-}
-
-function fontStack(name: string): string {
-  return `"${cssFontName(name)}", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif`;
-}
-
-async function ensureSystemFonts(): Promise<void> {
-  if (systemFontFamilies) return;
-  try {
-    systemFontFamilies = await invoke<string[]>("list_system_fonts");
-  } catch {
-    // Leave null so the next focus retries the enumeration.
-  }
-}
-
-function closeFontMenu(): void {
-  fontMenu?.remove();
-  fontMenu = null;
-  fontMenuFocused = -1;
-  document.removeEventListener("pointerdown", onFontMenuOutside);
-  // Discard typed-but-unapplied text so the field always mirrors config.
-  const input = document.querySelector<HTMLInputElement>("#ui-font");
-  if (input && String(config.uiFont ?? "") !== input.value) {
-    input.value = String(config.uiFont ?? "");
-    input.style.fontFamily = config.uiFont ? fontStack(config.uiFont) : "";
-  }
-}
-
-function onFontMenuOutside(e: PointerEvent): void {
-  const target = e.target as Node;
-  const input = document.querySelector<HTMLInputElement>("#ui-font");
-  if (fontMenu && !fontMenu.contains(target) && target !== input) closeFontMenu();
-}
-
-function renderFontOptions(filter: string): void {
-  const menu = fontMenu;
-  if (!menu) return;
-  const all = [...new Set([...fontPackFamilies(), ...(systemFontFamilies ?? [])])];
-  const q = filter.trim().toLowerCase();
-  fontMenuList = q ? all.filter((f) => f.toLowerCase().includes(q)) : all;
-  const current = String(config.uiFont ?? "").trim().toLowerCase();
-  fontMenuFocused = fontMenuList.length ? 0 : -1;
-  menu.textContent = "";
-  if (!fontMenuList.length) {
-    const empty = document.createElement("div");
-    empty.className = "font-empty";
-    empty.textContent = t("settings.fontNone");
-    menu.appendChild(empty);
-    return;
-  }
-  fontMenuList.forEach((name, i) => {
-    const opt = document.createElement("div");
-    opt.className =
-      `font-option${name.toLowerCase() === current ? " selected" : ""}` +
-      `${i === fontMenuFocused ? " focused" : ""}`;
-    opt.dataset.family = name;
-    opt.textContent = name;
-    // MV Boli ships with every Windows install; recommend it instead of
-    // redistributing Microsoft's proprietary font file.
-    if (name.toLowerCase() === "mv boli") {
-      const badge = document.createElement("span");
-      badge.className = "font-recommended";
-      badge.textContent = t("settings.fontRecommended");
-      badge.dataset.i18n = "settings.fontRecommended";
-      opt.append(badge);
-    }
-    opt.style.fontFamily = fontStack(name);
-    menu.appendChild(opt);
+async function settingsFontFamilies(): Promise<string[]> {
+  systemFontFamilies ??= invoke<string[]>("list_system_fonts").catch(() => {
+    systemFontFamilies = null;
+    return [];
   });
-}
-
-function openFontMenu(): void {
-  closeFontMenu();
-  const input = document.querySelector<HTMLInputElement>("#ui-font");
-  if (!input) return;
-  const menu = document.createElement("div");
-  menu.className = "font-menu";
-  menu.addEventListener("click", (e) => {
-    const opt = (e.target as HTMLElement).closest<HTMLElement>(".font-option");
-    // dataset.family, not textContent: recommended rows carry a badge span.
-    if (opt?.dataset.family) selectFont(opt.dataset.family);
-  });
-  document.body.appendChild(menu);
-  fontMenu = menu;
-  const rect = scaledUiRect(input.getBoundingClientRect());
-  menu.style.width = `${Math.max(rect.width, 220)}px`;
-  placeMenuAt(menu, input.getBoundingClientRect(), { align: "left", gap: 4 });
-  void ensureSystemFonts().then(() => {
-    renderFontOptions(input.value);
-    placeMenuAt(menu, input.getBoundingClientRect(), { align: "left", gap: 4 });
-  });
-  document.addEventListener("pointerdown", onFontMenuOutside);
-}
-
-function selectFont(name: string): void {
-  const input = document.querySelector<HTMLInputElement>("#ui-font");
-  if (input) {
-    input.value = name;
-    input.style.fontFamily = name ? fontStack(name) : "";
-  }
-  closeFontMenu();
-  void patchConfig({ uiFont: name }).then(applyAppearance);
+  const installed = await systemFontFamilies;
+  return [...new Set([...fontPackFamilies(), ...installed])].sort((a, b) => a.localeCompare(b));
 }
 
 /// Day/night toggle with a circular wipe: the new theme
@@ -20327,74 +20220,44 @@ async function initSettings(): Promise<void> {
     void patchConfig({ appearance: appearance.value as Config["appearance"] }).then(applyAppearance);
   });
 
-  const uiFont = document.querySelector<HTMLInputElement>("#ui-font")!;
-  uiFont.value = config.uiFont ?? "";
-  if (config.uiFont) uiFont.style.fontFamily = fontStack(config.uiFont);
-  uiFont.addEventListener("focus", () => {
-    if (!fontMenu) openFontMenu();
-  });
-  uiFont.addEventListener("click", () => {
-    if (!fontMenu) openFontMenu();
-  });
-  uiFont.addEventListener("input", () => {
-    if (fontMenu) renderFontOptions(uiFont.value);
-  });
-  uiFont.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && fontMenu) {
-      closeFontMenu();
-      return;
-    }
-    if (!fontMenu) return;
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      if (!fontMenuList.length) return;
-      const delta = e.key === "ArrowDown" ? 1 : -1;
-      fontMenuFocused = (fontMenuFocused + delta + fontMenuList.length) % fontMenuList.length;
-      renderFontOptions(uiFont.value);
-      fontMenu?.children[fontMenuFocused]?.scrollIntoView({ block: "nearest" });
-    } else if (e.key === "Enter" && fontMenuList[fontMenuFocused]) {
-      e.preventDefault();
-      selectFont(fontMenuList[fontMenuFocused]);
-    }
-  });
-  uiFont.addEventListener("change", () => {
-    void patchConfig({ uiFont: uiFont.value.trim() }).then(applyAppearance);
-  });
-
-  const uiFontCjk = document.querySelector<HTMLInputElement>("#ui-font-cjk");
-  if (uiFontCjk) {
-    uiFontCjk.value = String(config.uiFontCjk ?? "");
-    if (config.uiFontCjk) uiFontCjk.style.fontFamily = `"${config.uiFontCjk.replace(/[\\"]/g, "\\$&")}"`;
-    uiFontCjk.addEventListener("change", () => {
-      void patchConfig({ uiFontCjk: uiFontCjk.value.trim() }).then(applyAppearance);
-    });
-    const list = document.querySelector<HTMLDataListElement>("#ui-font-cjk-list");
-    void ensureSystemFonts().then(() => {
-      if (!list || list.options.length) return;
-      const families = [...new Set([...fontPackFamilies(), ...(systemFontFamilies ?? [])])]
-        .filter(Boolean)
-        .sort((a, b) => a.localeCompare(b));
-      for (const family of families) {
-        const option = document.createElement("option");
-        option.value = family;
-        list.append(option);
-      }
-    });
+  for (const [id, key, label] of [
+    ["ui-font", "uiFont", "settings.font"], ["ui-font-cjk", "uiFontCjk", "settings.fontCjk"],
+  ] as const) {
+    const input = document.querySelector<HTMLInputElement>(`#${id}`)!;
+    input.dataset.i18nAria = label;
+    input.setAttribute("aria-label", t(label));
+    settingsFontPickers.push(bindFontPicker(input, {
+      getValue: () => String(config[key] ?? ""),
+      save: async (family) => {
+        try {
+          await patchConfig({ [key]: family });
+          applyAppearance();
+        } catch { /* patchConfig reports the save error and reloads the stored settings. */ }
+      },
+      families: settingsFontFamilies,
+      label: t,
+      chevron: uiIcon("caretDown"),
+      position: (menu, anchor) => {
+        const rect = anchor.getBoundingClientRect();
+        menu.style.width = `${Math.max(scaledUiRect(rect).width, 220)}px`;
+        placeMenuAt(menu, rect, { align: "left", gap: 4 });
+      },
+    }));
   }
 
   for (const manager of document.querySelectorAll<HTMLElement>(".font-pack-manager")) {
     void mountFontPackManager(manager, {
       t,
-      getSelected: () => config.uiFont,
       onRemoved: async (family) => {
-        if (config.uiFont === family) {
-          await patchConfig({ uiFont: "" });
-          uiFont.value = "";
-          uiFont.style.fontFamily = "";
-          applyAppearance();
-        }
+        const patch: Partial<Config> = {};
+        if (config.uiFont === family) patch.uiFont = "";
+        if (config.uiFontCjk === family) patch.uiFontCjk = "";
+        if (!Object.keys(patch).length) return;
+        await patchConfig(patch);
+        applyAppearance();
+        settingsFontPickers.forEach((picker) => picker.sync());
       },
-      onChange: () => { if (fontMenu) renderFontOptions(uiFont.value); },
+      onChange: () => settingsFontPickers.forEach((picker) => void picker.refresh()),
     }).catch(() => {});
   }
   const density = document.querySelector<HTMLInputElement>("#density")!;
@@ -21029,15 +20892,15 @@ function setPanelGroupOpen(group: string, open: boolean, persist = true): void {
   if (!parent || !children) return;
   parent.setAttribute("aria-expanded", String(open));
   children.classList.toggle("open", open);
+  const hideChildren = !open && !section?.closest("#panel-nav.is-compact");
+  if (hideChildren && children.contains(document.activeElement)) parent.focus();
+  children.inert = hideChildren;
   if (persist) {
     const state = readPanelGroupState();
     state[group] = open;
     try {
       localStorage.setItem(PANEL_GROUP_STORE, JSON.stringify(state));
     } catch { /* private mode: expand still works for this session */ }
-  }
-  if (!open && section?.contains(document.activeElement)) {
-    parent.focus();
   }
   requestAnimationFrame(() => {
     for (const pill of document.querySelectorAll<HTMLElement>(".tabs[data-pill-for], .set-pill")) {
@@ -21059,12 +20922,11 @@ function makePanelNavButton(
   button.dataset.settingsTab = id;
   button.dataset.navChild = "true";
   button.style.setProperty("--i", String(index));
-  button.dataset.i18nTip = labelKey;
-  button.dataset.tip = t(labelKey);
+  button.dataset.i18nTitle = labelKey;
+  button.dataset.i18nAria = labelKey;
+  button.title = t(labelKey);
   button.setAttribute("aria-label", t(labelKey));
   button.setAttribute("aria-controls", blockId);
-  button.setAttribute("role", "treeitem");
-  button.setAttribute("aria-level", "2");
   button.innerHTML = uiIcon(iconName);
   const buttonLabel = document.createElement("span");
   buttonLabel.className = "panel-nav-label";
@@ -21120,7 +20982,6 @@ function activatePanelPage(pageId: string): void {
   document.querySelectorAll<HTMLButtonElement>("#panel-nav [data-settings-tab]").forEach((button) => {
     const active = button.dataset.settingsTab === pageId;
     button.classList.toggle("active", active);
-    button.setAttribute("aria-selected", String(active));
     button.setAttribute("aria-current", active ? "page" : "false");
   });
   const group = panelGroupForPage(pageId);
@@ -21178,20 +21039,18 @@ function buildPanelShell(): void {
   shell.id = "panel-shell";
   shell.className = "set-shell";
 
-  // Left rail doubles as the settings directory (cc-switch borrow): each
-  // page is an icon with a hover tip, and the auth center sits at the
-  // bottom behind a hairline like an account entry.
   const nav = document.createElement("nav");
   nav.id = "panel-nav";
   nav.className = "set-shell__nav";
+  nav.dataset.i18nAria = "settings.title";
+  nav.setAttribute("aria-label", t("settings.title"));
   const logo = document.createElement("span");
   logo.id = "panel-logo";
   logo.className = "app-logo";
   logo.innerHTML = `<img src="${paneLogo}" alt="Pane" />`;
   const pages = document.createElement("div");
+  pages.id = "panel-nav-pages";
   pages.className = "panel-nav-group";
-  pages.setAttribute("role", "tree");
-  pages.setAttribute("aria-label", t("settings.title"));
   const storedGroups = readPanelGroupState();
   for (const [group, groupLabelKey, members] of PANEL_GROUPS) {
     const section = document.createElement("div");
@@ -21201,17 +21060,15 @@ function buildPanelShell(): void {
     parent.type = "button";
     parent.className = "panel-nav-parent";
     parent.dataset.navGroup = group;
-    parent.dataset.i18nTip = groupLabelKey;
-    parent.setAttribute("role", "treeitem");
-    parent.setAttribute("aria-level", "1");
-    parent.setAttribute("aria-label", t(groupLabelKey));
     const open = storedGroups[group] ?? members.includes(activePanelPage);
     parent.setAttribute("aria-expanded", String(open));
-    parent.innerHTML = `<span class="panel-nav-parent-label">${escapeHtml(t(groupLabelKey))}</span>${uiIcon("caretDown")}`;
+    parent.setAttribute("aria-controls", `panel-nav-group-${group}`);
+    parent.innerHTML = `<span class="panel-nav-parent-label" data-i18n="${groupLabelKey}">${escapeHtml(t(groupLabelKey))}</span>${uiIcon("caretDown")}`;
     parent.addEventListener("click", () => {
       setPanelGroupOpen(group, parent.getAttribute("aria-expanded") !== "true");
     });
     const children = document.createElement("div");
+    children.id = `panel-nav-group-${group}`;
     children.className = `panel-nav-children${open ? " open" : ""}`;
     children.dataset.navChildren = group;
     const inner = document.createElement("div");
@@ -21236,8 +21093,9 @@ function buildPanelShell(): void {
   authItem.type = "button";
   authItem.className = "panel-nav-item";
   authItem.dataset.panelView = "auth";
-  authItem.dataset.i18nTip = "auth.title";
-  authItem.dataset.tip = t("auth.title");
+  authItem.dataset.i18nTitle = "auth.title";
+  authItem.dataset.i18nAria = "auth.title";
+  authItem.title = t("auth.title");
   authItem.setAttribute("aria-label", t("auth.title"));
   authItem.innerHTML = uiIcon("lockOpen");
   const authLabel = document.createElement("span");
@@ -21245,23 +21103,56 @@ function buildPanelShell(): void {
   authLabel.dataset.i18n = "auth.title";
   authLabel.textContent = t("auth.title");
   authItem.append(authLabel);
-  authItem.setAttribute("role", "treeitem");
-  authItem.setAttribute("aria-level", "1");
   authItem.addEventListener("click", () => setPanelView("auth"));
+  const railToggle = document.createElement("button");
+  railToggle.type = "button";
+  railToggle.className = "panel-nav-item panel-nav-toggle";
+  railToggle.setAttribute("aria-controls", pages.id);
+  railToggle.innerHTML = `${uiIcon("arrowLeft")}<span class="panel-nav-label"></span>`;
+  const toggleLabel = railToggle.querySelector<HTMLElement>(".panel-nav-label")!;
+
+  function setRailCompact(compact: boolean): void {
+    const focused = document.activeElement as HTMLElement | null;
+    const focusedGroup = focused?.closest<HTMLElement>(".panel-nav-section");
+    nav.classList.toggle("is-compact", compact);
+    for (const children of pages.querySelectorAll<HTMLElement>("[data-nav-children]")) {
+      const hidden = !compact && !children.classList.contains("open");
+      if (hidden && children.contains(focused ?? null)) {
+        focusedGroup?.querySelector<HTMLButtonElement>(".panel-nav-parent")?.focus();
+      }
+      children.inert = hidden;
+    }
+    if (compact && focused?.matches(".panel-nav-parent")) {
+      focusedGroup?.querySelector<HTMLButtonElement>(".panel-nav-child")?.focus();
+    }
+    const key = compact ? "settings.expandSidebar" : "settings.collapseSidebar";
+    railToggle.setAttribute("aria-expanded", String(!compact));
+    railToggle.setAttribute("aria-label", t(key));
+    railToggle.dataset.i18nAria = key;
+    railToggle.dataset.i18nTitle = key;
+    railToggle.title = t(key);
+    toggleLabel.dataset.i18n = key;
+    toggleLabel.textContent = t(key);
+  }
+  const narrowPanel = window.matchMedia("(max-width: 900px)");
+  setRailCompact(narrowPanel.matches);
+  narrowPanel.addEventListener("change", (event) => setRailCompact(event.matches));
+  railToggle.addEventListener("click", () => setRailCompact(!nav.classList.contains("is-compact")));
   nav.addEventListener("keydown", (event) => {
     const items = Array.from(
       nav.querySelectorAll<HTMLButtonElement>(
         ".panel-nav-parent,.panel-nav-child,[data-panel-view='auth']",
       ),
-    ).filter((item) => item.offsetParent !== null);
+    ).filter((item) => item.offsetParent !== null && !item.closest("[inert]"));
     const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (current < 0) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      if (!items.length) return;
       event.preventDefault();
       const delta = event.key === "ArrowDown" ? 1 : -1;
       items[(current + delta + items.length) % items.length]?.focus();
       return;
     }
+    if (nav.classList.contains("is-compact")) return;
     if (event.key === "ArrowRight") {
       const group = (document.activeElement as HTMLElement).dataset.navGroup;
       if (group) {
@@ -21280,7 +21171,7 @@ function buildPanelShell(): void {
       }
     }
   });
-  nav.append(logo, pages, spacer, separator, authItem);
+  nav.append(logo, pages, spacer, separator, authItem, railToggle);
 
   const main = document.createElement("div");
   main.id = "panel-main";
@@ -21456,9 +21347,7 @@ function buildPanelShell(): void {
   if (appearanceRow) appearanceRow.after(skinsRow);
   else generalCard.append(skinsRow);
   adoptControl("ui-font", "settings.font", "settings.fontTip");
-  adoptControl("ui-font-cjk", "settings.fontCjk", "settings.fontCjkTip", [
-    document.querySelector<HTMLElement>("#ui-font-cjk-list") as HTMLElement,
-  ].filter(Boolean));
+  adoptControl("ui-font-cjk", "settings.fontCjk", "settings.fontCjkTip");
   // Text size / code font / colorblind (#58-08): user preferences on top of
   // the window scale; none of them touches the global UI font choice.
   const textSizePill = pillControl<TextSize>(
@@ -21502,7 +21391,7 @@ function buildPanelShell(): void {
   };
   const fillCodeFonts = async () => {
     if (codeFontList.childElementCount) return;
-    await ensureSystemFonts();
+    const installed = await settingsFontFamilies();
     const families = new Set([
       "Cascadia Code",
       "Cascadia Mono",
@@ -21510,7 +21399,7 @@ function buildPanelShell(): void {
       "JetBrains Mono",
       "Fira Code",
       "Courier New",
-      ...(systemFontFamilies ?? []),
+      ...installed,
     ]);
     for (const family of families) {
       const option = document.createElement("option");
@@ -24955,7 +24844,7 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
   void listen("font-packs-updated", () => {
     void loadFontPacks().then(() => {
       applyAppearance();
-      if (fontMenu) renderFontOptions(document.querySelector<HTMLInputElement>("#ui-font")?.value ?? "");
+      settingsFontPickers.forEach((picker) => void picker.refresh());
     }).catch(() => {});
   });
 
@@ -25075,7 +24964,7 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
     applyCodeFont();
     syncAppearanceSettingsControls();
   });
-  void listen("popover-shown", () => {
+  const popoverShown = listen("popover-shown", () => {
     void checkForUpdate();
     // Land back on the surface the popover was dismissed on: copying an API
     // key in another window and coming back should not cost the user their
@@ -25139,7 +25028,12 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
     // manual picker in Settings remains available.
     void refreshSourceProbes();
     scheduleAutoRefresh();
-    void paintCachedSnapshots();
+    await paintCachedSnapshots();
+    // The hidden WebView throttles animation frames. Build and lay out the
+    // dashboard directly so the native window can reveal it on first open.
+    renderDashboard();
+    document.querySelector(".popover")?.getBoundingClientRect();
+    void popoverShown.then(() => invoke("popover_ui_ready")).catch(console.error);
     void refresh(true, false, false, true).finally(() => {
       // refresh() can queue its paint for the next animation frame. The
       // tour must discover anchors after that paint, including first boot.

@@ -249,6 +249,7 @@ jobs:
               section = "\n".join(
                   l for l in section.splitlines() if l != headline_raw
               ).strip()
+          section = re.sub(r"^### (新增|变更|修复)$", r"## \1", section, flags=re.M)
 
           def mb(path):
               return f"{os.path.getsize(path) / 1048576:.1f} MB"
@@ -326,7 +327,8 @@ jobs:
       # Previews never reach package managers or the CN mirror: both exist
       # to serve stable users.
       - name: Dispatch winget publish
-        if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-')
+        # v0.13.2 is submitted through the existing winget-pkgs#463652.
+        if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-') && github.ref_name != 'v0.13.2'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
