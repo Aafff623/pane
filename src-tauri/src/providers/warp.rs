@@ -124,7 +124,7 @@ fn parse_usage(doc: &Value) -> Result<Snapshot, String> {
                 (used / limit * 100.0).clamp(0.0, 100.0),
                 Some(format!("{used:.0} of {limit:.0} credits used")),
             )
-            .with_reset(resets_at, None),
+            .with_reset(resets_at, resets_at.map(|_| 30 * 86_400_000)),
         );
     }
 

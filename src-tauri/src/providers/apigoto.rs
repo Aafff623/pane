@@ -263,15 +263,17 @@ fn parse_snapshot(doc: &Value) -> Result<Snapshot, String> {
     if detail.is_empty() {
         detail = format!("{used:.0} / {limit:.0} credits");
     }
+    let mut plan_value = plan.clone().unwrap_or_else(|| "subscription".into());
+    if let Some(expiry) = expiry_ms.and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis) {
+        plan_value.push_str(&format!(" · {}", expiry.format("%Y-%m-%d")));
+    }
     let metrics = vec![
         // reset = subscription expiry (the metric's own death), NOT a
         // window reset — the anchor-rolling window intentionally exposes
         // no reset instant (official docs).
-        Metric::progress("Credits", pct, Some(detail)).with_reset(expiry_ms, None),
-        Metric::text(
-            "Plan",
-            plan.clone().unwrap_or_else(|| "subscription".into()),
-        ),
+        Metric::progress("Credits", pct, Some(detail))
+            .with_reset(None, (window_sec > 0.0).then_some((window_sec * 1000.0) as i64)),
+        Metric::text("Plan", plan_value).with_reset(expiry_ms, None),
     ];
     Ok(Snapshot::ok(ID, NAME, plan, metrics))
 }
@@ -303,10 +305,11 @@ mod tests {
         assert_eq!(credits.used_percent, Some(0.0));
         assert!(credits.detail.as_deref().unwrap().contains("$3.72"));
         assert!(credits.detail.as_deref().unwrap().contains("7d window"));
-        // Reset = subscription expiry (far future here), not a window roll.
-        assert!(credits.resets_at.is_some());
+        assert_eq!(credits.resets_at, None);
+        assert_eq!(credits.period_ms, Some(7 * 86_400_000));
         assert_eq!(snap.metrics[1].label, "Plan");
-        assert_eq!(snap.metrics[1].value.as_deref(), Some("RouterCode Free"));
+        assert!(snap.metrics[1].resets_at.is_some());
+        assert_eq!(snap.metrics[1].value.as_deref(), Some("RouterCode Free · 2999-11-03"));
     }
 
     #[test]
@@ -320,6 +323,7 @@ mod tests {
         let snap = parse_snapshot(&doc).expect("parse");
         let credits = &snap.metrics[0];
         assert!((credits.used_percent.unwrap() - 24.0).abs() < 0.001);
+        assert_eq!(credits.period_ms, Some(30 * 86_400_000));
         assert!(credits.detail.as_deref().unwrap().contains("30d window"));
     }
 

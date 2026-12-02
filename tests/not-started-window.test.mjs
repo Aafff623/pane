@@ -40,10 +40,15 @@ test('every countdown surface reads the one flag instead of re-deciding', () => 
   for (const surface of ['nearestResetSeconds', 'formatHoverReset', 'extractOverviewQuota']) {
     assert.match(fn(surface), /metricNotStarted|notStarted/, `${surface} must consult the shared flag`);
   }
-  // The overview ring, the collapsed badge and the summary line all branch on
-  // quota.notStarted, and the live-countdown hook stays off untouched rows.
+  // The overview card summary supplies the ticker timestamp to both layouts.
   const matches = source.match(/quota\.notStarted/g) || [];
-  assert.ok(matches.length >= 3, `expected the quota flag at ring/badge/summary, saw ${matches.length}`);
-  assert.match(source, /!quota\.notStarted \? ` data-reset-at=/,
-    'the countdown ticker must not attach to an untouched window');
+  assert.ok(matches.length >= 3, `expected the quota flag at hover/summary/reset list, saw ${matches.length}`);
+  const ctx = vm.createContext({t: (key) => key, fmtDuration: () => 'countdown'});
+  vm.runInContext(fn('overviewCardHint'), ctx);
+  const quota = {status: 'ok', resetsAt: Date.now() + 3_600_000};
+  const untouched = ctx.overviewCardHint({}, {...quota, notStarted: true}, null, null);
+  assert.equal(untouched.text, 'card.notStarted');
+  assert.equal(untouched.resetAt, undefined, 'the countdown ticker must not attach to an untouched window');
+  assert.equal(ctx.overviewCardHint({}, quota, null, null).resetAt, quota.resetsAt);
+  assert.equal((source.match(/hint\.resetAt \? ` data-reset-at=/g) || []).length, 2);
 });

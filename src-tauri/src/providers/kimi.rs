@@ -285,11 +285,8 @@ async fn fetch_oauth(path: &Path) -> Result<Snapshot, OAuthFailure> {
 }
 
 /// Plan usages plus, when wanted, the Moonshot wallet rows in parallel.
-/// The monthly-limit probe rides the same parallel batch — the usages
-/// endpoint never reports the monthly cap, it only surfaces as an error
-/// when a real request hits it. No Moonshot key, or Moonshot switched
-/// off → Session + Weekly (+ Monthly) only. Disabled Moonshot must not be
-/// contacted through this folded card.
+/// Older plans omit the monthly window; keep their limit-reached probe.
+/// A disabled Moonshot wallet is not contacted through this folded card.
 async fn fetch_usages_wallet_monthly(
     access: &str,
     include_wallet: bool,
@@ -298,17 +295,16 @@ async fn fetch_usages_wallet_monthly(
     Result<Vec<Metric>, String>,
     Option<Metric>,
 ) {
-    if include_wallet && super::moonshot::wallet_wanted() {
-        let (usages, api, monthly) = tokio::join!(
-            fetch_usages(access),
-            super::moonshot::api_rows(),
-            monthly_limit_row(access),
-        );
-        (usages, api, monthly)
+    let (usages, api) = if include_wallet && super::moonshot::wallet_wanted() {
+        tokio::join!(fetch_usages(access), super::moonshot::api_rows())
     } else {
-        let (usages, monthly) = tokio::join!(fetch_usages(access), monthly_limit_row(access));
-        (usages, Ok(Vec::new()), monthly)
-    }
+        (fetch_usages(access).await, Ok(Vec::new()))
+    };
+    let monthly = match &usages {
+        Ok(doc) if reported_monthly(doc).is_none() => monthly_limit_row(access).await,
+        _ => None,
+    };
+    (usages, api, monthly)
 }
 
 fn merge_wallet_rows(snap: &mut Snapshot, api: Result<Vec<Metric>, String>) {
@@ -770,22 +766,25 @@ fn parse_snapshot(doc: &Value) -> Result<Snapshot, String> {
     let mut weekly_limit = None;
 
     // Session = rolling 5-hour window (duration 300 TIME_UNIT_MINUTE).
-    for entry in doc.get("limits").and_then(Value::as_array).unwrap_or(&vec![]) {
-        if !is_session_window(entry) {
-            continue;
-        }
-        let node = entry.get("detail").unwrap_or(entry);
-        if let Some(m) = progress_from("Session", node, SESSION_MS) {
-            metrics.push(m);
-            break;
-        }
+    let session = reported_window(doc, &["limit_5h", "limit5h"], "Session", SESSION_MS).or_else(|| {
+        doc.get("limits").and_then(Value::as_array)?.iter()
+            .filter(|entry| is_session_window(entry))
+            .find_map(|entry| progress_from("Session", entry.get("detail").unwrap_or(entry), SESSION_MS))
+    });
+    if let Some(row) = session {
+        metrics.push(row);
     }
 
     if let Some(usage) = doc.get("usage") {
         weekly_limit = json_f64(usage.get("limit"));
-        if let Some(m) = progress_from("Weekly", usage, WEEK_MS) {
-            metrics.push(m);
-        }
+    }
+    let weekly = reported_window(doc, &["limit_7d", "limit7d"], "Weekly", WEEK_MS)
+        .or_else(|| progress_from("Weekly", doc.get("usage")?, WEEK_MS));
+    if let Some(row) = weekly {
+        metrics.push(row);
+    }
+    if let Some(row) = reported_monthly(doc) {
+        metrics.push(row);
     }
 
     if metrics.is_empty() {
@@ -795,6 +794,27 @@ fn parse_snapshot(doc: &Value) -> Result<Snapshot, String> {
     // the product rather than leaving the plan blank.
     let plan = plan_from_doc(doc, weekly_limit).or_else(|| Some("Kimi Coding".into()));
     Ok(Snapshot::ok(ID, NAME, plan, metrics))
+}
+
+fn reported_monthly(doc: &Value) -> Option<Metric> {
+    reported_window(doc, &["limit_month_total", "monthTotal"], "Monthly", MONTH_MS)
+        .or_else(|| reported_window(doc, &["limit_month_code", "monthCode"], "Monthly", MONTH_MS))
+}
+
+fn reported_window(doc: &Value, keys: &[&str], label: &str, period: i64) -> Option<Metric> {
+    let sources = [doc.get("usages"), doc.pointer("/data/quota/usages"), doc.pointer("/data/usages")];
+    for source in sources.into_iter().flatten() {
+        for key in keys {
+            let Some(window) = source.get(key) else { continue };
+            let Some(ratio) = json_f64(window.get("used_ratio").or_else(|| window.get("usedRatio")))
+                .filter(|value| (0.0..=1.0).contains(value)) else { continue };
+            let reset = parse_reset(window.get("reset_at").or_else(|| window.get("resetAt")));
+            let used = ratio * 100.0;
+            let detail = (used >= 99.5).then(|| super::exhaustion_detail(label, reset));
+            return Some(Metric::progress(label, used, detail).with_reset(reset, Some(period)));
+        }
+    }
+    None
 }
 
 fn progress_from(label: &str, node: &Value, period_ms: i64) -> Option<Metric> {
@@ -1002,6 +1022,21 @@ mod tests {
         assert!((snap.metrics[1].used_percent.unwrap() - 26.0).abs() < 0.01);
         // No membership.level in the payload → product-name fallback.
         assert_eq!(snap.plan.as_deref(), Some("Kimi Coding"));
+    }
+
+    #[test]
+    fn current_usage_response_reports_the_month_before_a_limit_is_hit() {
+        let doc = json!({"usages": {
+            "limit_5h": {"used_ratio": 0.03},
+            "limit_month_total": {"used_ratio": 0.42, "reset_at": "2026-12-27T00:00:00Z"},
+            "limit_month_code": {"used_ratio": 0.91}
+        }});
+        let snap = parse_snapshot(&doc).unwrap();
+        assert_eq!(labels(&snap.metrics), ["Session", "Monthly"]);
+        assert_eq!(snap.metrics[1].used_percent, Some(42.0));
+        assert!(snap.metrics[1].resets_at.is_some());
+        let old = json!({"data":{"quota":{"usages":{"monthCode":{"usedRatio":0.6}}}}});
+        assert_eq!(parse_snapshot(&old).unwrap().metrics[0].used_percent, Some(60.0));
     }
 
     #[test]

@@ -1357,7 +1357,7 @@ fn last_ok() -> &'static Mutex<HashMap<String, CachedSnap>> {
         let cache_file = providers::config_dir().join("last_snapshots.json");
         let loaded = std::fs::read_to_string(&cache_file)
             .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .and_then(|raw| snapshot_store::decode_cached_snapshots(&raw).ok())
             .unwrap_or_default();
         Mutex::new(loaded)
     })
@@ -2124,11 +2124,21 @@ fn keyvault_v3_reset_unlock_code(
 }
 
 #[tauri::command]
-fn keyvault_unlock(password: String) -> Result<keyvault::VaultStatus, String> {
-    let status = keyvault::unlock(&password)?;
-    // Newly readable keys change what the MCP/search cards can query.
-    providers::searchquota::invalidate_all();
-    Ok(status)
+async fn keyvault_unlock(password: String) -> Result<keyvault::VaultStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = keyvault::unlock(&password)?;
+        providers::searchquota::invalidate_all();
+        Ok(status)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn keyvault_unlock_with_answers(answers: Vec<(String, String)>) -> Result<keyvault::VaultStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = keyvault::unlock_with_recovery_answers(&answers)?;
+        providers::searchquota::invalidate_all();
+        Ok(status)
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2146,6 +2156,15 @@ fn keyvault_reveal(id: String) -> Result<String, String> {
 #[tauri::command]
 fn keyvault_set_note(id: String, note: String) -> Result<Vec<keyvault::VaultRow>, String> {
     keyvault::set_note(&id, &note)
+}
+
+#[tauri::command]
+fn keyvault_rename(id: String, label: String) -> Result<Vec<keyvault::VaultRow>, String> {
+    let rows = keyvault::rename_key(&id, &label)?;
+    if let Some(row) = rows.iter().find(|row| row.id == id) {
+        providers::searchquota::invalidate_service(&row.service);
+    }
+    Ok(rows)
 }
 
 /// Called by the UI. Refreshes every enabled provider at the same time and
@@ -3235,18 +3254,12 @@ fn spawn_auto_refresh(app: tauri::AppHandle) {
 /// Everything is marked stale; the first live fetch replaces it.
 #[tauri::command]
 fn cached_usage() -> Vec<providers::Snapshot> {
-    #[derive(serde::Deserialize)]
-    struct CachedSnap {
-        at: i64,
-        snap: providers::Snapshot,
-    }
     const MAX_STALE_MS: i64 = SNAPSHOT_CACHE_MS;
     let Ok(raw) = std::fs::read_to_string(providers::config_dir().join("last_snapshots.json"))
     else {
         return Vec::new();
     };
-    let Ok(map) = serde_json::from_str::<std::collections::HashMap<String, CachedSnap>>(&raw)
-    else {
+    let Ok(map) = snapshot_store::decode_cached_snapshots(&raw) else {
         return Vec::new();
     };
 
@@ -5087,9 +5100,11 @@ pub fn run() {
             keyvault_v3_disable_recovery_code,
             keyvault_v3_reset_unlock_code,
             keyvault_unlock,
+            keyvault_unlock_with_answers,
             keyvault_lock,
             keyvault_reveal,
             keyvault_set_note,
+            keyvault_rename,
             fetch_usage,
             refresh_provider,
             test_provider,

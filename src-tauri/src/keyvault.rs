@@ -149,6 +149,7 @@ struct RecoverySection {
 /// the window → cooldown. Answers are human words, not passwords — guessing
 /// "apple" must not be free.
 static RECOVERY_FAILS: Mutex<Option<(u32, std::time::Instant)>> = Mutex::new(None);
+static RECOVERY_ATTEMPT: Mutex<()> = Mutex::new(());
 
 fn recovery_cooldown_remaining() -> Option<std::time::Duration> {
     let g = RECOVERY_FAILS.lock().ok()?;
@@ -165,8 +166,29 @@ fn recovery_cooldown_remaining() -> Option<std::time::Duration> {
 fn note_recovery_failure() {
     if let Ok(mut g) = RECOVERY_FAILS.lock() {
         let entry = g.get_or_insert_with(|| (0, std::time::Instant::now()));
+        if entry.1.elapsed() >= RECOVERY_COOLDOWN {
+            *entry = (0, std::time::Instant::now());
+        }
         entry.0 += 1;
+        if entry.0 == RECOVERY_FAIL_LIMIT {
+            entry.1 = std::time::Instant::now();
+        }
     }
+}
+
+fn with_recovery_attempt<T>(attempt: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let _attempt = RECOVERY_ATTEMPT.lock().map_err(|_| "recovery is unavailable")?;
+    if let Some(left) = recovery_cooldown_remaining() {
+        let mins = left.as_secs().div_ceil(60).max(1);
+        return Err(format!("too many wrong attempts — try again in {mins} min"));
+    }
+    let result = attempt();
+    if result.is_ok() {
+        clear_recovery_failures();
+    } else {
+        note_recovery_failure();
+    }
+    result
 }
 
 fn clear_recovery_failures() {
@@ -305,10 +327,18 @@ fn set_recovery_at(
 
 /// The challenge surface: (id, question) pairs, readable while locked.
 pub fn recovery_questions() -> Vec<(String, String)> {
-    match read_store_from(&vault_path()) {
+    recovery_questions_at(&vault_path())
+}
+
+fn recovery_questions_at(path: &Path) -> Vec<(String, String)> {
+    match read_store_from(path) {
         ReadStore::SealedV2(file) => file
             .recovery
             .map(|r| r.questions.into_iter().map(|q| (q.id, q.question)).collect())
+            .unwrap_or_default(),
+        ReadStore::SealedV3(file) => file
+            .questions
+            .map(|r| r.shares.into_iter().map(|q| (q.id, q.question)).collect())
             .unwrap_or_default(),
         _ => Vec::new(),
     }
@@ -340,10 +370,10 @@ fn rotate_recovery_master(
 /// (re-sealing the whole vault). Never returns the old password to the
 /// caller — the frontend only learns success/failure.
 pub fn recovery_reset(answers: &[String], new_password: &str) -> Result<VaultStatus, String> {
-    if let Some(left) = recovery_cooldown_remaining() {
-        let mins = (left.as_secs() / 60).max(1);
-        return Err(format!("too many wrong attempts — try again in {mins} min"));
-    }
+    with_recovery_attempt(|| reset_password_v2(answers, new_password))
+}
+
+fn reset_password_v2(answers: &[String], new_password: &str) -> Result<VaultStatus, String> {
     let path = vault_path();
     let ReadStore::SealedV2(file) = read_store_from(&path) else {
         return Err("the v2 forgot-password flow needs a v2 vault (v3 has its own reset)".into());
@@ -351,22 +381,14 @@ pub fn recovery_reset(answers: &[String], new_password: &str) -> Result<VaultSta
     let Some(recovery) = file.recovery.as_ref() else {
         return Err("no recovery questions are set".into());
     };
-    let master = match try_recovery(recovery, answers) {
-        Ok(master) => master,
-        Err(e) => {
-            note_recovery_failure();
-            return Err(e);
-        }
-    };
+    let master = try_recovery(recovery, answers)?;
 
     // change_password in one step, with the recovered password as the old
     // one — the caller never sees the old password, only success/failure.
     let old_vault_key = derive_key(master.trim(), &file.kdf)?;
     open(&old_vault_key, &file.canary_nonce_b64, &file.canary_b64)?;
     let entries = open_all_from(&file, &old_vault_key)?;
-    let status = seal_and_store(&path, new_password, &entries, file.recovery.clone().map(|r| (r, old_vault_key)))?;
-    clear_recovery_failures();
-    Ok(status)
+    seal_and_store(&path, new_password, &entries, file.recovery.clone().map(|r| (r, old_vault_key)))
 }
 
 /// Like [`open_all`] but with an explicit key (recovery must not depend on
@@ -1070,6 +1092,34 @@ pub fn unlock(password: &str) -> Result<VaultStatus, String> {
     }
 }
 
+/// Answer-based unlock opens the same session as a password without changing the vault file.
+pub fn unlock_with_recovery_answers(answers: &[(String, String)]) -> Result<VaultStatus, String> {
+    unlock_with_recovery_answers_at(&vault_path(), answers)
+}
+
+fn unlock_with_recovery_answers_at(path: &Path, answers: &[(String, String)]) -> Result<VaultStatus, String> {
+    with_recovery_attempt(|| {
+        let store = read_store_from(path);
+        let verified = match &store {
+            ReadStore::SealedV3(file) => crate::keyvault_v3::unlock_with_questions(file, answers),
+            ReadStore::SealedV2(file) => (|| {
+                let recovery = file.recovery.as_ref().ok_or("no recovery questions are set")?;
+                let ordered = recovery.questions.iter().map(|question| {
+                    answers.iter().find(|(id, _)| *id == question.id)
+                        .map(|(_, value)| value.clone()).ok_or("answer every question")
+                }).collect::<Result<Vec<_>, _>>()?;
+                let password = try_recovery(recovery, &ordered)?;
+                let key = derive_key(password.trim(), &file.kdf)?;
+                open(&key, &file.canary_nonce_b64, &file.canary_b64)?;
+                Ok(key)
+            })(),
+            other => return Err(problem_err(other).unwrap_or_else(|| "no recovery questions are set".into())),
+        }.map_err(|_| "recovery answers did not unlock the vault".to_string())?;
+        set_session_key(verified);
+        Ok(status_of(&store))
+    })
+}
+
 pub fn lock() -> VaultStatus {
     if let Ok(mut g) = SESSION_KEY.lock() {
         if let Some(mut key) = g.take() {
@@ -1172,20 +1222,7 @@ pub fn reset_unlock_code_v3(
     recovery_code: Option<&str>,
     new_code: &str,
 ) -> Result<VaultStatus, String> {
-    if let Some(left) = recovery_cooldown_remaining() {
-        let mins = (left.as_secs() / 60).max(1);
-        return Err(format!("too many wrong attempts — try again in {mins} min"));
-    }
-    match reset_unlock_code_v3_at(&vault_path(), answers, recovery_code, new_code) {
-        Ok(st) => {
-            clear_recovery_failures();
-            Ok(st)
-        }
-        Err(e) => {
-            note_recovery_failure();
-            Err(e)
-        }
-    }
+    with_recovery_attempt(|| reset_unlock_code_v3_at(&vault_path(), answers, recovery_code, new_code))
 }
 
 /// Lift a recovery code out of user input: the whole string when it folds
@@ -1399,29 +1436,44 @@ pub fn remove(id: &str) -> Result<Vec<VaultRow>, String> {
 /// v1/v2 notes are metadata and editable while locked; v3 notes are sealed
 /// payload, so an unlocked session is required and the manifest is re-MAC'd.
 pub fn set_note(id: &str, note: &str) -> Result<Vec<VaultRow>, String> {
-    let path = vault_path();
-    match read_store_from(&path) {
+    edit_key_metadata_at(&vault_path(), id, None, Some(note.trim()))
+}
+
+pub fn rename_key(id: &str, label: &str) -> Result<Vec<VaultRow>, String> {
+    if crate::search_keys::service_of(id).is_some() {
+        crate::search_keys::rename(id, label)?;
+        return list();
+    }
+    edit_key_metadata_at(&vault_path(), id, Some(label.trim()), None)
+}
+
+fn edit_key_metadata_at(path: &Path, id: &str, label: Option<&str>, note: Option<&str>) -> Result<Vec<VaultRow>, String> {
+    let edit = |current_label: &mut String, current_note: &mut String| {
+        if let Some(label) = label { *current_label = label.to_string(); }
+        if let Some(note) = note { *current_note = note.to_string(); }
+    };
+    match read_store_from(path) {
         ReadStore::Missing => Err("no such key".into()),
         ReadStore::LegacyV1(mut entries) => {
             let Some(e) = entries.iter_mut().find(|e| e.id == id) else {
                 return Err("no such key".into());
             };
-            e.note = note.trim().to_string();
-            save_plain_to(&path, &entries)?;
+            edit(&mut e.label, &mut e.note);
+            save_plain_to(path, &entries)?;
             Ok(entries.into_iter().map(row_from_plain).collect())
         }
         ReadStore::SealedV2(mut file) => {
             let Some(e) = file.entries.iter_mut().find(|e| e.id == id) else {
                 return Err("no such key".into());
             };
-            e.note = note.trim().to_string();
-            save_sealed_to(&path, &file)?;
+            edit(&mut e.label, &mut e.note);
+            save_sealed_to(path, &file)?;
             Ok(file.entries.iter().map(row_from_sealed).collect())
         }
         ReadStore::SealedV3(mut file) => {
             let dek = v3_session_for(&file).ok_or_else(|| ERR_LOCKED.to_string())?;
-            update_v3_entry(&mut file, &dek, id, None, Some(note.trim()))?;
-            save_v3_to(&path, &file)?;
+            update_v3_entry(&mut file, &dek, id, label, note)?;
+            save_v3_to(path, &file)?;
             rows_from_v3(&file, Some(&dek))
         }
         other => Err(problem_err(&other).unwrap_or_else(|| "no such key".into())),
@@ -1434,7 +1486,11 @@ pub fn reveal(id: &str) -> Result<String, String> {
     if crate::search_keys::service_of(id).is_some() {
         return crate::search_keys::reveal(id);
     }
-    match read_store_from(&vault_path()) {
+    reveal_at(&vault_path(), id)
+}
+
+fn reveal_at(path: &Path, id: &str) -> Result<String, String> {
+    match read_store_from(path) {
         ReadStore::Missing => Err("no such key".into()),
         ReadStore::LegacyV1(entries) => entries
             .into_iter()
@@ -1837,6 +1893,56 @@ mod tests {
     // These drive the *_at functions so nothing touches the real config
     // dir; session side effects (the global unlock state) are irrelevant to
     // the assertions below, which check FILE semantics only.
+
+    #[test]
+    fn recovery_answers_unlock_a_saved_key_without_resetting_the_password() {
+        let path = temp_vault("answer-unlock-session");
+        let questions_and_answers = v3_qa3();
+        let (file, _) = crate::keyvault_v3::init_vault(
+            "synthetic-unlock-code",
+            &[crate::keyvault_v3::PlainEntry {
+                id: "fixture-key".into(), service: "fixture".into(), label: "Fixture".into(),
+                key: "synthetic-fixture-secret".into(), note: String::new(), created_at: 1,
+            }],
+            Some(&questions_and_answers),
+        ).unwrap();
+        save_v3_to(&path, &file).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let questions = recovery_questions_at(&path);
+        assert_eq!(questions.len(), 3);
+        assert_eq!(questions[0].1, questions_and_answers[0].0);
+        assert!(reveal_at(&path, "fixture-key").unwrap_err().contains("locked"));
+
+        let answers = vec![
+            (questions[2].0.clone(), questions_and_answers[2].1.clone()),
+            (questions[1].0.clone(), "an intentionally wrong answer".into()),
+            (questions[0].0.clone(), questions_and_answers[0].1.clone()),
+        ];
+        assert!(unlock_with_recovery_answers_at(&path, &answers[..2]).is_err());
+        assert!(reveal_at(&path, "fixture-key").is_err());
+        assert!(unlock_with_recovery_answers_at(&path, &answers).unwrap().unlocked);
+        assert_eq!(reveal_at(&path, "fixture-key").unwrap(), "synthetic-fixture-secret");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        SESSION_KEY.lock().unwrap().take();
+        assert!(reveal_at(&path, "fixture-key").is_err());
+    }
+
+    #[test]
+    fn version_two_answer_unlock_requires_every_saved_question() {
+        let path = temp_vault("legacy-answer-unlock");
+        let master = "synthetic-legacy-master";
+        seal_and_store(&path, master, &[], None).unwrap();
+        set_recovery_at(&path, master, &questions_2()).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        SESSION_KEY.lock().unwrap().take();
+        let questions = recovery_questions_at(&path);
+        let answers: Vec<_> = questions.into_iter().zip(questions_2()).rev()
+            .map(|((id, _), (_, answer))| (id, answer)).collect();
+        assert!(unlock_with_recovery_answers_at(&path, &answers[..1]).is_err());
+        assert!(unlock_with_recovery_answers_at(&path, &answers).unwrap().unlocked);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        SESSION_KEY.lock().unwrap().take();
+    }
 
     #[test]
     fn set_password_on_missing_creates_v3() {

@@ -107,11 +107,12 @@ fn key_limit_metric(data: &Value) -> Option<Metric> {
         .get("limit_remaining")
         .and_then(Value::as_f64)
         .filter(|n| n.is_finite() && *n >= 0.0);
-    let usage_field = match data.get("limit_reset").and_then(Value::as_str) {
-        None => "usage",
-        Some("daily") => "usage_daily",
-        Some("weekly") => "usage_weekly",
-        Some("monthly") => "usage_monthly",
+    const DAY_MS: i64 = 86_400_000;
+    let (usage_field, period) = match data.get("limit_reset").and_then(Value::as_str) {
+        None => ("usage", None),
+        Some("daily") => ("usage_daily", Some(DAY_MS)),
+        Some("weekly") => ("usage_weekly", Some(7 * DAY_MS)),
+        Some("monthly") => ("usage_monthly", Some(30 * DAY_MS)),
         Some(_) => return None,
     };
     let used = remaining
@@ -126,7 +127,7 @@ fn key_limit_metric(data: &Value) -> Option<Metric> {
         "Key limit",
         used / limit * 100.0,
         Some(format!("${used:.2} of ${limit:.2}")),
-    ))
+    ).with_reset(None, period))
 }
 
 #[cfg(test)]
@@ -147,7 +148,9 @@ mod tests {
     fn key_limit_uses_current_window_not_lifetime_usage() {
         let doc =
             json!({"limit": 100, "limit_reset": "monthly", "usage": 5000, "usage_monthly": 20});
-        assert_eq!(key_limit_metric(&doc).unwrap().used_percent, Some(20.0));
+        let monthly = key_limit_metric(&doc).unwrap();
+        assert_eq!(monthly.used_percent, Some(20.0));
+        assert_eq!(monthly.period_ms, Some(30 * 86_400_000));
         assert!(
             key_limit_metric(&json!({"limit":100, "limit_reset":"monthly", "usage":5000}))
                 .is_none()

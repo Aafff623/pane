@@ -405,6 +405,7 @@ fn tavily_snapshot_from_results(
                 match u.limit.filter(|l| *l > 0.0) {
                     Some(limit) => metrics.push(
                         Metric::progress(&label, u.used / limit * 100.0, Some(detail))
+                            .with_reset(None, Some(30 * 86_400_000))
                             .with_usage(crate::usage_units::UsageUnit::Credits, u.key_used, u.key_limit)
                             .with_usage_scope(label.clone())
                             .with_available(true),
@@ -473,6 +474,7 @@ struct FirecrawlKeyUsage {
     remaining: f64,
     /// billing_period_end in epoch ms.
     reset: Option<i64>,
+    period: Option<i64>,
 }
 
 /// The balance includes grants/top-ups, while plan_credits is only the plan.
@@ -493,10 +495,16 @@ fn parse_firecrawl_usage(data: &Value) -> Result<FirecrawlKeyUsage, String> {
         .and_then(Value::as_str)
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.timestamp_millis());
+    let start = data.get("billing_period_start")
+        .and_then(Value::as_str)
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.timestamp_millis());
+    let period = reset.zip(start).map(|(end, start)| end - start).filter(|days| *days > 0);
     Ok(FirecrawlKeyUsage {
         plan,
         remaining,
         reset,
+        period,
     })
 }
 
@@ -515,15 +523,13 @@ fn firecrawl_key_metric(label: &str, usage: &FirecrawlKeyUsage) -> Metric {
         "剩余 {:.0} credits（套餐 {:.0}{extra}）{reset}",
         usage.remaining, usage.plan
     );
-    // The bar is the PLAN's consumed share. A balance above the plan means
-    // grants/top-ups are in play, which cannot make consumption negative, so
-    // those read as 0% used (the detail still shows the real balance).
-    let pct = if usage.plan > 0.0 {
-        ((usage.plan - usage.remaining).max(0.0) / usage.plan * 100.0).clamp(0.0, 100.0)
+    // A combined balance only proves the plan was used up when it hits zero.
+    let row = if usage.plan > 0.0 && usage.remaining == 0.0 {
+        Metric::progress(label, 100.0, Some(detail))
     } else {
-        0.0
+        Metric::text(label, detail)
     };
-    Metric::progress(label, pct, Some(detail)).with_reset(usage.reset, None)
+    row.with_reset(usage.reset, usage.period)
 }
 
 /// `GET /v1/team/credit-usage` preserves the total balance and billing end.
@@ -932,6 +938,7 @@ mod tests {
         assert_eq!(usage.remaining, 967.0);
         assert_eq!(usage.plan, 1000.0);
         assert!(usage.reset.is_some());
+        assert_eq!(usage.period, Some(30 * 86_400_000));
     }
 
     #[test]
@@ -958,11 +965,10 @@ mod tests {
             .unwrap()
             .contains("可能共享"));
         let row = &snap.metrics[1];
-        assert_eq!(row.kind, "progress");
-        // A balance above the plan (grants) reads as 0% used, never negative.
-        assert_eq!(row.used_percent, Some(0.0));
-        assert!(row.detail.as_deref().unwrap().contains("10890 credits"));
-        assert!(row.detail.as_deref().unwrap().contains("含额外额度"));
+        assert_eq!(row.kind, "text");
+        assert_eq!(row.used_percent, None);
+        assert!(row.value.as_deref().unwrap().contains("10890 credits"));
+        assert!(row.value.as_deref().unwrap().contains("含额外额度"));
         assert_eq!(row.resets_at, reset);
         assert_eq!(
             snap.metrics[2].detail.as_deref(),
@@ -972,16 +978,16 @@ mod tests {
     }
 
     #[test]
-    fn firecrawl_balance_bar_uses_the_plan_and_marks_extra_credits() {
+    fn firecrawl_nonzero_balance_does_not_reveal_plan_consumption() {
         let usage = parse_firecrawl_usage(&json!({"remaining_credits": 967, "plan_credits": 1000}))
             .unwrap();
         let snap = firecrawl_snapshot_from_results(vec![("key".into(), Ok(usage))]).unwrap();
-        // One key → exactly one row, a bar off the plan.
+        // One key → exactly one balance row.
         assert_eq!(snap.metrics.len(), 1);
-        assert_eq!(snap.metrics[0].kind, "progress");
-        assert!((snap.metrics[0].used_percent.unwrap() - 3.3).abs() < 0.1);
+        assert_eq!(snap.metrics[0].kind, "text");
+        assert_eq!(snap.metrics[0].used_percent, None);
         assert_eq!(
-            snap.metrics[0].detail.as_deref(),
+            snap.metrics[0].value.as_deref(),
             Some("剩余 967 credits（套餐 1000）")
         );
         assert!(parse_firecrawl_usage(&json!({"plan_credits": 1000})).is_err());

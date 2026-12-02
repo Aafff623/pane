@@ -146,24 +146,45 @@ fn metrics_from(spec: &ApiKeySpec, doc: &Value) -> Result<Vec<Metric>, String> {
     let used = number_at(doc, spec.used);
     let limit = number_at(doc, spec.limit);
     let remaining = number_at(doc, spec.remaining);
+    let period = (spec.reset_semantics == "monthly_inferred").then_some(30 * 86_400_000);
+    let reset = match spec.family {
+        "deepl" => doc.get("end_time").and_then(Value::as_str)
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .map(|end| end.timestamp_millis()),
+        _ => None,
+    };
     if let (Some(limit), Some(remaining)) = (limit, remaining) {
         let used = used.unwrap_or((limit - remaining).max(0.0));
         let percent = if limit > 0.0 { (used / limit) * 100.0 } else { 100.0 };
+        let mut detail = format!("{} of {} {} left", remaining, limit, spec.unit_text);
+        if spec.family == "serpapi" {
+            if let Some(date) = doc.get("plan_renewal_date").and_then(Value::as_str) {
+                detail.push_str(&format!(" · renews {date}"));
+            }
+        }
         return Ok(vec![Metric::progress(
             spec.label,
             percent,
-            Some(format!("{} of {} {} left", remaining, limit, spec.unit_text)),
+            Some(detail),
         )
-        .with_usage(spec.unit, used, Some(limit))]);
+        .with_usage(spec.unit, used, Some(limit))
+        .with_reset(reset, period)]);
     }
     if let (Some(used), Some(limit)) = (used, limit) {
+        // DeepL uses 10^12 for an uncapped account.
+        if spec.family == "deepl" && limit >= 1_000_000_000_000.0 {
+            return Ok(vec![Metric::text(spec.label, format!("{used} characters used"))
+                .with_usage(spec.unit, used, None)
+                .with_reset(reset, period)]);
+        }
         let percent = if limit > 0.0 { (used / limit) * 100.0 } else { 100.0 };
         return Ok(vec![Metric::progress(
             spec.label,
             percent,
             Some(format!("{} of {} {} used", used, limit, spec.unit_text)),
         )
-        .with_usage(spec.unit, used, Some(limit))]);
+        .with_usage(spec.unit, used, Some(limit))
+        .with_reset(reset, period)]);
     }
     if let Some(remaining) = remaining {
         return Ok(vec![Metric::text(
@@ -266,17 +287,26 @@ mod tests {
         assert_eq!(metrics[0].usage.as_ref().unwrap().unit, UsageUnit::Characters);
         assert_eq!(metrics[0].usage.as_ref().unwrap().used, 12345.0);
         assert_eq!(metrics[0].usage.as_ref().unwrap().total, Some(500000.0));
+        assert_eq!(metrics[0].period_ms, Some(30 * 86_400_000));
+        let unlimited = metrics_from(spec("deepl").unwrap(), &json!({
+            "character_count": 100,
+            "character_limit": 1_000_000_000_000i64
+        })).unwrap();
+        assert_eq!(unlimited[0].used_percent, None);
     }
 
     #[test]
     fn serpapi_derives_used_from_remaining() {
         let metrics = metrics_from(spec("serpapi").unwrap(), &json!({
             "searches_per_month": 100,
-            "plan_searches_left": "25"
+            "plan_searches_left": "25",
+            "plan_renewal_date": "2026-12-18"
         })).unwrap();
         assert_eq!(metrics[0].label, "Requests this month");
         assert_eq!(metrics[0].usage.as_ref().unwrap().used, 75.0);
         assert_eq!(metrics[0].usage.as_ref().unwrap().unit, UsageUnit::Requests);
+        assert_eq!(metrics[0].period_ms, Some(30 * 86_400_000));
+        assert!(metrics[0].detail.as_deref().unwrap().contains("2026-12-18"));
     }
 
     #[test]

@@ -41,13 +41,16 @@ pub async fn snapshot_with_login(login: crate::login_accounts::LoginAccount) -> 
 }
 
 pub(crate) fn login_card_name(login: &crate::login_accounts::LoginAccount) -> String {
-    if !login.label.trim().is_empty() {
-        return login.label.clone();
+    let label = if !login.label.trim().is_empty() {
+        login.label.trim()
+    } else {
+        login.email.trim()
+    };
+    if label.is_empty() {
+        format!("Windsurf @{}", &login.account_id[..login.account_id.len().min(12)])
+    } else {
+        format!("Windsurf — {label}")
     }
-    if !login.email.trim().is_empty() {
-        return format!("Windsurf — {}", login.email);
-    }
-    format!("Windsurf @{}", &login.account_id[..login.account_id.len().min(12)])
 }
 
 async fn fetch_with_login(login: &crate::login_accounts::LoginAccount) -> Result<Snapshot, String> {

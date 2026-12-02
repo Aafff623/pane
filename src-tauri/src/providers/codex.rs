@@ -185,6 +185,23 @@ pub fn default_account_info() -> Option<(String, Option<String>)> {
     dir_identity(&default_home())
 }
 
+/// Auth-center profile from the same official credential file as the identity.
+pub(crate) fn default_account_profile() -> Option<(String, Option<String>, Option<String>)> {
+    let doc = read_auth(&default_home())?;
+    let (id, email) = identity_from(&doc)?;
+    let avatar = doc.pointer("/tokens/id_token").and_then(Value::as_str)
+        .and_then(profile_picture);
+    Some((id, email, avatar))
+}
+
+pub(crate) fn profile_picture(id_token: &str) -> Option<String> {
+    let claims = jwt_claims(id_token)?;
+    claims.get("picture")
+        .or_else(|| claims.pointer("/https:~1~1api.openai.com~1profile/picture"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 /// Pure local probe for the Customize gear panel (existence only, no
 /// network): which Codex CLI sign-in this machine already has.
 pub fn local_credential_hint() -> Option<String> {
@@ -237,14 +254,20 @@ pub async fn snapshot_with_login(login: crate::codex_accounts::CodexLogin) -> Sn
     }
 }
 
+/// Account cards always carry the provider name: the label or email is a
+/// suffix, never the whole title. The bare family card keeps "Codex"; an
+/// account's identity belongs to its tab, rows and hover tip.
 pub(crate) fn login_card_name(login: &crate::codex_accounts::CodexLogin) -> String {
-    if !login.label.trim().is_empty() {
-        return login.label.clone();
+    let label = if !login.label.trim().is_empty() {
+        login.label.trim()
+    } else {
+        login.email.trim()
+    };
+    if label.is_empty() {
+        format!("Codex @{}", crate::codex_accounts::hash8(&login.account_id))
+    } else {
+        format!("Codex — {label}")
     }
-    if !login.email.trim().is_empty() {
-        return format!("Codex — {}", login.email);
-    }
-    format!("Codex @{}", crate::codex_accounts::hash8(&login.account_id))
 }
 
 /// Resolve (and if needed refresh) a stored login under the shared
@@ -713,9 +736,31 @@ fn credits_balance(usage: &Value) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{credits_balance, identity_from, openai_provenance};
+    use super::{credits_balance, identity_from, login_card_name, openai_provenance};
     use base64::Engine;
     use serde_json::json;
+
+    #[test]
+    fn account_cards_keep_the_provider_name_before_the_account_identity() {
+        let login = |label: &str, email: &str| crate::codex_accounts::CodexLogin {
+            account_id: "acct-12345678".into(),
+            email: email.into(),
+            label: label.into(),
+            access_token: String::new(),
+            refresh_token: String::new(),
+            id_token: String::new(),
+            expires_at: String::new(),
+            added_at: 0,
+            imported_from_backup: false,
+            generation: 0,
+        };
+        // The overview card's internal name must stay the provider name; the
+        // account email/label is a suffix, never the whole title.
+        assert_eq!(login_card_name(&login("user@example.com", "user@example.com")), "Codex — user@example.com");
+        assert_eq!(login_card_name(&login("Work", "user@example.com")), "Codex — Work");
+        assert_eq!(login_card_name(&login("", "user@example.com")), "Codex — user@example.com");
+        assert!(login_card_name(&login("", "")).starts_with("Codex @"));
+    }
 
     fn fake_id_token(claims: serde_json::Value) -> String {
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD

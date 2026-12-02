@@ -17,7 +17,7 @@ const NAME: &str = "Qoder";
 /// The international app's config dirs, in priority order. The first
 /// mirrors the CN naming (`com.qodercn.app.stable`); the second covers a
 /// build that ships without the reverse-DNS prefix. 待确认：真实安装目录
-/// 名以用户装机实测为准（CONTEXT.md 有记录）。
+/// 名以用户装机实测为准（docs/project-facts.md 有记录）。
 const APP_DIRS: [&str; 2] = ["com.qoder.app.stable", "Qoder"];
 const OPENAPI_BASE: &str = "https://openapi.qoder.sh";
 const PLAN_PATH: &str = "/api/v2/user/plan";
@@ -49,13 +49,16 @@ pub async fn snapshot_with_login(login: crate::login_accounts::LoginAccount) -> 
 }
 
 pub(crate) fn login_card_name(login: &crate::login_accounts::LoginAccount) -> String {
-    if !login.label.trim().is_empty() {
-        return login.label.clone();
+    let label = if !login.label.trim().is_empty() {
+        login.label.trim()
+    } else {
+        login.email.trim()
+    };
+    if label.is_empty() {
+        format!("Qoder @{}", &login.account_id[..login.account_id.len().min(12)])
+    } else {
+        format!("Qoder — {label}")
     }
-    if !login.email.trim().is_empty() {
-        return format!("Qoder — {}", login.email);
-    }
-    format!("Qoder @{}", &login.account_id[..login.account_id.len().min(12)])
 }
 
 /// The local app token's account id (userinfo), for the account-card

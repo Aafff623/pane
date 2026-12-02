@@ -111,13 +111,7 @@ async fn snapshot_from_desktop(
     let login = crate::login_accounts::LoginAccount {
         account_id: session.uid.clone(),
         email: session.email.clone(),
-        label: if !session.email.trim().is_empty() {
-            session.email.clone()
-        } else if !session.nickname.trim().is_empty() {
-            session.nickname.clone()
-        } else {
-            format!("{} — desktop app", f.display_name)
-        },
+        label: desktop_account_label(&session).to_string(),
         access_token,
         refresh_token,
         id_token: String::new(),
@@ -247,14 +241,27 @@ pub async fn snapshot_with_login(
     }
 }
 
+fn desktop_account_label(session: &crate::providers::workbuddy_local::LocalSession) -> &str {
+    if !session.email.trim().is_empty() {
+        &session.email
+    } else if !session.nickname.trim().is_empty() {
+        &session.nickname
+    } else {
+        "desktop app"
+    }
+}
+
 pub(crate) fn login_card_name(f: &Family, login: &crate::login_accounts::LoginAccount) -> String {
-    if !login.label.trim().is_empty() {
-        return login.label.clone();
+    let label = if !login.label.trim().is_empty() {
+        login.label.trim()
+    } else {
+        login.email.trim()
+    };
+    if label.is_empty() {
+        format!("{} @{}", f.display_name, &login.account_id[..login.account_id.len().min(12)])
+    } else {
+        format!("{} — {label}", f.display_name)
     }
-    if !login.email.trim().is_empty() {
-        return format!("{} — {}", f.display_name, login.email);
-    }
-    format!("{} @{}", f.display_name, &login.account_id[..login.account_id.len().min(12)])
 }
 
 struct Access {
@@ -1304,6 +1311,22 @@ mod tests {
             domain: "www.workbuddy.cn".into(),
             expires_at_ms,
             refresh_expires_at_ms,
+        }
+    }
+
+    #[test]
+    fn unnamed_desktop_sessions_get_one_provider_prefix() {
+        let session = desktop_session(None, None, "");
+        let login = serde_json::from_value(json!({
+            "account_id": session.uid,
+            "label": desktop_account_label(&session),
+        })).unwrap();
+        for (id, title) in [
+            ("workbuddy", "WorkBuddy — desktop app"),
+            ("workbuddyai", "WorkBuddy AI — desktop app"),
+        ] {
+            let family = crate::codebuddy_login::family(id).unwrap();
+            assert_eq!(login_card_name(family, &login), title);
         }
     }
 

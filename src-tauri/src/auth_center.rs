@@ -9,6 +9,7 @@
 //! #[path], same convention as accounts.rs.
 
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::{antigravity_accounts, cursor_accounts};
@@ -29,6 +30,12 @@ pub struct AuthAccountRow {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    /// Provider-issued identifier for joining the two sources. Never sent to the UI.
+    #[serde(skip)]
+    account_id: Option<String>,
+    /// Quota card used when this managed account is also signed into the official client.
+    #[serde(rename = "localCardId", skip_serializing_if = "Option::is_none")]
+    pub local_card_id: Option<String>,
     #[serde(rename = "maskedKey")]
     pub masked_key: String,
     /// Unix seconds when the credential was captured/imported. Device-code
@@ -58,8 +65,8 @@ pub struct AuthAccountRow {
     /// (credential_missing / session_expired / refresh_rejected / network / vendor).
     #[serde(rename = "lastErrorKind", skip_serializing_if = "Option::is_none")]
     pub last_error_kind: Option<String>,
-    /// Public avatar URL when the vendor exposes one; frontend falls back to
-    /// the letter tile. Never carries a token or a private URL.
+    /// Public avatar URL when the vendor exposes one. Never carries a token
+    /// or a private URL.
     #[serde(rename = "avatarUrl", skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
     /// "slot" (antigravity capture) | "account" (cursor import) |
@@ -74,7 +81,6 @@ pub struct AuthAccountRow {
     #[serde(rename = "enterpriseName", skip_serializing_if = "Option::is_none")]
     pub enterprise_name: Option<String>,
     /// Which local store an already-signed-in official client was found in.
-    /// Only "local" rows carry it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
     /// A local row whose store exposed no reliable identity (email/uid).
@@ -85,6 +91,12 @@ pub struct AuthAccountRow {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub identity_unknown: bool,
+}
+
+impl AuthAccountRow {
+    fn quota_card_id(&self) -> &str {
+        self.local_card_id.as_deref().unwrap_or(&self.id)
+    }
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -103,13 +115,41 @@ fn extra_text(extra: &serde_json::Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Copilot logs in with GitHub, whose numeric user id has a public avatar
-/// endpoint. Other families store no avatar URL, so they keep the letter tile.
+/// Copilot logs in with GitHub, whose numeric user id has a public avatar endpoint.
 fn copilot_avatar(family: &str, account_id: &str) -> Option<String> {
     (family == "copilot"
         && !account_id.is_empty()
         && account_id.chars().all(|c| c.is_ascii_digit()))
         .then(|| format!("https://avatars.githubusercontent.com/u/{account_id}?s=64"))
+}
+
+fn public_avatar_url(raw: &str) -> Option<String> {
+    let url = reqwest::Url::parse(raw.trim()).ok()?;
+    if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty()
+        || url.password().is_some() || url.fragment().is_some()
+        || url.query_pairs().any(|(key, value)| {
+            !matches!(key.as_ref(), "s" | "size" | "sz" | "v")
+                || !(1..=4).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_digit())
+        })
+    {
+        return None;
+    }
+    // Keep this list aligned with the desktop img-src policy. In particular,
+    // never send a profile's embedded credentials or signed query strings.
+    let supported = match url.host_str()? {
+        "avatars.githubusercontent.com" | "lh3.googleusercontent.com" | "lh4.googleusercontent.com"
+        | "lh5.googleusercontent.com" | "lh6.googleusercontent.com" => true,
+        "github.com" => url.path().strip_prefix('/').and_then(|path| path.strip_suffix(".png"))
+            .is_some_and(|login| !login.is_empty() && login.len() <= 39
+                && login.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+        "cdn.auth0.com" => url.path().starts_with("/avatars/"),
+        _ => false,
+    };
+    supported.then(|| url.to_string())
+}
+
+fn token_avatar(id_token: &str) -> Option<String> {
+    crate::providers::codex::profile_picture(id_token).as_deref().and_then(public_avatar_url)
 }
 
 fn rows_for_family_from(base: &Path, family: &str) -> Vec<AuthAccountRow> {    match family {
@@ -119,6 +159,8 @@ fn rows_for_family_from(base: &Path, family: &str) -> Vec<AuthAccountRow> {    m
                 id: antigravity_accounts::card_id_for_slot(slot),
                 label: slot.label.clone(),
                 email: None,
+                account_id: None,
+                local_card_id: None,
                 masked_key: crate::secret_identity::mask_login_token(&slot.refresh_token),
                 captured_at: Some(slot.captured_at).filter(|ts| *ts > 0),
                 last_ok_at: None,
@@ -140,6 +182,8 @@ fn rows_for_family_from(base: &Path, family: &str) -> Vec<AuthAccountRow> {    m
                 id: cursor_accounts::card_id_for_account(acct),
                 label: acct.label.clone(),
                 email: (!acct.email.trim().is_empty()).then(|| acct.email.clone()),
+                account_id: None,
+                local_card_id: None,
                 masked_key: crate::secret_identity::mask_login_token(&acct.access_token),
                 captured_at: Some(acct.captured_at).filter(|ts| *ts > 0),
                 last_ok_at: None,
@@ -161,6 +205,8 @@ fn rows_for_family_from(base: &Path, family: &str) -> Vec<AuthAccountRow> {    m
                 id: crate::codex_accounts::card_id_for_account(login),
                 label: login.label.clone(),
                 email: (!login.email.trim().is_empty()).then(|| login.email.clone()),
+                account_id: Some(login.account_id.clone()),
+                local_card_id: None,
                 masked_key: crate::secret_identity::mask_login_token(&login.access_token),
                 captured_at: Some(login.added_at).filter(|ts| *ts > 0),
                 last_ok_at: None,
@@ -173,7 +219,7 @@ fn rows_for_family_from(base: &Path, family: &str) -> Vec<AuthAccountRow> {    m
                 enterprise_name: None,
                 hint: None,
                 identity_unknown: false,
-                avatar_url: None,
+                avatar_url: token_avatar(&login.id_token),
             })
             .collect(),
         "codebuddy" | "codebuddycn" | "workbuddy" | "workbuddyai" | "copilot" | "grok" | "kiro"
@@ -194,6 +240,8 @@ fn rows_for_family_from(base: &Path, family: &str) -> Vec<AuthAccountRow> {    m
                         id: crate::login_accounts::card_id_for_account(family, login),
                         label: login.label.clone(),
                         email: (!login.email.trim().is_empty()).then(|| login.email.clone()),
+                        account_id: None,
+                        local_card_id: None,
                         masked_key: crate::secret_identity::mask_login_token(&login.access_token),
                         captured_at: Some(login.added_at).filter(|ts| *ts > 0),
                         last_ok_at: None,
@@ -206,7 +254,11 @@ fn rows_for_family_from(base: &Path, family: &str) -> Vec<AuthAccountRow> {    m
                         enterprise_name: extra_text(&login.extra, "enterpriseName"),
                         hint: None,
                         identity_unknown: false,
-                        avatar_url: copilot_avatar(family, &login.account_id),
+                        avatar_url: copilot_avatar(family, &login.account_id)
+                            .or_else(|| token_avatar(&login.id_token))
+                            .or_else(|| ["avatarUrl", "avatar_url", "picture"].iter().find_map(|key| {
+                                login.extra.get(key).and_then(serde_json::Value::as_str).and_then(public_avatar_url)
+                            })),
                     }
                 })
                 .collect()
@@ -220,36 +272,55 @@ fn rows_for_family_from(base: &Path, family: &str) -> Vec<AuthAccountRow> {    m
 /// must never be used to merge two accounts.
 fn reliable_local_email(email: Option<&str>) -> Option<&str> {
     let email = email?.trim();
-    if email.is_empty() || !email.contains('@') || email.eq_ignore_ascii_case("unknown") {
-        return None;
-    }
-    Some(email)
+    let (user, domain) = email.split_once('@')?;
+    (!user.is_empty() && !domain.is_empty() && !domain.contains('@')
+        && !email.chars().any(char::is_whitespace)).then_some(email)
 }
 
-fn append_local_rows(rows: &mut Vec<AuthAccountRow>, candidates: Vec<crate::local_logins::LocalLogin>) {
+fn append_local_rows(family: &str, rows: &mut Vec<AuthAccountRow>, candidates: Vec<crate::local_logins::LocalLogin>) {
+    let requires_workspace_id = family == "codex"; // provider-specific: one email can belong to multiple ChatGPT workspaces
+    let mut local_ids = HashSet::new();
+    let mut current = None;
     for candidate in candidates {
-        // The same sign-in can be known twice: once as a Pane-managed
-        // account and once in the official client's store. Merge only on a
-        // reliable identity (email today). A local row without one is NOT
-        // necessarily the managed account already in this group — keep it
-        // visible and mark it unverified instead of hiding a second account.
-        // CN editions are separate products and always keep their own row.
-        let email = reliable_local_email(candidate.email.as_deref());
-        let duplicate = !candidate.always_listed
-            && email.is_some_and(|email| {
-                rows.iter().any(|row| {
-                    row.email
-                        .as_deref()
-                        .is_some_and(|existing| existing.eq_ignore_ascii_case(email))
-                })
-            });
-        if duplicate {
+        if !local_ids.insert(candidate.id) {
             continue;
         }
+        let email = reliable_local_email(candidate.email.as_deref());
+        let avatar_url = candidate.avatar_url.as_deref().and_then(public_avatar_url);
+        let account_id = candidate.account_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+        let mut matches = rows.iter().enumerate().filter(|(_, row)| {
+            if candidate.always_listed || row.kind == "local" || row.local_card_id.is_some() {
+                return false;
+            }
+            match (account_id, row.account_id.as_deref()) {
+                (Some(local), Some(managed)) => local == managed.trim(),
+                (None, None) if !requires_workspace_id => email.zip(reliable_local_email(row.email.as_deref()))
+                    .is_some_and(|(local, managed)| local.eq_ignore_ascii_case(managed)),
+                _ => false,
+            }
+        });
+        if let (Some((index, _)), None) = (matches.next(), matches.next()) {
+            let row = &mut rows[index];
+            row.local_card_id = Some(candidate.id.into());
+            row.hint = Some(candidate.hint);
+            if let Some(email) = email {
+                row.email = Some(email.into());
+            }
+            if avatar_url.is_some() {
+                row.avatar_url = avatar_url;
+            }
+            current = Some(index);
+            continue;
+        }
+        current = Some(rows.len());
+        let identity_unknown = !candidate.always_listed
+            && account_id.is_none() && (requires_workspace_id || email.is_none());
         rows.push(AuthAccountRow {
             id: candidate.id.to_string(),
             label: candidate.label,
             email: email.map(str::to_string),
+            account_id: candidate.account_id,
+            local_card_id: None,
             masked_key: "—".into(),
             captured_at: None,
             last_ok_at: None,
@@ -261,9 +332,14 @@ fn append_local_rows(rows: &mut Vec<AuthAccountRow>, candidates: Vec<crate::loca
             source: None,
             enterprise_name: None,
             hint: Some(candidate.hint),
-            identity_unknown: !candidate.always_listed && email.is_none(),
-            avatar_url: None,
+            identity_unknown,
+            avatar_url,
         });
+    }
+    if local_ids.len() == 1 {
+        if let Some(index) = current {
+            rows[index].current = true;
+        }
     }
 }
 
@@ -276,7 +352,7 @@ pub fn attach_last_ok_at(
 ) {
     for group in groups {
         for row in &mut group.accounts {
-            row.last_ok_at = at(&row.id);
+            row.last_ok_at = at(row.quota_card_id());
         }
     }
 }
@@ -289,7 +365,7 @@ pub fn attach_last_used_at(
 ) {
     for group in groups {
         for row in &mut group.accounts {
-            row.last_used_at = at(&row.id);
+            row.last_used_at = at(row.quota_card_id());
         }
     }
 }
@@ -312,16 +388,9 @@ where
         .iter()
         .map(|family| {
             let mut accounts = rows_for_family_from(base, family);
-            let mut local_rows = local(family);
-            // Codex email can span multiple workspaces. Preserve the explicit
-            // read-only local source even when a Pane subscription shares it.
-            if *family == "codex" { for row in &mut local_rows { row.always_listed = true; } }
-            append_local_rows(&mut accounts, local_rows);
-            if accounts.iter().filter(|row| row.kind == "local").count() == 1 {
-                if let Some(row) = accounts.iter_mut().find(|row| row.kind == "local") {
-                    row.current = true;
-                }
-            }
+            let mut managed_ids = HashSet::new();
+            accounts.retain(|row| managed_ids.insert(row.id.clone()));
+            append_local_rows(family, &mut accounts, local(family));
             AuthFamilyGroup {
                 family: family.to_string(),
                 accounts,
@@ -339,6 +408,8 @@ mod tests {
     use super::*;
     use crate::oauth;
     use crate::cursor_oauth::CursorAccount;
+
+    const CODEX_FAMILY: &str = "codex";
 
     fn temp_base(tag: &str) -> std::path::PathBuf {
         let base = std::env::temp_dir().join(format!("pane-auth-center-{tag}-{}", std::process::id()));
@@ -531,6 +602,32 @@ mod tests {
     }
 
     #[test]
+    fn avatar_urls_accept_only_public_provider_images_without_credentials() {
+        for url in [
+            "https://avatars.githubusercontent.com/u/123?s=64",
+            "https://github.com/octocat.png?size=64",
+            "https://lh3.googleusercontent.com/a/synthetic=s96-c",
+            "https://cdn.auth0.com/avatars/ex.png",
+        ] {
+            assert_eq!(public_avatar_url(url).as_deref(), Some(url));
+        }
+        for url in [
+            "http://avatars.githubusercontent.com/u/1",
+            "https://avatars.githubusercontent.com.invalid/u/1",
+            "https://avatars.githubusercontent.com:8443/u/1",
+            "https://user:pass@avatars.githubusercontent.com/u/1",
+            "https://avatars.githubusercontent.com/u/1?token=secret",
+            "https://avatars.githubusercontent.com/u/1#secret",
+            "https://github.com/octocat/private.png",
+            "https://cdn.auth0.com/other/nonphoto",
+            "https://127.0.0.1/photo.jpg",
+            "data:image/svg+xml,synthetic",
+        ] {
+            assert_eq!(public_avatar_url(url), None, "{url}");
+        }
+    }
+
+    #[test]
     fn every_login_family_is_an_auth_center_family() {
         // Drift guard (2026-10-12 bug class): a family added to the login
         // store but missing from AUTH_FAMILIES would store accounts the
@@ -552,25 +649,84 @@ mod tests {
             id,
             label: id.to_string(),
             email: email.map(str::to_string),
+            account_id: None,
+            avatar_url: None,
             hint: format!("{id} local sign-in"),
             always_listed: always,
         }
     }
 
-    #[test]
-    fn codex_local_source_is_visible_beside_a_managed_account_with_the_same_email() {
-        let base = temp_base("codex-source-coexist");
-        crate::codex_accounts::save_accounts_to(&base, &[crate::codex_accounts::CodexLogin {
-            account_id: "workspace-other".into(), email: "same@example.com".into(), label: "Subscription".into(),
+    fn codex_login(account_id: &str) -> crate::codex_accounts::CodexLogin {
+        crate::codex_accounts::CodexLogin {
+            account_id: account_id.into(), email: "same@example.com".into(), label: "Subscription".into(),
             access_token: "synthetic-access".into(), refresh_token: "synthetic-refresh".into(),
             id_token: String::new(), expires_at: String::new(), added_at: 0, imported_from_backup: false,
             generation: 0,
-        }]).unwrap();
-        let groups = collect_with(&base, |family| (family == "codex").then(|| local("codex", Some("same@example.com"), false)).into_iter().collect());
-        let rows = &groups.iter().find(|g| g.family == "codex").unwrap().accounts;
+        }
+    }
+
+    fn codex_with_official_login(base: &Path, account_id: Option<&str>, email: Option<&str>) -> Vec<AuthFamilyGroup> {
+        collect_with(base, |family| {
+            if family != "codex" { return Vec::new(); }
+            let mut candidate = local("codex", email, false);
+            candidate.account_id = account_id.map(str::to_string);
+            vec![candidate]
+        })
+    }
+
+    #[test]
+    fn codex_same_workspace_has_one_current_row_with_local_quota_and_managed_id() {
+        let base = temp_base("codex-source-merge");
+        let saved = codex_login("workspace-current");
+        let managed_id = crate::codex_accounts::card_id_for_account(&saved);
+        // A legacy duplicate on disk must not leak into the assembled rows, either.
+        crate::codex_accounts::save_accounts_to(&base, &[saved.clone(), saved]).unwrap();
+        let collect = || codex_with_official_login(&base, Some("workspace-current"), Some("changed@example.com"));
+        let mut groups = collect();
+        assert_eq!(groups, collect());
+        attach_last_ok_at(&mut groups, |id| Some(if id == CODEX_FAMILY { 123 } else { 1 }));
+        attach_last_used_at(&mut groups, |id| Some(if id == CODEX_FAMILY { 234 } else { 2 }));
+        let rows = &groups.iter().find(|g| g.family == CODEX_FAMILY).unwrap().accounts;
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.id, managed_id);
+        assert_eq!(row.kind, "account");
+        assert_eq!(row.local_card_id.as_deref(), Some("codex"));
+        assert_eq!(row.email.as_deref(), Some("changed@example.com"));
+        assert_eq!(row.label, "Subscription");
+        assert!(row.current);
+        assert_eq!(row.last_ok_at, Some(123));
+        assert_eq!(row.last_used_at, Some(234));
+        let wire = serde_json::to_value(row).unwrap();
+        assert_eq!(wire["localCardId"], "codex");
+        assert!(wire.get("account_id").is_none());
+
+        let no_email = codex_with_official_login(&base, Some("workspace-current"), None);
+        let rows = &no_email.iter().find(|g| g.family == CODEX_FAMILY).unwrap().accounts;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].current && !rows[0].identity_unknown);
+        let switched = codex_with_official_login(&base, Some("workspace-switched"), Some("same@example.com"));
+        let rows = &switched.iter().find(|g| g.family == CODEX_FAMILY).unwrap().accounts;
         assert_eq!(rows.len(), 2);
-        assert!(rows.iter().any(|row| row.kind == "local" && row.id == "codex"));
-        assert!(rows.iter().any(|row| row.id.starts_with("codex@")));
+        assert!(!rows[0].current && rows[0].local_card_id.is_none());
+        assert!(rows[1].current && rows[1].kind == "local");
+        assert_eq!(crate::codex_accounts::load_accounts_from(&base).len(), 2, "assembling rows must keep the stored logins");
+        crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn codex_same_email_never_merges_distinct_or_unverified_workspaces() {
+        let base = temp_base("codex-source-coexist");
+        crate::codex_accounts::save_accounts_to(&base, &[codex_login("other-workspace")]).unwrap();
+        for account_id in [Some("local-workspace"), None] {
+            let groups = codex_with_official_login(&base, account_id, Some("same@example.com"));
+            let rows = &groups.iter().find(|g| g.family == CODEX_FAMILY).unwrap().accounts;
+            assert_eq!(rows.len(), 2);
+            assert!(!rows[0].current && rows[0].local_card_id.is_none());
+            assert!(rows[1].current && rows[1].kind == "local");
+            assert_eq!(rows[1].identity_unknown, account_id.is_none());
+        }
         crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
         let _ = std::fs::remove_dir_all(base);
     }
@@ -580,7 +736,11 @@ mod tests {
         let base = temp_base("local-rows");
         let groups = collect_with(&base, |family| match family {
             "qoder" => vec![local("qoder", None, false), local("qodercn", None, true)],
-            "codex" => vec![local("codex", Some("me@example.com"), false)],
+            CODEX_FAMILY => {
+                let mut row = local("codex", Some("me@example.com"), false);
+                row.account_id = Some("local-only".into());
+                vec![row]
+            }
             _ => Vec::new(),
         });
         let qoder = groups.iter().find(|g| g.family == "qoder").unwrap();
@@ -631,13 +791,15 @@ mod tests {
         )
         .expect("seed login");
 
-        // Same email: the local row is the same sign-in, hide it.
+        // A unique email match links the local source to the managed row.
         let groups = collect_with(&base, |family| {
             (family == "qoder").then(|| local("qoder", Some("q@example.com"), false)).into_iter().collect()
         });
         let qoder = groups.iter().find(|g| g.family == "qoder").unwrap();
         assert_eq!(qoder.accounts.len(), 1);
         assert_eq!(qoder.accounts[0].kind, "account");
+        assert!(qoder.accounts[0].current);
+        assert_eq!(qoder.accounts[0].local_card_id.as_deref(), Some("qoder"));
 
         // No reliable local email: this is not evidence of the same identity.
         // Keep both rows and mark the local one unverified instead of hiding
@@ -653,7 +815,7 @@ mod tests {
         assert_eq!(qoder.accounts[1].email, None);
 
         // A malformed or placeholder email is not an identity either.
-        for bad in ["unknown", "not-an-email", "  "] {
+        for bad in ["unknown", "not-an-email", "  ", "@example.com", "q@", "q@@example.com", "q @example.com"] {
             let groups = collect_with(&base, |family| {
                 (family == "qoder").then(|| local("qoder", Some(bad), false)).into_iter().collect()
             });

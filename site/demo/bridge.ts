@@ -14,7 +14,7 @@ const version = __SOURCE_VERSION__;
 let keyboardDemoEnabled = false;
 
 // The demo mirrors the author's real floating window: same enabled families,
-// groups (🥚鸡蛋 / 🐑羊毛), notes, account pool, regular density and MV Boli UI font.
+// groups (🥚鸡蛋 / 🐑羊毛), notes, account pool and regular density.
 const DISABLED = ['devin', 'openrouter', 'elevenlabs', 'ollama', 'codebuff', 'kilo', 'aihubmix', 'qwen', 'hermes', 'opencode', 'deepseek', 'claude', 'moonshot', 'grok', 'cursor', 'siliconflow', 'novita', 'relaybalance', 'clawsgo', 'stepfun', 'onenewapi', 'traecn'];
 const LAYOUT_ORDER = ['codex', 'opencode', 'copilot', 'minimax', 'zai', 'antigravity', 'deepseek', 'stepfun-plan', 'qodercn', 'doubao', 'clawsgo', 'shandianshuo', 'tavily', 'kimi', 'stepfun', 'commandcode@63592739d4022730c40f340504638dfd', 'bocha', 'firecrawl', 'brave', 'clinepass', 'clinepass@67ae0d8e0f651d5c85389d55b439010d', 'clinepass@061fa48ec8ce213347f645f9ba6e85b6', 'clinepass@37364f9058253ce13c44730f4761c3e0', 'clinepass@6dd83003c55ed8d3b87dbe698f82a6e6', 'clinepass@bf604e26e7d5a98163f51d4148e714e8', 'sensenova', 'apigoto', 'claude', 'traecn', 'onenewapi@BjhOUJrUH3GNZO0milB15Q', 'commandcode', 'cursor', 'grok', 'devin', 'openrouter', 'moonshot', 'elevenlabs', 'ollama', 'codebuff', 'kilo', 'aihubmix', 'onenewapi', 'qwen', 'hermes', 'siliconflow', 'novita', 'relaybalance', 'mcode', 'qoder'];
 const NOTES: Record<string, string> = {
@@ -43,7 +43,7 @@ let config: Record<string, any> = {
       ...(NOTES[id] ? { note: NOTES[id] } : {}), ...(POOL_NOTES[id] ? { note: POOL_NOTES[id] } : {}), ...(GROUPS[id] ? { group: GROUPS[id] } : {}),
     }])),
   },
-  appearance: params.get('theme') === 'light' ? 'light' : 'dark', density: 'regular', uiFont: 'MV Boli',
+  appearance: params.get('theme') === 'light' ? 'light' : 'dark', density: 'regular', uiFont: '',
   glassEffects: true, shortcut: 'Alt+2', categoryShortcut: 'Shift+1', localShortcuts: {},
   // Sample accounts are already curated; visitors should land in the panel.
   proxy: { enabled: false, url: '' }, showTotalSpend: true, welcomeDismissed: true, setupPicked: true,
@@ -96,20 +96,48 @@ const snapshotDefs: Record<string, () => Record<string, unknown>> = {
     { label: '每周', kind: 'progress', used_percent: 16, detail: null, value: null, resets_at: hours(2 * 24 + 21), period_ms: 168 * 3_600_000 },
     { label: '每月', kind: 'progress', used_percent: 8, detail: null, value: null, resets_at: hours(25 * 24 + 21), period_ms: 24 * 30 * 3_600_000 },
   ] }),
-  sensenova: () => ({ metrics: [quota(0, 2 + 50 / 60)] }),
+  sensenova: () => ({ metrics: [
+    { ...quota(9, 2 + 50 / 60), label: 'Credits' },
+    { ...quota(27, 102, 168), label: 'Credits Weekly' },
+    { ...quota(4, 3 + 50 / 60), label: 'Flash-Lite' },
+    { ...quota(14, 112, 168), label: 'Flash-Lite Weekly' },
+  ] }),
   apigoto: () => ({ metrics: [quota(0, 26 * 24 + 22, 24 * 30)] }),
-  copilot: () => ({ metrics: [quota(0, 24 * 24 + 15, 24 * 30)] }),
+  copilot: () => ({ metrics: [
+    { ...quota(13, 24 * 24 + 15, 24 * 30), label: 'Premium requests' },
+    { label: 'Chat', kind: 'text', value: 'Unlimited', detail: null, period_ms: null, resets_at: null },
+  ] }),
   doubao: () => ({ metrics: [quota(0, null, 24)] }),
   codex: () => ({ metrics: [
     { label: 'Session', kind: 'progress', used_percent: 48, detail: null, value: '1.1B tokens', resets_at: hours(1 + 14 / 60), period_ms: 5 * 3_600_000 },
     { label: 'Weekly', kind: 'progress', used_percent: 20, detail: null, value: '1.1B tokens', resets_at: hours(6 * 24 + 20), period_ms: 168 * 3_600_000 },
   ] }),
   minimax: () => ({ metrics: [quota(0, 3 + 26 / 60)] }),
-  zai: () => ({ metrics: [quota(82, 1 + 42 / 60)] }),
-  antigravity: () => ({ metrics: [quota(0, 4 + 54 / 60)] }),
+  zai: () => ({ metrics: [
+    quota(82, 1 + 42 / 60),
+    { ...quota(57, 100, 168), label: 'Weekly' },
+    { ...quota(10, 360, 720), label: 'Web Searches' },
+  ] }),
+  antigravity: () => ({ metrics: [
+    quota(24, 4 + 54 / 60),
+    { ...quota(35, 120, 168), label: 'Weekly' },
+    { ...quota(12, 3), label: 'Claude' },
+    { ...quota(29, 124, 168), label: 'Claude Weekly' },
+  ] }),
+  cursor: () => ({ metrics: [
+    { ...quota(19, 420, 720), label: 'Cursor Models' },
+    { ...quota(46, 420, 720), label: 'Other Models' },
+  ] }),
   kimi: () => ({ metrics: [quota(100, 4 * 24 + 7)] }),
-  commandcode: () => ({ metrics: [quota(12, 2 + 32 / 60)] }),
-  shandianshuo: () => ({ metrics: [{ label: 'Monthly', kind: 'progress', used_percent: 4, detail: null, value: null, resets_at: hours(26 * 24 + 21), period_ms: 24 * 30 * 3_600_000 }] }),
+  commandcode: () => ({ metrics: [
+    quota(12, 2 + 32 / 60),
+    { ...quota(29, 86, 168), label: 'Weekly' },
+    { ...quota(41, 450, 720), label: 'Monthly' },
+  ] }),
+  shandianshuo: () => ({ metrics: [
+    { ...quota(16, 26 * 24 + 21), label: '直接说', detail: '96 / 600 分钟', period_ms: null },
+    { ...quota(62, 26 * 24 + 21), label: 'Agent 执行积分', detail: '620 / 1000 积分', period_ms: null },
+  ] }),
   tavily: () => ({ metrics: [{ label: 'Requests', kind: 'progress', used_percent: 9, detail: null, value: null, resets_at: hours(30 * 24), period_ms: 24 * 30 * 3_600_000 }] }),
   bocha: () => ({ metrics: [{ label: 'Requests', kind: 'progress', used_percent: 0, detail: null, value: null, resets_at: hours(30 * 24), period_ms: 24 * 30 * 3_600_000 }] }),
   firecrawl: () => ({ metrics: [{ label: 'Requests', kind: 'progress', used_percent: 80, detail: null, value: null, resets_at: hours(29 * 24), period_ms: 24 * 30 * 3_600_000 }] }),
@@ -150,7 +178,6 @@ const snapshots = [
 ];
 
 const spendModels = [
-  { model: 'deepseek/deepseek-v4.1-flash', cost: 8.13, tokens: 813_000_000 },
   { model: 'gemini-3.8-flash-n', cost: 1.36, tokens: 136_300_000 },
   { model: 'MiniMax-M3.1-Flash-Preview', cost: 1.06, tokens: 106_000_000 },
   { model: 'step-5-preview', cost: 0.87, tokens: 86_700_000 },
@@ -158,27 +185,38 @@ const spendModels = [
   { model: 'gpt-6.1-sol', cost: 0.27, tokens: 26_700_000 },
   { model: 'Other', cost: 0.02, tokens: 428_700 },
 ];
+const routedModels = [
+  { model: 'Commandcode · deepseek/deepseek-v4.1-flash-fast', cost: 5.67, tokens: 567_000_000 },
+  { model: 'OpenDesign · deepseek-v4.1-flash', cost: 1.27, tokens: 127_000_000 },
+  { model: 'deepseek/deepseek-v4.1-flash-1017', cost: 1.19, tokens: 119_000_000 },
+];
 // Token proportions mirror the supplied floating-panel screenshot. Dollar
 // amounts are illustrative demo values, not model prices or live account data.
 // Every period scales this same window for consistent totals and breakdowns.
 const round2 = (n: number) => Math.round(n * 100) / 100;
-const windowCost = () => spendModels.reduce((sum, m) => sum + m.cost, 0);
-const windowTokens = () => spendModels.reduce((sum, m) => sum + m.tokens, 0);
-const tokenWindow = (factor = 1) => ({
-  cost: round2(windowCost() * factor),
-  tokens: Math.round(windowTokens() * factor),
-  models: spendModels.map(m => ({ ...m, cost: round2(m.cost * factor), tokens: Math.round(m.tokens * factor) })),
-});
-const spend = ['codex'].map((id, i) => ({
-  id, name: NOTES[id] || id,
-  today: tokenWindow(1), yesterday: tokenWindow(0.72), last30: tokenWindow(18),
+const tokenWindow = (source: typeof spendModels, factor: number) => {
+  const models = source.map(m => ({ ...m, cost: round2(m.cost * factor), tokens: Math.round(m.tokens * factor) }));
+  return {
+    cost: round2(models.reduce((sum, m) => sum + m.cost, 0)),
+    tokens: models.reduce((sum, m) => sum + m.tokens, 0),
+    models,
+  };
+};
+const spendSources = [
+  { id: 'codex', models: spendModels },
+  { id: 'zcode', models: routedModels },
+];
+const spend = spendSources.map(({ id, models }) => ({
+  id, name: NOTES[id] || providerCatalog.find(provider => provider.familyId === id)?.displayName || id,
+  today: tokenWindow(models, 1), yesterday: tokenWindow(models, 0.72), last30: tokenWindow(models, 18),
   trend: [1, 3, 2, 6, 4, 7, 5].map(n => n * 24_000_000), trend_cost: [2, 3, 1, 5, 4, 6, 8],
   unpriced: 0, unpriced_models: [],
 }));
 const daily = Array.from({ length: 365 }, (_, dayIndex) => {
   const date = new Date(); date.setDate(date.getDate() - dayIndex);
   const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-  return spend.map((s, i) => ({ day, id: s.id, ...tokenWindow(dayIndex === 0 ? 1 : ((dayIndex * 13 + i * 7) % 19) / 12) }));
+  const factor = dayIndex === 0 ? 1 : dayIndex === 1 ? 0.72 : ((dayIndex * 13) % 19) / 12;
+  return spendSources.map(({ id, models }) => ({ day, id, ...tokenWindow(models, factor) }));
 }).flat();
 
 const nativeOnly = () => locale === 'zh'
@@ -273,7 +311,20 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
       result = snapshots; break;
     case 'refresh_provider': result = snapshots.find(s => s.id === args.providerId); break;
     case 'fetch_spend': result = spend; break;
-    case 'fetch_spend_history': result = spend.map(s => ({ id: s.id, ...s.last30, active_days: 24 })); break;
+    case 'fetch_spend_history': {
+      const rangeDays = args.rangeDays ?? 365;
+      const rows = daily.slice(0, rangeDays * spendSources.length);
+      result = spendSources.map(({ id, models }) => {
+        const days = rows.filter(row => row.id === id && row.tokens > 0);
+        const history = models.map((model, i) => ({
+          ...model,
+          cost: round2(days.reduce((sum, row) => sum + row.models[i].cost, 0)),
+          tokens: days.reduce((sum, row) => sum + row.models[i].tokens, 0),
+        }));
+        return { id, ...tokenWindow(history, 1), active_days: days.length };
+      });
+      break;
+    }
     case 'fetch_spend_daily': result = daily; break;
     case 'fetch_rtk_savings': result = demoRtkSavings; break;
     case 'rtk_integration_targets': result = demoRtkTargets; break;
@@ -308,6 +359,7 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
     }
     case 'keyvault_remove': vaultRows = vaultRows.filter(r => r.id !== args.id); result = vaultRows.map(r => ({ ...r })); break;
     case 'keyvault_set_note': { const row = vaultRows.find(r => r.id === args.id); if (row) row.note = String(args.note ?? ''); result = vaultRows.map(r => ({ ...r })); break; }
+    case 'keyvault_rename': { const row = vaultRows.find(r => r.id === args.id); if (row) row.label = String(args.label ?? '').trim(); result = vaultRows.map(r => ({ ...r })); break; }
     case 'keyvault_copy': case 'keyvault_reveal': result = 'sk-demo-0000000000000000000000000000'; break;
     case 'test_provider': result = 'ok:0'; break;
     case 'test_api_key': case 'stepfun_plan_test': result = { ok: true, metrics: 2, message: '连接成功 · 2 个指标' }; break;

@@ -13,6 +13,10 @@ pub struct LocalLogin {
     pub id: &'static str,
     pub label: String,
     pub email: Option<String>,
+    /// Provider-issued identity, when the official client exposes it.
+    pub account_id: Option<String>,
+    /// Candidate URL from the provider profile, validated before serialization.
+    pub avatar_url: Option<String>,
     /// Which local store the row came from, shown under the label.
     pub hint: String,
     /// CN editions are separate products sharing a group id — always list
@@ -31,6 +35,8 @@ fn row(
         id,
         label: label.to_string(),
         email,
+        account_id: None,
+        avatar_url: None,
         hint,
         always_listed,
     })
@@ -82,14 +88,16 @@ pub fn candidates(group: &str) -> Vec<LocalLogin> {
             let Some(hint) = crate::providers::codex::local_credential_hint() else {
                 return Vec::new();
             };
-            let email = crate::providers::codex::default_account_info()
-                .and_then(|(_, email)| email)
-                .filter(|e| !e.trim().is_empty());
+            let (account_id, email, avatar_url) = crate::providers::codex::default_account_profile()
+                .map(|(id, email, avatar_url)| (Some(id), email, avatar_url))
+                .unwrap_or_default();
             let label = email.as_deref().unwrap_or("Codex CLI");
             vec![LocalLogin {
                 id: "codex",
                 label: label.to_string(),
                 email,
+                account_id,
+                avatar_url,
                 hint,
                 always_listed: false,
             }]
@@ -109,7 +117,13 @@ pub fn candidates(group: &str) -> Vec<LocalLogin> {
                     crate::providers::antigravity::local_credential_hint(),
                 ),
             };
-            row(id, label, hint, None, false).into_iter().collect()
+            let Some(mut login) = row(id, label, hint, None, false) else {
+                return Vec::new();
+            };
+            if id == "copilot" {
+                login.avatar_url = crate::providers::copilot::local_avatar_url();
+            }
+            vec![login]
         }
         _ => Vec::new(),
     }

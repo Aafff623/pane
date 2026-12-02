@@ -5,21 +5,23 @@ use std::path::PathBuf;
 const ID: &str = "copilot";
 const NAME: &str = "Copilot";
 
+fn editor_sign_in_files() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for base in [crate::platform::data_local_home(), dirs::home_dir().map(|home| home.join(".config"))]
+        .into_iter().flatten()
+    {
+        let dir = base.join("github-copilot");
+        paths.extend([dir.join("apps.json"), dir.join("hosts.json")]);
+    }
+    paths
+}
+
 /// GitHub tokens can come from Copilot's editor config or the GitHub CLI.
 /// Every source is scoped to github.com: this snapshot only ever talks to
 /// api.github.com, so a token owned by any other host (a GitHub Enterprise
 /// login sharing the same file) must never be selected.
 fn find_token() -> Option<String> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(local) = crate::platform::data_local_home() {
-        candidates.push(local.join("github-copilot").join("apps.json"));
-        candidates.push(local.join("github-copilot").join("hosts.json"));
-    }
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join(".config").join("github-copilot").join("apps.json"));
-        candidates.push(home.join(".config").join("github-copilot").join("hosts.json"));
-    }
-    for path in candidates {
+    for path in editor_sign_in_files() {
         let Ok(raw) = std::fs::read_to_string(&path) else { continue };
         if let Some(tok) = copilot_json_token(&raw) {
             return Some(tok);
@@ -53,16 +55,7 @@ fn find_token() -> Option<String> {
 /// Pure local probe for the Customize gear panel (existence only, no
 /// parsing, no network): the same sources find_token reads.
 pub fn local_credential_hint() -> Option<String> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(local) = crate::platform::data_local_home() {
-        candidates.push(local.join("github-copilot").join("apps.json"));
-        candidates.push(local.join("github-copilot").join("hosts.json"));
-    }
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join(".config").join("github-copilot").join("apps.json"));
-        candidates.push(home.join(".config").join("github-copilot").join("hosts.json"));
-    }
-    if candidates.iter().any(|p| p.exists()) {
+    if editor_sign_in_files().iter().any(|p| p.exists()) {
         return Some("GitHub Copilot sign-in (editor config)".into());
     }
     if crate::platform::github_cli_hosts().iter().any(|p| p.exists()) {
@@ -79,17 +72,54 @@ pub fn local_credential_hint() -> Option<String> {
 /// keys are bare hostnames. Entries under any other host are ignored.
 fn copilot_json_token(raw: &str) -> Option<String> {
     let doc = serde_json::from_str::<Value>(raw).ok()?;
+    copilot_json_sign_in(&doc)?.get("oauth_token")?.as_str().map(str::to_owned)
+}
+
+fn copilot_json_sign_in(doc: &Value) -> Option<&Value> {
     for (host, entry) in doc.as_object()? {
         if host != "github.com" && !host.starts_with("github.com:") {
             continue;
         }
         if let Some(tok) = entry.get("oauth_token").and_then(Value::as_str) {
             if !tok.is_empty() {
-                return Some(tok.to_string());
+                return Some(entry);
             }
         }
     }
     None
+}
+
+/// Read the explicitly active public GitHub profile. Nested `users` lists
+/// are historical credentials and do not name the active sign-in.
+fn cli_github_login(raw: &str) -> Option<&str> {
+    let mut lines = raw.lines();
+    lines.by_ref().find(|line| line.trim_end() == "github.com:")?;
+    let fields: Vec<&str> = lines.take_while(|line| {
+        line.trim().is_empty() || line.starts_with(char::is_whitespace) || line.starts_with('#')
+    }).filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#')).collect();
+    let indent = fields.iter().map(|line| line.len() - line.trim_start().len()).min()?;
+    fields.into_iter().filter(|line| line.len() - line.trim_start().len() == indent)
+        .find_map(|line| line.trim_start().strip_prefix("user:"))
+        .map(|login| login.trim().trim_matches(['\'', '"']))
+}
+
+fn github_avatar_for_login(login: &str) -> Option<String> {
+    (!login.is_empty() && login.len() <= 39
+        && login.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+        .then(|| format!("https://github.com/{login}.png?size=64"))
+}
+
+pub(crate) fn local_avatar_url() -> Option<String> {
+    for path in editor_sign_in_files() {
+        let Ok(raw) = std::fs::read_to_string(path) else { continue; };
+        let Ok(doc) = serde_json::from_str::<Value>(&raw) else { continue; };
+        if let Some(sign_in) = copilot_json_sign_in(&doc) {
+            return sign_in.get("user").and_then(Value::as_str).and_then(github_avatar_for_login);
+        }
+    }
+    crate::platform::github_cli_hosts().iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .find_map(|raw| cli_github_login(&raw).and_then(github_avatar_for_login))
 }
 
 /// The github.com section's oauth_token from the gh CLI's hosts.yml, plus
@@ -150,14 +180,20 @@ pub async fn snapshot_with_login(login: crate::login_accounts::LoginAccount) -> 
     }
 }
 
+/// Provider name first, account identity second — a bare label/email must
+/// never become the card title. See the quota-overview naming rule in
+/// docs/desktop-ui-conventions.md.
 pub(crate) fn login_card_name(login: &crate::login_accounts::LoginAccount) -> String {
-    if !login.label.trim().is_empty() {
-        return login.label.clone();
+    let label = if !login.label.trim().is_empty() {
+        login.label.trim()
+    } else {
+        login.email.trim()
+    };
+    if label.is_empty() {
+        format!("Copilot @{}", login.account_id)
+    } else {
+        format!("Copilot — {label}")
     }
-    if !login.email.trim().is_empty() {
-        return format!("Copilot — {}", login.email);
-    }
-    format!("Copilot @{}", login.account_id)
 }
 
 async fn fetch() -> Result<Snapshot, String> {
@@ -242,9 +278,19 @@ async fn fetch_with_token(token: &str, id: &str, name: &str) -> Result<Snapshot,
 #[cfg(test)]
 mod tests {
     use super::{
-        copilot_json_token, hosts_yml_token, premium_quota_label, premium_quota_node,
+        cli_github_login, copilot_json_token, github_avatar_for_login, hosts_yml_token,
+        premium_quota_label, premium_quota_node,
     };
     use serde_json::json;
+
+    #[test]
+    fn github_cli_avatar_uses_the_active_public_login() {
+        let raw = "internal.example:\n    user: enterprise-name\ngithub.com:\n    users:\n        other-user:\n    user: 'octocat'\n";
+        assert_eq!(cli_github_login(raw), Some("octocat"));
+        assert_eq!(cli_github_login("github.com:\n    users:\n        user: old\n"), None);
+        assert_eq!(github_avatar_for_login("octocat").as_deref(), Some("https://github.com/octocat.png?size=64"));
+        assert!(github_avatar_for_login("a/b?token=x").is_none());
+    }
 
     #[test]
     fn premium_bucket_accepts_both_names_and_tier_labels() {

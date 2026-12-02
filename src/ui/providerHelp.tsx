@@ -27,6 +27,7 @@ type ProviderHelpProps = {
   boundary: string;
   facts: { label: string; value: string; mono: boolean }[];
   links: { label: string; url: string }[];
+  serviceToggle?: { label: string; toggle: () => Promise<string> };
   test: () => Promise<Result>;
 };
 
@@ -39,6 +40,8 @@ function ProviderHelp({
 }) {
   const [open, setOpen] = useState(true);
   const [result, setResult] = useState<Result>();
+  const [serviceLabel, setServiceLabel] = useState(content.serviceToggle?.label);
+  const [changingService, setChangingService] = useState(false);
   const testButton = useRef<HTMLButtonElement>(null);
 
   async function runTest() {
@@ -103,6 +106,14 @@ function ProviderHelp({
           <div className={result ? "ph-status is-" + result.tone : "ph-status"} title={result?.detail} aria-live="polite">
             {result?.text}
           </div>
+          {content.serviceToggle && (
+            <Button variant="secondary" disabled={changingService} onClick={() => {
+              setChangingService(true);
+              void content.serviceToggle!.toggle().then(setServiceLabel).finally(() => setChangingService(false));
+            }}>
+              {serviceLabel}
+            </Button>
+          )}
           <DialogClose render={<Button variant="secondary" />}>{content.closeLabel}</DialogClose>
           <Button ref={testButton} disabled={result?.tone === "testing"} onClick={() => { void runTest(); }}>
             {result?.tone === "testing" ? content.testingLabel : content.testLabel}

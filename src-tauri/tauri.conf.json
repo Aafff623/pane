@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Pane-Aafff623",
-  "version": "0.13.2",
+  "version": "0.13.3",
   "identifier": "com.aafff623.pane",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -30,7 +30,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src ipc: http://ipc.localhost https://pane.threetwoa.live; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com https://github.com https://lh3.googleusercontent.com https://lh4.googleusercontent.com https://lh5.googleusercontent.com https://lh6.googleusercontent.com https://cdn.auth0.com; font-src 'self' data:; connect-src ipc: http://ipc.localhost https://pane.threetwoa.live; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
     }
   },
   "plugins": {

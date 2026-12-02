@@ -19,6 +19,8 @@ const NAME: &str = "Command Code";
 
 const CREDITS_URL: &str = "https://api.commandcode.ai/alpha/billing/credits";
 const SUBS_URL: &str = "https://api.commandcode.ai/alpha/billing/subscriptions";
+const WHOAMI_URL: &str = "https://api.commandcode.ai/alpha/whoami";
+const SUMMARY_URL: &str = "https://api.commandcode.ai/alpha/usage/summary";
 
 const SESSION_MS: i64 = 5 * 3_600_000;
 const WEEK_MS: i64 = 7 * 86_400_000;
@@ -89,9 +91,21 @@ async fn fetch() -> Result<Snapshot, String> {
 }
 
 async fn fetch_with_key(key: &str, card_id: &str, card_name: &str) -> Result<Snapshot, String> {
-    let credits_req = http().get(CREDITS_URL).bearer_auth(key).send();
-    let subs_req = http().get(SUBS_URL).bearer_auth(key).send();
-    let (credits_resp, subs_resp) = tokio::join!(credits_req, subs_req);
+    let identity = optional_doc(http().get(WHOAMI_URL).bearer_auth(key), "identity").await;
+    let org = identity
+        .as_ref()
+        .and_then(|doc| doc.pointer("/org/id"))
+        .and_then(Value::as_str);
+    let request = |url: &str| {
+        let req = http().get(url).bearer_auth(key);
+        match org {
+            Some(id) => req.query(&[("orgId", id)]),
+            None => req,
+        }
+    };
+    let credits_req = request(CREDITS_URL).send();
+    let subs_req = optional_doc(request(SUBS_URL), "subscriptions");
+    let (credits_resp, subs) = tokio::join!(credits_req, subs_req);
 
     let credits_resp = credits_resp.map_err(|e| format!("credits request: {e}"))?;
     if credits_resp.status().as_u16() == 401 {
@@ -106,19 +120,38 @@ async fn fetch_with_key(key: &str, card_id: &str, card_name: &str) -> Result<Sna
     }
     let credits: Value = super::json_body(credits_resp, 64 * 1024, "credits").await?;
 
-    // Plan name and the billing-cycle reset come from subscriptions. Any
-    // failure here degrades the Monthly row rather than the whole card.
-    let mut subs: Option<Value> = None;
-    if let Ok(resp) = subs_resp {
-        if resp.status().is_success() {
-            if let Ok(doc) = super::json_body(resp, 64 * 1024, "subscriptions").await {
-                subs = Some(doc);
-            }
+    let summary = match subscription(subs.as_ref()).and_then(cycle_dates) {
+        Some((start, _, _)) if credits.pointer("/credits/monthlyCredits").is_some() => {
+            optional_doc(
+                request(SUMMARY_URL).query(&[("since", start)]),
+                "usage summary",
+            )
+            .await
         }
-    }
-
-    let (plan, metrics) = metrics_from_docs(&credits, subs.as_ref())?;
+        _ => None,
+    };
+    let (plan, metrics) = metrics_from_docs(&credits, subs.as_ref(), summary.as_ref())?;
     Ok(Snapshot::ok(card_id, card_name, plan, metrics))
+}
+
+async fn optional_doc(request: reqwest::RequestBuilder, label: &str) -> Option<Value> {
+    let response = request.send().await.ok()?.error_for_status().ok()?;
+    super::json_body(response, 64 * 1024, label).await.ok()
+}
+
+fn subscription(document: Option<&Value>) -> Option<&Value> {
+    let document = document?;
+    document
+        .get("data")
+        .or(Some(document))
+        .filter(|v| v.is_object())
+}
+
+fn cycle_dates(sub: &Value) -> Option<(&str, i64, i64)> {
+    let start = sub.get("currentPeriodStart")?.as_str()?;
+    let end = iso_to_epoch_ms(sub.get("currentPeriodEnd")?.as_str()?)?;
+    let period = end - iso_to_epoch_ms(start)?;
+    (period > 0).then_some((start, end, period))
 }
 
 fn plan_display_name(plan_id: Option<&str>) -> Option<String> {
@@ -171,20 +204,29 @@ fn iso_to_epoch_ms(raw: &str) -> Option<i64> {
 fn metrics_from_docs(
     credits: &Value,
     subs: Option<&Value>,
+    summary: Option<&Value>,
 ) -> Result<(Option<String>, Vec<Metric>), String> {
-    let windows = credits.get("windowLimits").ok_or_else(|| {
-        "unexpected credits response shape (endpoint is undocumented)".to_string()
-    })?;
     let credit_pool = credits.get("credits");
+    let windows = credits
+        .get("windowLimits")
+        .or_else(|| credits.pointer("/credits/windowLimits"));
+    if windows.is_none() && credit_pool.is_none() {
+        return Err("unexpected credits response shape".into());
+    }
 
     let mut metrics = Vec::new();
-    if let Some(m) = window_metric(windows.get("fiveHour"), "Session", SESSION_MS) {
+    if let Some(m) = window_metric(
+        windows.and_then(|w| w.get("fiveHour")),
+        "Session",
+        SESSION_MS,
+    ) {
         metrics.push(m);
     }
-    if let Some(m) = window_metric(windows.get("weekly"), "Weekly", WEEK_MS) {
+    if let Some(m) = window_metric(windows.and_then(|w| w.get("weekly")), "Weekly", WEEK_MS) {
         metrics.push(m);
     }
-    if metrics.is_empty() {
+    let sub = subscription(subs);
+    if metrics.is_empty() && sub.and_then(cycle_dates).is_none() {
         // Windows absent: a positive credit pool still renders (the card
         // degrades to a Monthly row). Windows absent AND every pool at
         // zero means the subscription itself is inactive — say so plainly
@@ -204,12 +246,11 @@ fn metrics_from_docs(
         }
     }
 
-    // monthlyCredits is remaining balance. Pricing tables do not establish
-    // this account's actual cap (custom/team/promotional plans can differ).
+    // Pair the current cycle's monthly credits consumed with its remaining
+    // monthly credits. Total cost also includes prepaid and free credits.
     let monthly_left = credit_pool
         .and_then(|c| c.get("monthlyCredits"))
         .and_then(Value::as_f64);
-    let sub = subs.and_then(|s| s.get("data")).or(subs);
     let plan_id = sub
         .and_then(|s| s.get("planId"))
         .and_then(Value::as_str)
@@ -219,11 +260,32 @@ fn metrics_from_docs(
             .and_then(|s| s.get("currentPeriodEnd"))
             .and_then(Value::as_str)
             .and_then(iso_to_epoch_ms);
-        let mut value = format!("${left:.2} credits left");
-        if period_end.is_some() {
-            value.push_str(" · resets with billing cycle");
-        }
-        metrics.push(Metric::text("Monthly", value).with_reset(period_end, None));
+        let cycle = sub.and_then(cycle_dates);
+        let used = summary
+            .filter(|doc| doc.get("periodBasis").and_then(Value::as_str) == Some("billing-period"))
+            .and_then(|doc| doc.get("totalMonthlyCredits"))
+            .and_then(Value::as_f64);
+        let monthly = match (cycle, used) {
+            (Some((_, end, period)), Some(used))
+                if left >= 0.0 && used >= 0.0 && used + left > 0.0 =>
+            {
+                let total = used + left;
+                Metric::progress(
+                    "Monthly",
+                    used / total * 100.0,
+                    Some(format!("${left:.2} of ${total:.2} credits left")),
+                )
+                .with_reset(Some(end), Some(period))
+                .with_usage(
+                    crate::usage_units::UsageUnit::Credits,
+                    used,
+                    Some(total),
+                )
+            }
+            _ => Metric::text("Monthly", format!("${left:.2} credits left"))
+                .with_reset(period_end, None),
+        };
+        metrics.push(monthly);
     }
 
     // Extra credits (purchased + free) bypass the window limits — the
@@ -290,25 +352,37 @@ mod tests {
 
     #[test]
     fn goat_account_renders_three_windows() {
-        let (plan, metrics) = metrics_from_docs(&goat_credits(), Some(&goat_subs())).unwrap();
+        let mut credits = goat_credits();
+        credits["credits"]["purchasedCredits"] = json!(60.0);
+        credits["credits"]["freeCredits"] = json!(10.0);
+        let summary = json!({
+            "periodBasis": "billing-period",
+            "totalMonthlyCredits": 41.2870104886,
+            "totalCost": 56.0
+        });
+        let (plan, metrics) =
+            metrics_from_docs(&credits, Some(&goat_subs()), Some(&summary)).unwrap();
         assert_eq!(plan.as_deref(), Some("GOAT"));
-        assert_eq!(labels(&metrics), ["Session", "Weekly", "Monthly"]);
+        assert_eq!(
+            labels(&metrics),
+            ["Session", "Weekly", "Monthly", "Extra credits"]
+        );
 
         assert_eq!(metrics[0].used_percent, Some(0.06364232 / 14.0 * 100.0));
         assert_eq!(metrics[0].resets_at, Some(1789218784243));
         assert_eq!(metrics[0].period_ms, Some(SESSION_MS));
 
-        // Remaining is observed; a public price table is not an account cap.
-        assert_eq!(metrics[2].used_percent, None);
+        assert_eq!(metrics[2].used_percent, Some(41.2870104886 / 70.0 * 100.0));
+        assert_eq!(metrics[2].period_ms, Some(30 * 86_400_000));
         assert_eq!(
             metrics[2].resets_at,
             iso_to_epoch_ms("2026-10-02T18:03:24.000Z")
         );
         assert!(metrics[2]
-            .value
+            .detail
             .as_deref()
             .unwrap()
-            .contains("$28.71 credits left"));
+            .contains("$28.71 of $70.00 credits left"));
     }
 
     #[test]
@@ -321,7 +395,7 @@ mod tests {
                 "weekly": {"used": 1.19, "cap": 35, "resetAt": 1789733684393i64}
             }
         });
-        let (_, metrics) = metrics_from_docs(&credits, Some(&goat_subs())).unwrap();
+        let (_, metrics) = metrics_from_docs(&credits, Some(&goat_subs()), None).unwrap();
         assert_eq!(metrics[0].resets_at, None); // not "not started" → no epoch-0 countdown
         assert_eq!(metrics[0].period_ms, Some(SESSION_MS));
         assert_eq!(metrics[1].resets_at, Some(1789733684393));
@@ -329,7 +403,7 @@ mod tests {
 
     #[test]
     fn missing_subscriptions_degrades_monthly_to_dollars() {
-        let (plan, metrics) = metrics_from_docs(&goat_credits(), None).unwrap();
+        let (plan, metrics) = metrics_from_docs(&goat_credits(), None, None).unwrap();
         assert_eq!(plan, None);
         assert_eq!(metrics[2].kind, "text");
         assert!(metrics[2].value.as_deref().unwrap().contains("$28.71"));
@@ -340,20 +414,20 @@ mod tests {
     fn unknown_plan_degrades_monthly_to_dollars_not_wrong_percent() {
         let mut subs = goat_subs();
         subs["data"]["planId"] = json!("some-future-plan");
-        let (plan, metrics) = metrics_from_docs(&goat_credits(), Some(&subs)).unwrap();
+        let (plan, metrics) = metrics_from_docs(&goat_credits(), Some(&subs), None).unwrap();
         assert_eq!(plan.as_deref(), Some("some-future-plan"));
         assert_eq!(metrics[2].kind, "text");
     }
 
     #[test]
     fn extra_credits_row_appears_only_when_present() {
-        let (_, plain) = metrics_from_docs(&goat_credits(), None).unwrap();
+        let (_, plain) = metrics_from_docs(&goat_credits(), None, None).unwrap();
         assert!(!labels(&plain).contains(&"Extra credits"));
 
         let mut credits = goat_credits();
         credits["credits"]["purchasedCredits"] = json!(3.2);
         credits["credits"]["freeCredits"] = json!(0.5);
-        let (_, extra) = metrics_from_docs(&credits, None).unwrap();
+        let (_, extra) = metrics_from_docs(&credits, None, None).unwrap();
         assert_eq!(
             labels(&extra),
             ["Session", "Weekly", "Monthly", "Extra credits"]
@@ -374,7 +448,9 @@ mod tests {
         ] {
             let mut subs = goat_subs();
             subs["data"]["planId"] = json!(id);
-            let (_, rows) = metrics_from_docs(&goat_credits(), Some(&subs)).unwrap();
+            let summary = json!({"periodBasis": "all-time", "totalMonthlyCredits": 1000});
+            let (_, rows) =
+                metrics_from_docs(&goat_credits(), Some(&subs), Some(&summary)).unwrap();
             assert_eq!(rows[2].kind, "text");
             assert_eq!(rows[2].used_percent, None);
         }
@@ -389,15 +465,13 @@ mod tests {
                 "weekly": {"used": 2.0, "cap": 35.0, "resetAt": 1789733684393i64}
             }
         });
-        let (_, metrics) = metrics_from_docs(&credits, None).unwrap();
+        let (_, metrics) = metrics_from_docs(&credits, None, None).unwrap();
         assert_eq!(labels(&metrics), ["Weekly", "Monthly"]);
     }
 
     #[test]
     fn totally_unexpected_shape_is_an_error() {
-        assert!(metrics_from_docs(&json!({"foo": 1}), None).is_err());
-        let no_windows = json!({"credits": {"monthlyCredits": 5.0}});
-        assert!(metrics_from_docs(&no_windows, None).is_err());
+        assert!(metrics_from_docs(&json!({"foo": 1}), None, None).is_err());
     }
 
     #[test]
@@ -411,7 +485,7 @@ mod tests {
             "windowLimits": {"limited": false, "fiveHour": null, "weekly": null}
         });
         let subs = json!({"success": true, "data": null});
-        let err = metrics_from_docs(&credits, Some(&subs))
+        let err = metrics_from_docs(&credits, Some(&subs), None)
             .err()
             .expect("dead shape must be an error");
         assert!(
@@ -428,10 +502,23 @@ mod tests {
             "credits": {"monthlyCredits": 12.5, "purchasedCredits": 0.0, "freeCredits": 0.0},
             "windowLimits": {"limited": false, "fiveHour": null, "weekly": null}
         });
-        let (plan, metrics) = metrics_from_docs(&credits, None).unwrap();
+        let (plan, metrics) = metrics_from_docs(&credits, None, None).unwrap();
         assert_eq!(plan, None);
         assert_eq!(labels(&metrics), ["Monthly"]);
         assert_eq!(metrics[0].kind, "text");
         assert!(metrics[0].value.as_deref().unwrap().contains("$12.50"));
+    }
+
+    #[test]
+    fn exhausted_monthly_pool_keeps_its_bar_without_rolling_windows() {
+        let credits = json!({"credits": {"monthlyCredits": 0.0, "purchasedCredits": 5.0}});
+        let summary = json!({
+            "periodBasis": "billing-period",
+            "totalMonthlyCredits": 70,
+            "totalPurchasedCredits": 4
+        });
+        let (_, metrics) = metrics_from_docs(&credits, Some(&goat_subs()), Some(&summary)).unwrap();
+        assert_eq!(labels(&metrics), ["Monthly", "Extra credits"]);
+        assert_eq!(metrics[0].used_percent, Some(100.0));
     }
 }

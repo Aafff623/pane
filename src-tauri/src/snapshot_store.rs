@@ -64,6 +64,52 @@ pub(crate) struct CachedSnap {
     pub(crate) snap: providers::Snapshot,
 }
 
+/// Login families whose older snapshots could store the account label as the
+/// entire name. Relay site/key names and other families have their own format.
+fn login_snapshot_provider_name(id: &str) -> Option<&'static str> {
+    let (family, _) = id.split_once('@')?;
+    match family {
+        "codex" | "copilot" | "kiro" | "qoder" | "windsurf" | "trae" | "zed" | "grok"
+        | "codebuddy" | "codebuddycn" | "workbuddy" | "workbuddyai" => {
+            crate::provider_catalog::provider_definition(family).map(|provider| provider.display_name)
+        }
+        _ => None,
+    }
+}
+
+fn normalize_cached_login_name(snapshot: &mut Snapshot) {
+    let Some(provider) = login_snapshot_provider_name(&snapshot.id) else {
+        return;
+    };
+    let prefix = format!("{provider} — ");
+    let name = snapshot.name.trim();
+    let suffix = name.strip_prefix(&prefix).unwrap_or(name);
+    let suffix = match provider {
+        "Zed" => suffix.strip_prefix(&prefix).unwrap_or(suffix),
+        "WorkBuddy" | "WorkBuddy AI" if suffix.strip_prefix(&prefix) == Some("desktop app") => "desktop app",
+        _ => suffix,
+    };
+    let normalized = if suffix.is_empty() || name == provider {
+        provider.to_string()
+    } else if name.starts_with(&format!("{provider} @")) {
+        name.to_string()
+    } else {
+        format!("{prefix}{suffix}")
+    };
+    if provider == "Zed" && snapshot.plan.as_deref() == Some(snapshot.name.as_str()) {
+        snapshot.plan = Some(normalized.clone());
+    }
+    snapshot.name = normalized;
+}
+
+pub(crate) fn decode_cached_snapshots(raw: &str) -> serde_json::Result<HashMap<String, CachedSnap>> {
+    let mut snapshots: HashMap<String, CachedSnap> = serde_json::from_str(raw)?;
+    for entry in snapshots.values_mut() {
+        normalize_cached_login_name(&mut entry.snap);
+    }
+    Ok(snapshots)
+}
+
 pub(crate) fn cached_kimi_ok_from(doc: &Value, now_ms: i64) -> bool {
     if doc.pointer("/kimi/snap/status").and_then(Value::as_str) != Some("ok") {
         return false;
@@ -124,7 +170,19 @@ pub(crate) fn restore_last_success_after_error(
         return false;
     }
     let warning = current.error.clone();
+    // Prefer the current account title over a stale one. Generic errors from
+    // the refresh gate only know the family name, so keep the cached identity.
+    let current_name = login_snapshot_provider_name(&current.id)
+        .filter(|provider| !current.name.trim().is_empty() && current.name.trim() != *provider)
+        .map(|_| current.name.clone());
     *current = previous.clone();
+    normalize_cached_login_name(current);
+    if let Some(name) = current_name {
+        if current.id.starts_with("zed@") && current.plan.as_deref() == Some(current.name.as_str()) {
+            current.plan = Some(name.clone());
+        }
+        current.name = name;
+    }
     if providers::should_mark_stale(age_ms > STALE_GRACE_MS, consecutive_failures) {
         current.stale = true;
         current.warning = warning;
@@ -632,6 +690,49 @@ mod tests {
         assert!(!cached_kimi_ok_from(&err, now));
         assert!(!cached_kimi_ok_from(&json!({}), now));
     }
+    #[test]
+    fn boot_cache_normalizes_legacy_login_names_but_keeps_relay_names() {
+        let rows = [
+            ("codex", "Codex", "Codex"),
+            ("codex@a", " user@example.test ", "Codex — user@example.test"),
+            ("qoder@b", " Qoder — 团队 ", "Qoder — 团队"),
+            ("copilot@c", "Copilot @legacy", "Copilot @legacy"),
+            ("zed@d", "Zed — Zed — 12", "Zed — 12"),
+            ("workbuddy@e", "WorkBuddy — WorkBuddy — desktop app", "WorkBuddy — desktop app"),
+            ("workbuddyai@f", "WorkBuddy AI — desktop app", "WorkBuddy AI — desktop app"),
+            ("onenewapi@site", "My relay · Production", "My relay · Production"),
+        ];
+        let old: HashMap<_, _> = rows.iter().map(|&(id, name, _)| {
+            (id, CachedSnap { at: 42, snap: Snapshot::ok(id, name,
+                id.starts_with("zed@").then(|| name.to_string()), vec![]) })
+        }).collect();
+        let loaded = decode_cached_snapshots(&serde_json::to_string(&old).unwrap()).unwrap();
+        for (id, _, name) in rows {
+            assert_eq!(loaded[id].at, 42);
+            assert_eq!(loaded[id].snap.name, name);
+        }
+        assert_eq!(loaded["zed@d"].snap.plan.as_deref(), Some("Zed — 12"));
+        let loaded_again = decode_cached_snapshots(&serde_json::to_string(&loaded).unwrap()).unwrap();
+        assert_eq!(loaded_again["codex@a"].snap.name, "Codex — user@example.test");
+    }
+
+    #[test]
+    fn transient_login_error_restores_quota_with_the_current_account_name() {
+        let id = "codex@a";
+        let old = Snapshot::ok(id, "old@example.test", Some("Plus".into()), vec![Metric::progress("Weekly", 25.0, None)]);
+        let cache_entry = CachedSnap { at: 1_000, snap: old };
+        let mut cache = HashMap::from([(id.into(), cache_entry)]);
+        let mut failures = HashMap::new();
+        for (fresh, expected) in [("Codex — 现用账号", "Codex — 现用账号"), ("Codex", "Codex — old@example.test")] {
+            let mut current = Snapshot::error(id, fresh, "timeout".into());
+            assert!(!merge_snapshot(&mut current, &mut cache, &mut failures, STALE_GRACE_MS + 2_000).0);
+            assert_eq!(current.name, expected);
+            assert_eq!(current.plan.as_deref(), Some("Plus"));
+            assert_eq!(current.metrics[0].used_percent, Some(25.0));
+            assert_eq!(cache[id].at, 1_000);
+        }
+    }
+
     #[test]
     fn recent_error_fallback_within_grace_is_not_marked_stale() {
         let previous = Snapshot::ok(

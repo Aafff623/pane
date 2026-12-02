@@ -20,7 +20,11 @@ import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./o
 import { MECHANISMS } from "./providerMechanisms";
 import { uiIcon, type UiIconName } from "./uiIcons";
 import { fitDashboardTypography, observeDashboardTypography } from "./responsiveTypography";
-import { overviewTextHeadline, overviewTextMetrics } from "./overviewTextMetrics";
+import { overviewResetAt, overviewTextReading } from "./overviewTextMetrics";
+import { placeContextSubmenu } from "./ui/contextMenuPlacement";
+import { enabledOverviewQuotaPools, hiddenOverviewPoolsAfterChange, overviewQuotaPools } from "./overviewQuotaPools";
+import type { OverviewQuotaPool } from "./overviewQuotaPools";
+import { groupSpendModels, type ModelSpend, type SpendModelChannel, type SpendWindow } from "./spendModels";
 import { RefreshState } from "./refreshState";
 import { RenderScheduler } from "./renderScheduler";
 import { primaryMeterTrend, type MeterTrend, type UsageUnit } from "./usageUnits";
@@ -67,6 +71,7 @@ if (IS_PANEL_FORM) document.body.classList.add("panel-form");
 import { gsap } from "gsap";
 import paneLogo from "./assets/pane-logo.png?inline";
 import paneIcon from "./assets/pane-icon.png?inline";
+import authAvatarFallback from "./assets/auth-avatar-robot.webp";
 import { SKIN_STORAGE_KEY, SKIN_PACKS_STORAGE_KEY, readSkin, normalizeSkin, embedSkinImages, packSkinList, isPackSkin, refreshInstalledPacks, remotePackIndex, remoteIndexErrorClass, isNewerVersion, refreshSkinIndex, broadcastSkinPackChange, skinIndexSettled, skinIndexRefreshing, type SkinId } from "./skins";
 import { playSkinTransition } from "./skinTransition";
 import { playThemeStartup } from "./themeStartup";
@@ -198,14 +203,6 @@ interface SourceProbeReport {
   envKeys: { name: string; family: string | null; supported: boolean }[];
 }
 
-interface ModelSpend {
-  model: string;
-  cost: number;
-  tokens: number;
-  stored_cost?: number | null;
-  missing_pricing?: boolean;
-}
-
 interface SpendSourceStatusRow {
   id: string;
   tool: string;
@@ -227,12 +224,6 @@ interface SpendSourceStatusRow {
   yielded_usage?: boolean;
   /// Files whose incremental resume was abandoned for a full re-read.
   pins?: { file: string; reason: string }[];
-}
-
-interface SpendWindow {
-  cost: number;
-  tokens: number;
-  models: ModelSpend[];
 }
 
 interface ProviderSpend {
@@ -573,6 +564,7 @@ interface ProviderLayout {
   metricOrder: string[];
   onDemand: string[];
   hidden: string[];
+  hiddenOverviewPools?: string[];
   starred: string[];
   expanded: boolean;
   // One-shot: Bonus used to be a bar (always-visible). After the demotion
@@ -625,6 +617,8 @@ interface PanelIntent {
   at: number;
   /// The panel should also start/show this family's sign-in dialog.
   login?: boolean;
+  /// Navigate to a credential row without opening its add-key form.
+  focusOnly?: boolean;
   /// Settings sub-page to land on; only `skins` uses it today.
   page?: "skins";
 }
@@ -1431,9 +1425,9 @@ function resolveDisplayedAccount(family: string, defaultId: string, accountIds: 
   const recovering = accountIds
     .filter((id) => {
       const snap = lastSnapshots.find((s) => s.id === id);
-      return snap?.status === "ok" && isSnapshotMaxed(snap) && nearestResetSeconds(id) > 0;
+      return snap?.status === "ok" && isSnapshotMaxed(snap) && nearestResetSeconds(id, false) > 0;
     })
-    .sort((a, b) => nearestResetSeconds(a) - nearestResetSeconds(b));
+    .sort((a, b) => nearestResetSeconds(a, false) - nearestResetSeconds(b, false));
   if (recovering.length) {
     return recovering[0];
   }
@@ -1853,7 +1847,6 @@ async function reloadConfigFromBackend(force = false): Promise<void> {
     const keyRows = document.querySelector("#panel-keys-rows");
     if (keyRows && !keyRows.closest("[hidden]")) renderSettingsProviderKeys();
   }
-  pruneEmptyCardGroups();
   // The other window may have just handed us a "open this family" request.
   applyPanelIntent();
   applyLocale();
@@ -2521,18 +2514,29 @@ function syncAccountName(accountId: string, name: string): void {
     .catch(() => {});
 }
 
-/// The name an overview/detail row should show for the account it actually
-/// presents. Stable ids resolve their own note/label/email. A bare default
-/// card only borrows the first account's name when that account has an
-/// explicit note; otherwise it keeps the provider title — a generated
-/// "Account N" is not a better overview name than "ClinePass".
-function shownDisplayName(cardSnap: Snapshot, shownSnap: Snapshot, family: string, fallback: string): string {
-  const list = accountsCache.get(family) ?? [];
-  if (shownSnap.id.includes("@")) return labelForAccount(shownSnap.id, list, fallback);
-  if (!supportsExtraAccounts(family)) return notedName(cardSnap.id, fallback);
-  const first = list[0]?.id;
-  if (first && accountNote(first)) return labelForAccount(first, list, fallback);
-  return notedName(cardSnap.id, fallback);
+/// The quota-overview tile is a PROVIDER card: its title names the vendor.
+/// Account emails, key labels and generated "Account N" names belong to the
+/// account rows, the fold badge and the hover tip — never to the card title.
+/// A note set on the PROVIDER card still wins (it names the card itself);
+/// an ACCOUNT note only ever names that account's row.
+function overviewCardName(family: string): string {
+  return notedName(family, providerDisplayName(family));
+}
+
+/// Identify the quota's account. Bare ids can be real defaults, but only
+/// use a label when the account list confirms the mapping for that family.
+function overviewAccountIdentity(shown: Snapshot, family: string): string {
+  const accounts = accountsCache.get(family) ?? [];
+  if (shown.id === family) {
+    if (isBareHintCard(shown)) return "";
+    const account = managedAccountForCard(family, shown.id, accounts);
+    return account ? labelForAccount(account.id ?? shown.id, accounts) : "";
+  }
+  const provider = providerDisplayName(family);
+  const prefix = `${provider} — `;
+  const snapshotName = shown.name?.trim() ?? "";
+  const fallback = snapshotName.startsWith(prefix) ? snapshotName.slice(prefix.length) : snapshotName;
+  return labelForAccount(shown.id, accounts, fallback === provider ? "" : fallback);
 }
 
 // Keep compact labels readable without letting a long custom note stretch a
@@ -2659,16 +2663,6 @@ function cardGroupMemberCount(id: string): number {
     if (entry.group === id) members.add(providerId);
   }
   return members.size;
-}
-
-function pruneEmptyCardGroups(): boolean {
-  const groups = config.layout?.groups;
-  if (!groups?.length) return false;
-  const kept = groups.filter((g) => cardGroupMemberCount(g.id) > 0);
-  if (kept.length === groups.length) return false;
-  config.layout!.groups = kept;
-  void patchConfig({ layout: config.layout });
-  return true;
 }
 
 /// Deleting a group never orphans its cards: every member drops back to the
@@ -3141,7 +3135,7 @@ function isCoreQuotaMetric(m: Metric): boolean {
   if (label.includes("search")) return false;
   // On-demand is a paid overflow pool, not the plan quota. A spent
   // overflow must not paint the whole card (or its overview ring) red.
-  if (label.includes("on-demand")) return false;
+  if (label.includes("on-demand") || label === "extra usage" || label === "monthly plan credits") return false;
   // A gift-plan row (any campaign: weekend, Dev Day, a model trial) is a
   // bonus beside the subscription itself; once it is spent the plan still
   // serves requests, so it rides like an auxiliary row (same reasoning as
@@ -3288,10 +3282,10 @@ function metricNotStarted(m: Metric): boolean {
   return m.pace?.not_started === true;
 }
 
-function nearestResetSeconds(cardId: string): number {
+function nearestResetSeconds(cardId: string, includeSiblings = true): number {
   const family = providerFamily(cardId);
   const isMerged =
-    cardId === family && supportsExtraAccounts(family) && !isParallelAccountFamily(family);
+    includeSiblings && cardId === family && supportsExtraAccounts(family) && !isParallelAccountFamily(family);
   const cards = isMerged
     ? lastSnapshots.filter((s) => {
         if (providerFamily(s.id) !== family || isCardDisabled(s.id)) return false;
@@ -3476,22 +3470,26 @@ const is5hLabel = (label: string) =>
   /session|5-?hour|5h/i.test(label) && !/week|month|day|year/i.test(label);
 
 function metricWindow(m: Metric): QuotaWindow {
-  if (is5hPeriod(m.period_ms) || is5hLabel(m.label)) return "5h";
   const label = m.label.toLowerCase();
+  if (/month|月度/.test(label)) return "month";
+  if (is5hPeriod(m.period_ms) || is5hLabel(m.label)) return "5h";
+  if (/week/.test(label)) return "week";
+  const days = (m.period_ms ?? Infinity) / 86_400_000;
+  if (days >= 28 && days <= 31) return "month";
   if ((m.period_ms !== null && m.period_ms <= 36 * 3_600_000) || /day|daily|today/.test(label)) {
     return "day";
   }
   if ((m.period_ms !== null && m.period_ms <= 8 * 24 * 3_600_000) || /week/.test(label)) {
     return "week";
   }
-  if (m.period_ms !== null || /month|cycle/.test(label)) return "month";
   return "generic";
 }
 
 function formatHoverReset(m: Metric): string {
   if (metricNotStarted(m)) return t("card.notStarted");
-  if (m.resets_at !== null && m.resets_at > Date.now()) {
-    return t("overview.resetsIn", { time: fmtDuration(m.resets_at - Date.now()) });
+  const reset = overviewResetAt(m.resets_at);
+  if (reset !== null && reset > Date.now()) {
+    return t("overview.resetsIn", { time: fmtDuration(reset - Date.now()) });
   }
   return "";
 }
@@ -3515,8 +3513,11 @@ function overviewHoverTip(s: Snapshot, quota: OverviewQuota, displayName: string
   if (quota.status === "needs_setup") return `${displayName}: ${t("overview.needsSetup")}`;
   if (quota.status === "no_data") return `${displayName}: ${t("overview.noData")}`;
   if (quota.status === "text") {
-    const rows = overviewTextMetrics(s.metrics || [], providerFamily(s.id));
-    return `${displayName}: ${rows.map((m) => `${m.label}: ${m.value ?? m.detail}`).join(" · ")} · ${t("overview.ratioUnknown")}`;
+    if (!quota.valueText) return `${displayName}: ${t("overview.keyBalances")}`;
+    const reset = overviewTab === "month" && quota.resetsAt && quota.resetsAt > Date.now()
+      ? ` · ${t("overview.resetsIn", { time: fmtDuration(quota.resetsAt - Date.now()) })}`
+      : "";
+    return `${displayName}: ${displayMetricLabel(quota.metricLabel)} · ${displayMetricDetail(quota.valueText)}${reset} · ${t("overview.ratioUnknown")}`;
   }
   // A derived ceiling must carry its own wording on hover too — the metric's
   // detail already says "last completed day … ceiling derived from …".
@@ -3528,6 +3529,10 @@ function overviewHoverTip(s: Snapshot, quota: OverviewQuota, displayName: string
   }
 
   const family = providerFamily(s.id);
+  if (overviewTab === "month" && (quota.window === "month" || quota.periodFallback)) {
+    const shown = s.metrics.find((m) => m.label === quota.metricLabel && m.kind === "progress");
+    if (shown) return `${displayName}: ${formatHoverMetric(shown, overviewWindowLabel(quota))}`;
+  }
   const core = (s.metrics || []).filter((m) => isCoreQuotaMetric(m) && m.used_percent !== null);
   const pools = METRIC_POOLS[family];
 
@@ -4109,211 +4114,6 @@ function orderedSnapshots(): Snapshot[] {
 }
 
 
-// ---------------------------------------------------------------------------
-// Usage topology (#60): a read-only provider → model map opened from Overview.
-// Static base = card snapshots + ModelSpend; activity = usage-updated events
-// with a 12 s linger. Wires are hand-built S beziers; motion is CSS-only.
-// ---------------------------------------------------------------------------
-interface TopologyRow {
-  id: string;
-  name: string;
-  status: string;
-  color: string;
-  models: { name: string; tokens: number }[];
-}
-
-const TOPOLOGY_LINGER_MS = 12_000;
-const topologyActiveUntil = new Map<string, number>();
-let topologyOpen = false;
-let topologyOverlay: HTMLElement | null = null;
-let topologyResize: ResizeObserver | null = null;
-let topologyExpiryTimer: number | undefined;
-let topologyPaintQueued = false;
-
-function topologyRows(): TopologyRow[] {
-  return orderedSnapshots()
-    .filter((snapshot) => snapshot.status !== "disabled")
-    .map((snapshot) => {
-      const spend = lastSpend.find((row) => row.id === snapshot.id);
-      const models = (spend?.last30.models ?? [])
-        .filter((model) => model.tokens > 0 || model.cost > 0)
-        .sort((a, b) => b.tokens - a.tokens)
-        .slice(0, 5)
-        .map((model) => ({ name: model.model, tokens: model.tokens }));
-      return {
-        id: snapshot.id,
-        name: snapshot.name,
-        status: snapshot.status,
-        color: providerVisual(snapshot.id)?.iconColor ?? "var(--primary)",
-        models,
-      };
-    })
-    .filter((row) => row.models.length > 0);
-}
-
-/// Called from the usage-updated listener: every snapshot in the payload was
-/// just touched, so its row glows for the linger window.
-function topologyNoteActivity(snapshots: Snapshot[]): void {
-  if (!snapshots.length) return;
-  const until = Date.now() + TOPOLOGY_LINGER_MS;
-  for (const snapshot of snapshots) topologyActiveUntil.set(snapshot.id, until);
-  if (!topologyOpen) return;
-  window.clearTimeout(topologyExpiryTimer);
-  topologyExpiryTimer = window.setTimeout(() => {
-    if (topologyOpen) topologySchedulePaint();
-  }, TOPOLOGY_LINGER_MS + 100);
-  topologySchedulePaint();
-}
-
-function topologySchedulePaint(): void {
-  if (topologyPaintQueued) return;
-  topologyPaintQueued = true;
-  requestAnimationFrame(() => {
-    topologyPaintQueued = false;
-    paintTopology();
-  });
-}
-
-function topologyRowHtml(row: TopologyRow): string {
-  const active = (topologyActiveUntil.get(row.id) ?? 0) > Date.now();
-  const models = row.models.length
-    ? row.models
-        .map(
-          (model) =>
-            `<span class="topology-model" title="${escapeHtml(model.name)}"><i></i>${escapeHtml(model.name)}</span>`,
-        )
-        .join("")
-    : `<span class="topology-model is-empty">${escapeHtml(t("topology.noModels"))}</span>`;
-  return `<div class="topology-row${active ? " live" : ""}" data-topology-row="${escapeHtml(row.id)}" style="--wire:${row.color}">
-    <span class="topology-dot" aria-hidden="true"></span>
-    <span class="topology-name">${escapeHtml(row.name)}</span>
-    <div class="topology-models">${models}</div>
-  </div>`;
-}
-
-function paintTopology(): void {
-  if (!topologyOpen) return;
-  if (!topologyOverlay) {
-    const overlay = document.createElement("div");
-    overlay.id = "topology-page";
-    overlay.className = "topology-page";
-    overlay.setAttribute("role", "dialog");
-    overlay.setAttribute("aria-modal", "true");
-    overlay.setAttribute("aria-labelledby", "topology-title");
-    overlay.addEventListener("pointerdown", (event) => {
-      if (event.target === overlay) closeTopology();
-    });
-    document.body.append(overlay);
-    topologyOverlay = overlay;
-  }
-  const rows = topologyRows();
-  topologyOverlay.innerHTML = `<div class="topology-sheet">
-    <header class="topology-head">
-      <div class="topology-head-text">
-        <p class="topology-kicker">${escapeHtml(t("topology.kicker"))}</p>
-        <h2 id="topology-title">${escapeHtml(t("topology.title"))}</h2>
-        <p class="topology-subtitle">${escapeHtml(t("topology.subtitle"))}</p>
-      </div>
-      <div class="topology-actions">
-        <button type="button" class="mini-btn topology-refresh" data-topology-refresh>${uiIcon("arrowsClockwise")}<span>${escapeHtml(t("topology.refresh"))}</span></button>
-        <button type="button" class="mini-btn topology-close" data-topology-close>${uiIcon("arrowLeft")}<span>${escapeHtml(t("topology.close"))}</span></button>
-      </div>
-    </header>
-    <div class="topology-stage" data-topology-stage>
-      <svg class="topology-wires" aria-hidden="true"></svg>
-      <div class="topology-hub" data-topology-hub>
-        <img src="${paneLogo}" alt="" />
-        <strong>Pane</strong>
-        <span>${escapeHtml(t("topology.readonly"))}</span>
-      </div>
-      <div class="topology-rows" data-topology-rows>
-        ${rows.length ? rows.map(topologyRowHtml).join("") : `<p class="topology-empty">${escapeHtml(t("topology.empty"))}</p>`}
-      </div>
-    </div>
-    <footer class="topology-foot">${escapeHtml(t("topology.foot"))}</footer>
-  </div>`;
-  topologyOverlay
-    .querySelector<HTMLElement>("[data-topology-close]")
-    ?.addEventListener("click", () => closeTopology());
-  topologyOverlay
-    .querySelector<HTMLElement>("[data-topology-refresh]")
-    ?.addEventListener("click", (event) => {
-      const button = event.currentTarget as HTMLButtonElement;
-      if (button.disabled) return;
-      button.disabled = true;
-      void refresh(true, false, true).finally(() => {
-        button.disabled = false;
-      });
-    });
-  const stage = topologyOverlay.querySelector<HTMLElement>("[data-topology-stage]");
-  if (stage) {
-    topologyResize?.disconnect();
-    topologyResize = new ResizeObserver(() => layoutTopologyWires());
-    topologyResize.observe(stage);
-  }
-  requestAnimationFrame(() => layoutTopologyWires());
-}
-
-function layoutTopologyWires(): void {
-  if (!topologyOpen || !topologyOverlay) return;
-  const stage = topologyOverlay.querySelector<HTMLElement>("[data-topology-stage]");
-  const hub = topologyOverlay.querySelector<HTMLElement>("[data-topology-hub]");
-  const wires = topologyOverlay.querySelector<SVGSVGElement>(".topology-wires");
-  if (!stage || !hub || !wires) return;
-  const stageRect = stage.getBoundingClientRect();
-  if (stageRect.width <= 0 || stageRect.height <= 0) return;
-  const hubRect = hub.getBoundingClientRect();
-  const sx = hubRect.right - stageRect.left;
-  const sy = hubRect.top + hubRect.height / 2 - stageRect.top;
-  const paths: string[] = [];
-  for (const row of topologyOverlay.querySelectorAll<HTMLElement>("[data-topology-row]")) {
-    const rect = row.getBoundingClientRect();
-    const tx = rect.left - stageRect.left;
-    const ty = rect.top + rect.height / 2 - stageRect.top;
-    const mx = sx + (tx - sx) / 2;
-    const live = row.classList.contains("live");
-    const d = `M ${sx} ${sy} C ${mx} ${sy} ${mx} ${ty} ${tx} ${ty}`;
-    const color = getComputedStyle(row).getPropertyValue("--wire").trim() || "var(--primary)";
-    paths.push(
-      `<path class="topology-wire${live ? " live" : ""}" d="${d}" style="--wire:${escapeHtml(color)}" vector-effect="non-scaling-stroke"></path>`,
-    );
-    paths.push(
-      `<circle class="topology-joint${live ? " live" : ""}" cx="${tx}" cy="${ty}" r="2.6" style="--wire:${escapeHtml(color)}"></circle>`,
-    );
-  }
-  wires.setAttribute("viewBox", `0 0 ${Math.ceil(stageRect.width)} ${Math.ceil(stageRect.height)}`);
-  wires.setAttribute("width", String(Math.ceil(stageRect.width)));
-  wires.setAttribute("height", String(Math.ceil(stageRect.height)));
-  wires.innerHTML = paths.join("");
-}
-
-function topologyEscape(event: KeyboardEvent): void {
-  if (event.key !== "Escape" || event.isComposing) return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  closeTopology();
-}
-
-function openTopology(): void {
-  if (topologyOpen) return;
-  topologyOpen = true;
-  document.body.classList.add("topology-open");
-  paintTopology();
-  document.addEventListener("keydown", topologyEscape, true);
-}
-
-function closeTopology(): void {
-  if (!topologyOpen) return;
-  topologyOpen = false;
-  document.body.classList.remove("topology-open");
-  document.removeEventListener("keydown", topologyEscape, true);
-  window.clearTimeout(topologyExpiryTimer);
-  topologyResize?.disconnect();
-  topologyResize = null;
-  topologyOverlay?.remove();
-  topologyOverlay = null;
-}
-
 /// Overview is one ring per family. Parallel extra cards stay on the
 /// dashboard, but repeating the same truncated name in the grid looks
 /// like a duplicate (two "Antig..." tiles).
@@ -4338,20 +4138,10 @@ function overviewSnapshots(): Snapshot[] {
 /// stored default failed or a parallel sibling has exhausted its quota.
 function pickOverviewShown(card: Snapshot): Snapshot {
   const family = providerFamily(card.id);
-  const siblings = lastSnapshots.filter(
-    (snap) => providerFamily(snap.id) === family && !isCardDisabled(snap.id) &&
-      !isBareHintCard(snap) &&
-      (!snap.id.includes("@") || !accountsCache.has(family) ||
-        accountsCache.get(family)?.some((account) => account.id === snap.id)),
-  );
-  if (isBareHintCard(card) && siblings.length >= 1) {
-    // The bare hint must never stand in for a family that has accounts.
-    const selected = resolveDisplayedAccount(family, card.id, siblings.map((s) => s.id));
-    return siblings.find((s) => s.id === selected) ?? siblings[0];
-  }
-  if (siblings.length <= 1) return card;
+  const siblings = overviewAccountSnapshots(family);
+  if (siblings.length <= 1) return siblings[0] ?? card;
   const selected = resolveDisplayedAccount(family, card.id, siblings.map((s) => s.id));
-  return siblings.find((s) => s.id === selected) ?? card;
+  return siblings.find((s) => s.id === selected) ?? siblings[0];
 }
 
 /// Views `snapshots` as if a bare `onenewapi` family card existed: when any
@@ -4389,9 +4179,9 @@ type DonutEntry = {
   /// How many of `w.tokens` are derived. Kept per-entry because a by-model
   /// slice can merge measured and estimated tools under one model name.
   estTokens?: number;
-  /// Present on the synthetic "Others" entry: the folded-in providers,
-  /// largest first, for the hover breakdown.
-  parts?: { id: string; name: string; w: SpendWindow }[];
+  /// Channels within a model, or tools folded into the "Others" entry.
+  parts?: SpendModelChannel[];
+  byModel?: true;
 };
 
 const OTHERS_ID = "__others__";
@@ -4434,8 +4224,8 @@ function historyEntries(range: Exclude<RangeTab, "d30">): DonutEntry[] {
   return foldDonutEntries(base, "last30");
 }
 
-function foldDonutEntries(all: DonutEntry[], tab: SpendTab): DonutEntry[] {
-  const visible = all
+function visibleSpendEntries(all: DonutEntry[]): DonutEntry[] {
+  return all
     // Membership, order, and wedge share all follow the active metric so
     // the legend ranking always matches the ring (cost keeps a half-cent
     // noise floor).
@@ -4447,7 +4237,10 @@ function foldDonutEntries(all: DonutEntry[], tab: SpendTab): DonutEntry[] {
           : e.w.cost > 0.005,
     )
     .sort((a, b) => spendVal(b.w) - spendVal(a.w));
+}
 
+function foldDonutEntries(all: DonutEntry[], tab: SpendTab): DonutEntry[] {
+  const visible = visibleSpendEntries(all);
   // Small spenders fold into a single "Others" wedge — even a lone one,
   // so under-threshold providers never claim their own legend row. Only
   // exception: at least one named provider must remain, because an
@@ -4498,78 +4291,29 @@ function donutEntriesForRange(range: RangeTab): DonutEntry[] {
   return range === "d30" ? donutEntries("last30") : historyEntries(range);
 }
 
-/// Model-name normalization for the by-model spend view: strips relay
-/// route prefixes ("api2/glm-5.3", "Command-Code-Goat/deepseek/…" → the
-/// last path segment) and case-folds, so one model reached through
-/// different tools/relays merges into a single slice.
-function normalizeModelKey(model: string): string {
-  let m = model.trim();
-  const slash = m.lastIndexOf("/");
-  if (slash !== -1) m = m.slice(slash + 1);
-  return m.toLowerCase();
-}
-
-type ModelAgg = {
-  name: string;
-  w: SpendWindow;
-  estimated: boolean;
-  estTokens: number;
-  parts: { id: string; name: string; w: SpendWindow }[];
-};
-
-/// Merge per-tool model rows into per-model entries. `parts` carries the
-/// per-tool breakdown so the hover card can show who burned what.
-function aggregateModels(rows: { id: string; name: string; models: ModelSpend[]; estimated?: boolean }[]): Map<string, ModelAgg> {
-  const acc = new Map<string, ModelAgg>();
-  for (const row of rows) {
-    for (const m of row.models) {
-      if (m.cost <= 0 && m.tokens <= 0) continue;
-      const key = normalizeModelKey(m.model);
-      let agg = acc.get(key);
-      if (!agg) {
-        agg = {
-          name: m.model,
-          w: { cost: 0, tokens: 0, models: [] },
-          estimated: false,
-          estTokens: 0,
-          parts: [],
-        };
-        acc.set(key, agg);
-      }
-      agg.w.cost += m.cost;
-      agg.w.tokens += m.tokens;
-      agg.estimated = agg.estimated || row.estimated === true;
-      if (row.estimated === true) agg.estTokens += m.tokens;
-      let part = agg.parts.find((p) => p.id === row.id);
-      if (!part) {
-        part = { id: row.id, name: row.name, w: { cost: 0, tokens: 0, models: [] } };
-        agg.parts.push(part);
-      }
-      part.w.cost += m.cost;
-      part.w.tokens += m.tokens;
-    }
-  }
-  return acc;
-}
-
-function entriesFromModelAgg(acc: Map<string, ModelAgg>, tab: SpendTab): DonutEntry[] {
-  const base: DonutEntry[] = [...acc.entries()].map(([key, v]) => ({
-    s: { id: key, name: v.name } as ProviderSpend,
-    w: v.w,
-    parts: v.parts,
-    estimated: v.estimated,
-    estTokens: v.estTokens,
-  }));
-  return foldDonutEntries(base, tab);
+function entriesFromModelSources(rows: Parameters<typeof groupSpendModels>[0]): DonutEntry[] {
+  return visibleSpendEntries(groupSpendModels(rows, providerCatalog).map((group) => ({
+    s: { id: `model:${group.key}`, name: group.name } as ProviderSpend,
+    w: group.w,
+    parts: group.parts.sort((a, b) => spendVal(b.w) - spendVal(a.w)),
+    estimated: group.estTokens > 0,
+    estTokens: group.estTokens,
+    byModel: true,
+  })));
 }
 
 /// By-model slices for the live windows (today/yesterday/last30).
 function modelDonutEntries(tab: SpendTab): DonutEntry[] {
   const rows = [
-    ...lastSpend.map((s) => ({ id: s.id, name: s.name, models: s[tab].models })),
+    ...lastSpend.map((s) => ({
+      id: s.id,
+      name: providerNameForSpend(s.id),
+      models: s[tab].models,
+      estimated: s.estimated,
+    })),
     ...qoderModelSource(tab),
   ];
-  return entriesFromModelAgg(aggregateModels(rows), tab);
+  return entriesFromModelSources(rows);
 }
 
 function modelHistoryEntries(range: Exclude<RangeTab, "d30">): DonutEntry[] {
@@ -4578,7 +4322,7 @@ function modelHistoryEntries(range: Exclude<RangeTab, "d30">): DonutEntry[] {
       .map((row) => ({ id: row.id, name: providerNameForSpend(row.id), models: row.models })),
     ...qoderModelSource(range),
   ];
-  return entriesFromModelAgg(aggregateModels(rows), "last30");
+  return entriesFromModelSources(rows);
 }
 
 function modelEntriesForRange(range: RangeTab): DonutEntry[] {
@@ -4727,19 +4471,67 @@ function donutPop(g: { a0: number; a1: number }): { tx: string; ty: string } {
   return { tx: `${(2.5 * Math.sin(mid)).toFixed(2)}px`, ty: `${(-2.5 * Math.cos(mid)).toFixed(2)}px` };
 }
 
-function legendRowHtml(e: DonutEntry, view: ShareRange): string {
-  const detail = e.activeDays === undefined ? "" : ` <span class="legend-detail">${escapeHtml(t("spend.activeDays", { n: e.activeDays }))}</span>`;
-  const approx = (e.estimatedDays ?? 0) > 0
-    ? ` <span class="legend-detail spend-est" title="${escapeHtml(t("spend.estimatedTip"))}">≈${e.estimatedDays}d</span>`
+function spendModelIcon(id: string, fallback: "rows" | "terminal"): string {
+  return `<span class="legend-ico" aria-hidden="true">${providerVisual(id)?.iconSvg ?? uiIcon(fallback)}</span>`;
+}
+
+function spendModelBrand(id: string): string {
+  const brand = id.slice("model:".length).split("-")[0];
+  switch (brand) {
+    case "deepseek": return "deepseek";
+    case "claude": return "claude";
+    case "gemini": return "gemini";
+    case "gpt": return "codex";
+    case "minimax": return "minimax";
+    case "step": return "stepfun";
+    case "glm": return "zai";
+    default: return "";
+  }
+}
+
+function spendModelChannelValue(channel: SpendModelChannel): string {
+  if (config.spendMetric === "cost" && channel.w.cost === 0
+    && channel.w.models.some((m) => m.missing_pricing)) {
+    return `<span title="${escapeHtml(t("spend.unpriced"))}">—</span>`;
+  }
+  const marker = config.spendMetric === "tokens" && channel.estimated
+    ? `<span title="${escapeHtml(t("spend.estimateTip"))}">≈</span>`
     : "";
+  return marker + escapeHtml(fmtSpendVal(channel.w));
+}
+
+function modelLegendHtml(entry: DonutEntry): string {
+  const name = escapeHtml(entry.s.name);
+  const children = (entry.parts ?? []).map((channel) => {
+    const name = escapeHtml(channel.name);
+    return `
+      <div class="legend-row spend-model-channel" role="listitem">
+        ${spendModelIcon(channel.id, "terminal")}
+        <span class="legend-name" title="${name}">${name}</span>
+        <span class="legend-val">${spendModelChannelValue(channel)}</span>
+      </div>`;
+  }).join("");
+  return `
+    <div class="spend-model">
+      <div class="legend-row spend-model-head" data-pid="${escapeHtml(entry.s.id)}">
+        ${spendModelIcon(spendModelBrand(entry.s.id), "rows")}
+        <span class="legend-name" title="${name}">${name}</span>
+        <span class="legend-val">${escapeHtml(fmtSpendVal(entry.w))}</span>
+      </div>
+      <div class="spend-model-channels" role="list" aria-label="${name}">${children}</div>
+    </div>`;
+}
+
+function legendRowHtml(e: DonutEntry): string {
+  if (e.byModel) return modelLegendHtml(e);
   const icon = providerVisual(e.s.id)?.iconSvg;
   const lead = icon
     ? `<span class="legend-ico">${icon}</span>`
     : `<span class="dot" style="background:${spendColor(e.s.id)}"></span>`;
   return `
-        <div class="legend-row" data-pid="${e.s.id}">
+        <div class="legend-row" data-pid="${escapeHtml(e.s.id)}">
           ${lead}
-          <span class="legend-name">${escapeHtml(e.s.name)}${spendBadgesFor(e.s.id, view, e.estimated === true)}${detail}${approx}</span>
+          <span class="legend-name">${escapeHtml(e.s.name)}</span>
           <span class="legend-val">${fmtSpendVal(e.w)}</span>
         </div>`;
 }
@@ -4887,7 +4679,7 @@ function showSpendPop(anchor: HTMLElement): void {
   const parts = (entry.parts ?? [])
     .map(
       (p) =>
-        `<div class="spend-pop-row">${lead(p.id)}<span class="spend-pop-name">${escapeHtml(p.name)}</span><span class="spend-pop-val">${escapeHtml(fmtSpendVal(p.w))}</span></div>${modelRows(p.w.models)}`,
+        `<div class="spend-pop-row">${entry.byModel ? spendModelIcon(p.id, "terminal") : lead(p.id)}<span class="spend-pop-name">${escapeHtml(p.name)}${spendBadgesFor(p.id, view, p.estimated === true)}</span><span class="spend-pop-val">${entry.byModel ? spendModelChannelValue(p) : escapeHtml(fmtSpendVal(p.w))}</span></div>${modelRows(p.w.models)}`,
     )
     .join("");
   const detail = parts
@@ -4895,9 +4687,13 @@ function showSpendPop(anchor: HTMLElement): void {
     : modelRows(entry.w.models);
   const el = document.createElement("div");
   el.className = "spend-pop";
+  const activeDays = entry.activeDays === undefined ? "" : t("spend.activeDays", { n: entry.activeDays });
+  const estimatedDays = (entry.estimatedDays ?? 0) > 0
+    ? ` <span class="spend-est" title="${escapeHtml(t("spend.estimatedTip"))}">≈${entry.estimatedDays}d</span>` : "";
   el.innerHTML = `
-    <div class="spend-pop-head">${lead(entry.s.id)}<span class="spend-pop-name">${escapeHtml(entry.s.name)}${spendBadgesFor(entry.s.id, view, entry.estimated === true)}</span></div>
+    <div class="spend-pop-head">${entry.byModel ? spendModelIcon(spendModelBrand(entry.s.id), "rows") : lead(entry.s.id)}<span class="spend-pop-name">${escapeHtml(entry.s.name)}${spendBadgesFor(entry.s.id, view, entry.estimated === true)}</span></div>
     <div class="spend-pop-val">${escapeHtml(fmtMoney(entry.w.cost))} · ${escapeHtml(fmtTokens(entry.w.tokens))}</div>
+    ${activeDays || estimatedDays ? `<div class="spend-pop-val">${escapeHtml(activeDays)}${estimatedDays}</div>` : ""}
     ${detail}`;
   document.body.appendChild(el);
   spendPopEl = el;
@@ -5816,7 +5612,7 @@ function renderTotalSpend(): string {
       const g = geo.get(e.s.id)!;
       const pop = donutPop(g);
       const full = g.a1 - g.a0 >= TAU - 0.0001 ? ` data-full="1"` : "";
-      return `<path class="seg" data-pid="${e.s.id}"${full} fill-rule="evenodd"
+      return `<path class="seg" data-pid="${escapeHtml(e.s.id)}"${full} fill-rule="evenodd"
         d="${sectorPath(g.a0, g.a1)}" style="fill:${spendColor(e.s.id)};--tx:${pop.tx};--ty:${pop.ty}"></path>`;
     })
     .join("");
@@ -5865,7 +5661,7 @@ function renderTotalSpend(): string {
         ${colTotalHtml({ ...emptyWindow(), ...totals, models: [] }, estimatedTokensFor(colEntries))}
         ${monthProjectionHtml(rtkMode)}
         <div class="legend">
-          ${shown.map((e) => legendRowHtml(e, rangeTab)).join("")}
+          ${shown.map(legendRowHtml).join("")}
           ${overflow > 0 ? `<div class="legend-row more">+${overflow}</div>` : ""}
         </div>
       </div>`;
@@ -5890,7 +5686,7 @@ function renderTotalSpend(): string {
         </div>
         ${colTotalHtml({ ...emptyWindow(), ...leftTotals, models: [] }, leftEstTokens)}
         <div class="legend">
-          ${leftShown.map((e) => legendRowHtml(e, leftTab)).join("")}
+          ${leftShown.map(legendRowHtml).join("")}
           ${leftOverflow > 0 ? `<div class="legend-row more">+${leftOverflow}</div>` : ""}
         </div>
       </div>`;
@@ -5936,12 +5732,7 @@ function renderTotalSpend(): string {
   // all hides the row.
   const creditRows = creditEntriesForRange(rangeSelected ? rangeTab : spendTab === "yesterday" ? "yesterday" : "today");
   const creditRow = !rtkMode && creditRows.length
-    ? `<div class="spend-credits" title="${escapeHtml(t("usage.metersTip"))}"><span class="spend-credits-label">${escapeHtml(t("usage.meters"))}</span>${creditRows
-        .map(
-          (row) =>
-            `<span class="spend-credit-item"><span class="spend-credit-name">${escapeHtml(row.name)}</span><span class="spend-credit-value">${escapeHtml(formatUsageQuantity(row.value, row.unit))}</span>${row.note ? `<span class="spend-credit-note">${escapeHtml(row.note)}</span>` : ""}</span>`,
-        )
-        .join("")}</div>`
+    ? `<div class="spend-credits" title="${escapeHtml(t("usage.metersTip"))}"><span class="spend-credits-label">${escapeHtml(t("usage.meters"))}</span>${creditRows.map(measuredUsageRow).join("")}</div>`
     : "";
 
   const contributors = [
@@ -6468,7 +6259,7 @@ interface OverviewQuota {
   status: "ok" | "maxed" | "error" | "no_data" | "text" | "needs_setup";
 }
 
-function extractOverviewQuota(s: Snapshot, cardIsMaxed = false, cardId = ""): OverviewQuota {
+function extractOverviewQuota(s: Snapshot, poolMetrics?: Metric[]): OverviewQuota {
   if (s.status !== "ok") {
     return {
       window: null,
@@ -6485,8 +6276,9 @@ function extractOverviewQuota(s: Snapshot, cardIsMaxed = false, cardId = ""): Ov
     };
   }
 
-  const percents = (s.metrics || []).filter(
-    (m) => isCoreQuotaMetric(m) && m.used_percent !== null,
+  const metrics = poolMetrics ?? s.metrics;
+  const percents = metrics.filter(
+    (m) => (poolMetrics ? m.kind === "progress" : isCoreQuotaMetric(m)) && m.used_percent !== null,
   );
   // Session-window metrics win: they are the most binding quota a provider
   // reports. Week/month labels stay excluded even when a metric happens to
@@ -6511,14 +6303,22 @@ function extractOverviewQuota(s: Snapshot, cardIsMaxed = false, cardId = ""): Ov
   };
 
   const family = providerFamily(s.id);
-  const preferWeek = overviewTab === "week" && !OVERVIEW_KEEP_BINDING.has(family);
+  const preferWeek = overviewTab === "week" && (poolMetrics !== undefined || !OVERVIEW_KEEP_BINDING.has(family));
   const weekPercents = percents.filter((m) => metricWindow(m) === "week");
-  const monthPercents = percents.filter((m) => metricWindow(m) === "month");
+  const monthPercents = metrics.filter((m) =>
+    m.kind === "progress" && m.used_percent !== null && metricWindow(m) === "month",
+  );
+  const monthText = overviewTab === "month" && monthPercents.length === 0
+    ? metrics.find((m) => m.kind === "text" && (m.value || m.detail) && metricWindow(m) === "month")
+    : undefined;
 
   let best: Metric | null = null;
   let periodFallback = false;
   if (overviewTab === "month" && monthPercents.length > 0) {
-    best = pickOverview(monthPercents);
+    const monthlyCore = monthPercents.filter(isCoreQuotaMetric);
+    best = pickOverview(monthlyCore.length ? monthlyCore : monthPercents);
+  } else if (monthText) {
+    best = monthText;
   } else if (overviewTab === "month" && weekPercents.length > 0) {
     // Some providers expose only a rolling session and weekly window. Keep
     // the ring useful and make the fallback explicit in the tile metadata.
@@ -6540,19 +6340,14 @@ function extractOverviewQuota(s: Snapshot, cardIsMaxed = false, cardId = ""): Ov
     );
   }
 
-  if (best) {
+  if (best?.kind === "progress") {
     const usedPercent = Math.min(100, Math.max(0, best.used_percent ?? 0));
-    // The ring follows the metric it displays — a sibling pool at 100%
-    // must not force this one to a red 100. Fold state (`cardIsMaxed`)
-    // only fills in a reset time when the shown bar itself is spent.
+    // The reading and reset belong to the same metric.
     const isMaxed = (!isDerivedCeilingDetail(best.detail) && usedPercent >= MAXED_PCT) || (!!s.plan && /out of credit/i.test(s.plan));
-    const resetSecs = cardIsMaxed && cardId ? nearestResetSeconds(cardId) : 0;
-    const resetsAt =
-      best.resets_at ?? (resetSecs > 0 ? Date.now() + resetSecs * 1000 : null);
     return {
       window: metricWindow(best),
       usedPercent,
-      resetsAt,
+      resetsAt: overviewResetAt(best.resets_at),
       notStarted: metricNotStarted(best),
       metricLabel: best.label,
       metricDetail: best.detail ?? null,
@@ -6566,17 +6361,22 @@ function extractOverviewQuota(s: Snapshot, cardIsMaxed = false, cardId = ""): Ov
 
   // No percent metric, but a text row ("¥12.34" balances, MCP notes)?
   // Surface its value so tiles read real content instead of 无用量数据.
-  const textMetric = overviewTextMetrics(s.metrics || [], providerFamily(s.id))[0];
-  if (textMetric) {
+  // Firecrawl keys may share a team balance. The folded view already shows
+  // the key count, and the key list owns the individual balances.
+  const perKeyBalance = family === "firecrawl" && keyAvailabilityCounts(s.metrics).total > 1; // provider-specific: multiple Firecrawl keys may share a team balance
+  const textMetric = perKeyBalance ? undefined : monthText ?? metrics.find(
+    (m) => m.kind === "text" && (m.value ?? m.detail),
+  );
+  if (perKeyBalance || textMetric) {
     return {
       window: null,
       usedPercent: 0,
-      resetsAt: textMetric.resets_at,
+      resetsAt: overviewResetAt(textMetric?.resets_at ?? null),
       notStarted: false,
-      metricLabel: textMetric.label,
-      metricDetail: textMetric.detail ?? null,
+      metricLabel: textMetric?.label ?? "",
+      metricDetail: textMetric?.detail ?? null,
       derivedCeiling: false,
-      valueText: textMetric.value ?? textMetric.detail ?? null,
+      valueText: textMetric?.value ?? textMetric?.detail ?? null,
       periodFallback: false,
       isMaxed: false,
       status: "text",
@@ -6642,12 +6442,31 @@ function testProviderLabel(res: string): string {
   return t("card.testFail", { err: res.slice(0, res.lastIndexOf(":")) });
 }
 
-function overviewTextValuesHtml(s: Snapshot): string {
-  const rows = overviewTextMetrics(s.metrics || [], providerFamily(s.id));
-  return `<span class="overview-text-values">${rows.map((m) => {
-    const value = displayMetricDetail(m.value ?? m.detail ?? "");
-    return `<span class="overview-text-value" title="${escapeHtml(`${m.label}: ${value}`)}">${escapeHtml(value)}</span>`;
-  }).join("")}</span>`;
+function overviewCardHint(
+  s: Snapshot, quota: OverviewQuota, reading: string | null, meterReading: string | null,
+): { text: string; resetAt?: number } {
+  if (quota.status === "error" || quota.status === "needs_setup") return { text: overviewFailureLabel(s) };
+  if (quota.status === "no_data") return { text: t("overview.noData") };
+  if (quota.derivedCeiling) return { text: t("overview.derivedCeiling") };
+  if (quota.notStarted) return { text: t("card.notStarted") };
+  if (quota.periodFallback) return { text: t("overview.winWeek") };
+
+  if (quota.status === "text") {
+    const value = quota.valueText;
+    if (!value) return { text: t("overview.keyBalances") };
+    if (reading && !meterReading) return { text: reading };
+    if (value.includes("余额耗尽")) return { text: t("overview.balanceDepleted") };
+    if (value.includes("月额度不限") || /^unlimited$/i.test(value)) return { text: t("overview.unlimited") };
+    if (!reading) return { text: t("overview.detailsShort") };
+  }
+
+  if (quota.resetsAt !== null && quota.resetsAt > Date.now()) {
+    return { text: fmtDuration(quota.resetsAt - Date.now()), resetAt: quota.resetsAt };
+  }
+  if (quota.status === "text") {
+    return { text: providerFamily(s.id) === "firecrawl" ? t("overview.balance") : displayMetricLabel(quota.metricLabel) }; // provider-specific: Firecrawl text readings are balances
+  }
+  return { text: quota.isMaxed ? t("overview.exhausted") : overviewWindowLabel(quota) };
 }
 
 function overviewWindowLabel(quota: OverviewQuota): string {
@@ -6655,6 +6474,9 @@ function overviewWindowLabel(quota: OverviewQuota): string {
   // instead, so the tile never reads as a measured quota.
   if (quota.derivedCeiling) return t("overview.derivedCeiling");
   if (quota.periodFallback) return t("overview.monthFallback");
+  if (quota.window === "month" && ["Extra usage", "Key limit", "Web Searches"].includes(quota.metricLabel)) {
+    return displayMetricLabel(quota.metricLabel);
+  }
   return quota.window ? t(windowLabelKey[quota.window]) : t("overview.winGeneric");
 }
 
@@ -6666,10 +6488,49 @@ function isSpendFolded(): boolean {
   return config.layout?.spendCollapsed ?? false;
 }
 
+interface OverviewPoolReading {
+  pool: OverviewQuotaPool;
+  quota: OverviewQuota;
+  maxed: boolean;
+}
+
+function extractOverviewPools(snap: Snapshot): OverviewPoolReading[] {
+  const pools = overviewQuotaPools[providerFamily(snap.id)];
+  if (!pools || snap.status !== "ok") return [];
+  const readings = pools.map((pool) => {
+    const metrics = snap.metrics.filter((metric) => pool.metrics.includes(metric.label));
+    return {
+      pool,
+      quota: extractOverviewQuota(snap, metrics),
+      maxed: metrics.some((metric) => metric.kind === "progress" && (metric.used_percent ?? 0) >= MAXED_PCT),
+    };
+  });
+  // An older plan or a cached response may only expose a legacy total.
+  return readings.some(({ quota }) => quota.status !== "no_data") ? readings : [];
+}
+
+function visibleOverviewPools(family: string, readings: OverviewPoolReading[]): OverviewPoolReading[] {
+  if (!readings.length) return [];
+  const enabled = enabledOverviewQuotaPools(family, providerLayout(family).hiddenOverviewPools);
+  const visible = readings.filter(({ pool }) => enabled.some(({ id }) => id === pool.id));
+  const reported = visible.filter(({ quota }) => quota.status !== "no_data");
+  // If the user only enabled an unreported pool, name the pool and show its
+  // unavailable state. Otherwise avoid adding rows for absent plan features.
+  return reported.length ? reported : visible;
+}
+
 interface OverviewItem {
   cardSnap: Snapshot;
   shownSnap: Snapshot;
+  family: string;
+  jumpId: string;
+  displayName: string;
+  hoverName: string;
   quota: OverviewQuota;
+  pools: OverviewPoolReading[];
+  resetPool?: OverviewPoolReading;
+  maxed: boolean;
+  nextResetAt: number | null;
   accountSummary: { total: number; available: number; unavailable: number };
 }
 
@@ -6722,18 +6583,33 @@ function renderQuotaOverview(): string {
   const isFolded = isOverviewCollapsed();
 
   const items: OverviewItem[] = scopedSnaps.map((s) => {
+    const family = providerFamily(s.id);
     const shown = pickOverviewShown(s);
-    const cardIsMaxed = isCardFoldCandidate(s.id);
-    const quota = extractOverviewQuota(shown, cardIsMaxed, s.id);
+    const displayName = overviewCardName(family);
+    const account = overviewAccountIdentity(shown, family);
+    const hoverName = account && account !== displayName ? `${displayName} · ${account}` : displayName;
+    const jumpId = supportsExtraAccounts(family) && !isParallelAccountFamily(family) ? s.id : shown.id;
+    const readings = extractOverviewPools(shown);
+    const pools = visibleOverviewPools(family, readings);
+    const reported = readings.filter(({ quota }) => quota.status !== "no_data");
+    const maxed = reported.length
+      ? /out of credit/i.test(shown.plan ?? "") || reported.every((pool) => pool.maxed)
+      : isSnapshotMaxed(shown);
+    const resetPool = pools.filter(({ quota }) => !quota.notStarted && quota.resetsAt !== null)
+      .reduce<OverviewPoolReading | undefined>((next, pool) =>
+        !next || (pool.quota.resetsAt ?? Infinity) < (next.quota.resetsAt ?? Infinity) ? pool : next, undefined);
+    const quota = resetPool?.quota ?? pools[0]?.quota ?? extractOverviewQuota(shown);
+    let nextResetAt = pools.length ? resetPool?.quota.resetsAt ?? null : quota.resetsAt;
     // A card walled by a row the ring isn't showing (Kimi monthly-capped
     // while its 5h window is fresh) must not advertise the healthy
     // window's reset in the soonest-reset list — the reset that matters
     // is the wall's. No wall reset parseable → no known reset at all.
-    if (isSnapshotMaxed(shown)) {
-      const wallSecs = nearestResetSeconds(s.id);
-      quota.resetsAt = wallSecs > 0 ? Date.now() + wallSecs * 1000 : null;
+    if (!pools.length && maxed) {
+      const wallSecs = nearestResetSeconds(shown.id, false);
+      nextResetAt = overviewResetAt(wallSecs > 0 ? Date.now() + wallSecs * 1000 : null);
     }
-    return { cardSnap: s, shownSnap: shown, quota, accountSummary: accountAvailabilitySummary(providerFamily(s.id)) };
+    return { cardSnap: s, shownSnap: shown, family, jumpId, displayName, hoverName, quota,
+      pools, resetPool, maxed, nextResetAt, accountSummary: accountAvailabilitySummary(family) };
   });
 
   const totalCount = items.length;
@@ -6745,8 +6621,7 @@ function renderQuotaOverview(): string {
   // window is fresh) or the snapshot errored. 可用 = everything else.
   // Badges count the same predicates, so chips, dots and sections can
   // never disagree. An empty section renders nothing.
-  const isDown = (it: OverviewItem) =>
-    it.quota.status === "error" || isSnapshotMaxed(it.shownSnap);
+  const isDown = (it: OverviewItem) => it.quota.status === "error" || it.maxed;
   const upItems = items.filter((it) => !isDown(it));
   const maxedCount = totalCount - errorCount - upItems.length;
 
@@ -6765,72 +6640,88 @@ function renderQuotaOverview(): string {
   // muted tail — walled cards first there, since they are blocked right
   // now and the row says so instead of inventing a countdown.
   const timedItems = items
-    .filter((it) => it.quota.status !== "error" && it.quota.resetsAt !== null)
-    .sort((a, b) => (a.quota.resetsAt ?? 0) - (b.quota.resetsAt ?? 0));
+    .filter((it) => it.quota.status !== "error" && it.nextResetAt !== null)
+    .sort((a, b) => (a.nextResetAt ?? 0) - (b.nextResetAt ?? 0));
   const pendingItems = items
-    .filter((it) => it.quota.status !== "error" && it.quota.resetsAt === null)
+    .filter((it) => it.quota.status !== "error" && it.nextResetAt === null)
     .sort(
       (a, b) =>
-        Number(isSnapshotMaxed(b.shownSnap)) - Number(isSnapshotMaxed(a.shownSnap)),
+        Number(b.maxed) - Number(a.maxed),
     );
 
-  const accountMetersHtml = (family: string): string => {
-    const accounts = overviewAccountSnapshots(family);
-    if (accounts.length <= 1) return "";
-    return `<div class="overview-account-meters">${accounts.map((account) => {
-      const q = extractOverviewQuota(account, isSnapshotMaxed(account), account.id);
-      const label = labelForAccount(account.id, accountsCache.get(family) ?? [], account.name);
-      const tone = accountHealthDot(account.id);
-      const known = q.status === "maxed" || q.window !== null;
-      const pct = q.status === "maxed" ? 100 : known ? Math.round(q.usedPercent) : 0;
-      const shownPct = known ? (showsUsed() ? pct : 100 - pct) : 0;
-      const pctText = known ? quotaPctLabel(pct) : "—";
-      return `<div class="overview-account-meter" title="${escapeHtml(`${label} · ${pctText}`)}" aria-label="${escapeHtml(`${label} · ${pctText}`)}"><span class="acct-dot ${tone}"></span><span class="overview-account-meter-label">${escapeHtml(label)}</span><span class="overview-account-meter-track"><i class="${tone}" style="width:${shownPct}%"></i></span><b>${known ? `${shownPct}%` : ""}</b></div>`;
-    }).join("")}</div>`;
+  const overviewMeterRow = (label: string, tone: string, pct: number | null, value: string, detail: string): string => {
+    const shown = pct === null ? null : showsUsed() ? pct : 100 - pct;
+    const tooltip = `${label}: ${detail}`;
+    return `<div class="overview-account-meter${shown === null ? " is-text" : ""}" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}">
+      <span class="acct-dot ${tone}"></span><span class="overview-account-meter-label">${escapeHtml(label)}</span>
+      ${shown === null ? "" : `<span class="overview-account-meter-track"><i class="${tone}" style="width:${shown}%"></i></span>`}
+      <b class="overview-account-meter-label">${escapeHtml(shown === null ? value : `${shown}%`)}</b>
+    </div>`;
   };
 
-  const accountRingsHtml = (family: string): string => {
-    const accounts = overviewAccountSnapshots(family);
-    if (accounts.length <= 1) return "";
-    const circumference = 2 * Math.PI * 10;
-    return `<div class="overview-account-rings">${accounts.map((account) => {
-      const q = extractOverviewQuota(account, isSnapshotMaxed(account), account.id);
-      const tone = accountHealthDot(account.id);
-      const known = q.status === "maxed" || q.window !== null;
-      const pct = q.status === "maxed" ? 100 : known ? Math.round(q.usedPercent) : 0;
-      const shownPct = known ? (showsUsed() ? pct : 100 - pct) : 0;
-      const pctText = known ? quotaPctLabel(pct) : "—";
-      const label = labelForAccount(account.id, accountsCache.get(family) ?? [], account.name);
-      const stroke = tone === "red" ? "#ef4444" : tone === "error" ? "#f97316" : tone === "gray" ? "var(--muted-foreground)" : "#10b981";
-      const offset = circumference * (1 - shownPct / 100);
-      return `<div class="overview-account-ring" title="${escapeHtml(`${label} · ${pctText}`)}" aria-label="${escapeHtml(`${label} · ${pctText}`)}"><svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="14" cy="14" r="10" class="ring-track" stroke-width="2.4" fill="none"/><circle cx="14" cy="14" r="10" stroke="${stroke}" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 14 14)"/></svg><span>${escapeHtml(label)}</span></div>`;
-    }).join("")}</div>`;
+  const poolReadingText = ({ quota }: OverviewPoolReading): string => {
+    if (quota.window !== null) return quotaPctLabel(Math.round(quota.usedPercent));
+    return overviewTextReading(quota.valueText)
+      ?? (quota.valueText ? displayMetricDetail(quota.valueText) : t("overview.noData"));
+  };
+  const poolReadingTip = (snap: Snapshot, reading: OverviewPoolReading): string => {
+    const { pool, quota } = reading;
+    const hint = overviewCardHint(snap, quota, null, null).text;
+    const period = quota.window && quota.window !== "generic" ? t(windowLabelKey[quota.window]) : "";
+    const meta = quota.resetsAt !== null && quota.resetsAt > Date.now() && !quota.notStarted
+      ? t("overview.resetsIn", { time: fmtDuration(quota.resetsAt - Date.now()) })
+      : hint;
+    const details = [poolReadingText(reading), period, quota.metricDetail && displayMetricDetail(quota.metricDetail), meta];
+    return `${t(pool.labelKey)}: ${[...new Set(details.filter(Boolean))].join(" · ")}`;
+  };
+  const poolMeterHtml = (snap: Snapshot, reading: OverviewPoolReading, rings = false): string => {
+    const { pool, quota } = reading;
+    const used = Math.round(quota.usedPercent);
+    const width = showsUsed() ? used : 100 - used;
+    const tone = quota.isMaxed ? "red" : usageHeatTone(used) ? "yellow" : "green";
+    const period = quota.window && quota.window !== "generic" ? t(windowLabelKey[quota.window]) : "";
+    const hasRatio = quota.window !== null;
+    const account = overviewAccountIdentity(snap, providerFamily(snap.id));
+    const tip = [account, poolReadingTip(snap, reading)].filter(Boolean).join(" · ");
+    return `<div class="overview-pool-meter ${tone}" title="${escapeHtml(tip)}">
+      ${rings && hasRatio ? `<i class="overview-pool-ring" style="--pool-progress:${width}%" aria-hidden="true"></i>` : ""}
+      <span class="overview-pool-label">${escapeHtml(t(pool.labelKey))}</span>
+      ${period ? `<span class="overview-pool-window">${escapeHtml(period)}</span>` : ""}
+      <b class="overview-pool-value">${escapeHtml(poolReadingText(reading))}</b>
+      ${!rings && hasRatio ? `<span class="overview-pool-track" aria-hidden="true"><i style="width:${width}%"></i></span>` : ""}
+    </div>`;
   };
 
-  /// Search/MCP tiles expand to their per-key rows instead of account
-  /// rings/meters: one row per api-key, green when this round's probe
-  /// answered and red when it failed. A progress key row puts its own quota
-  /// percent in the meter's bold slot — short, exactly like an account's.
-  /// A text key row (a balance, "unlimited", or the failure reason) folds
-  /// its reading into the ellipsised label instead, because tiles run as
-  /// narrow as 76px and the bold slot has no ellipsis: a long error must
-  /// never widen the tile. The row markup is the account meter's, so both
-  /// folds read identically. Returns "" for 0/1 flagged rows — nothing to
-  /// fold.
-  const overviewKeyListHtml = (snap: Snapshot): string => {
-    const rows = keyAvailabilityRows(snap.metrics);
-    if (rows.length <= 1) return "";
-    return `<div class="overview-account-meters">${rows.map((m) => {
-      const tone = m.available === true ? "green" : "red";
-      const pct = m.kind === "progress" && m.used_percent !== null
-        ? Math.round(m.used_percent)
-        : null;
-      const value = m.value ?? m.detail ?? "";
-      const shownPct = pct === null ? null : showsUsed() ? pct : 100 - pct;
-      const shown = pct !== null ? quotaPctLabel(pct) : value;
-      const label = pct !== null || !value ? m.label : `${m.label} · ${value}`;
-      return `<div class="overview-account-meter" title="${escapeHtml(`${m.label}: ${shown}`)}" aria-label="${escapeHtml(`${m.label}: ${shown}`)}"><span class="acct-dot ${tone}"></span><span class="overview-account-meter-label">${escapeHtml(label)}</span><span class="overview-account-meter-track"><i class="${tone}" style="width:${shownPct ?? 0}%"></i></span><b>${shownPct !== null ? `${shownPct}%` : ""}</b></div>`;
-    }).join("")}</div>`;
+  const overviewDetailsHtml = (family: string, snap: Snapshot): string => {
+    const keys = keyAvailabilityRows(snap.metrics);
+    const rows = keys.length > 1
+      ? keys.map((m) => {
+          const pct = m.kind === "progress" && m.used_percent !== null ? Math.round(m.used_percent) : null;
+          const valueText = m.value ?? m.detail;
+          const detail = displayMetricDetail(valueText ?? "");
+          const reading = overviewTextReading(valueText);
+          const value = m.available === false ? t("overview.queryFailed")
+            : /^(月额度不限|unlimited)$/i.test(valueText ?? "") ? t("overview.unlimited") : reading ?? "—";
+          return overviewMeterRow(m.label, m.available === true ? "green" : "red", pct, value,
+            [pct === null ? "" : quotaPctLabel(pct), detail].filter(Boolean).join(" · ") || value);
+        })
+      : overviewAccountSnapshots(family).map((account) => {
+          const label = overviewAccountIdentity(account, family) || account.name;
+          const readings = visibleOverviewPools(family, extractOverviewPools(account));
+          if (readings.length) {
+            return `<div class="overview-pool-account"><span>${escapeHtml(label)}</span>
+              ${readings.map((reading) => poolMeterHtml(account, reading)).join("")}</div>`;
+          }
+          const quota = extractOverviewQuota(account);
+          const pct = quota.window === null ? null : quota.isMaxed ? 100 : Math.round(quota.usedPercent);
+          const reading = overviewTextReading(quota.valueText);
+          const hint = overviewCardHint(account, quota, reading, reading);
+          const value = reading ?? (quota.status === "no_data" ? "—" : hint.text);
+          const detail = quota.valueText ? displayMetricDetail(quota.valueText) : hint.text;
+          return overviewMeterRow(label, accountHealthDot(account.id), pct, value,
+            pct === null ? detail : `${quotaPctLabel(pct)} · ${detail}`);
+        });
+    return rows.length > 1 ? `<div class="overview-account-meters">${rows.join("")}</div>` : "";
   };
 
   /// Overview tiles fold by default: the main account's ring/bar plus the
@@ -6844,7 +6735,7 @@ function renderQuotaOverview(): string {
   const overviewAcctFoldBtn = (family: string, foldCount: number): string => {
     if (foldCount <= 1) return "";
     const folded = overviewAcctFolded(family, foldCount);
-    return `<button type="button" class="overview-acct-fold" data-overview-acct-fold="${escapeHtml(family)}" title="${escapeHtml(t(folded ? "card.expand" : "card.collapse"))}" aria-label="${escapeHtml(t(folded ? "card.expand" : "card.collapse"))}">${uiIcon(folded ? "caretDown" : "caretUp")}</button>`;
+    return `<button type="button" class="overview-acct-fold" data-overview-acct-fold="${escapeHtml(family)}" aria-expanded="${!folded}" title="${escapeHtml(t(folded ? "card.expand" : "card.collapse"))}" aria-label="${escapeHtml(t(folded ? "card.expand" : "card.collapse"))}">${uiIcon(folded ? "caretDown" : "caretUp")}</button>`;
   };
 
   const overviewCountBadge = (total: number, available: number, title: string): string => {
@@ -6882,13 +6773,10 @@ function renderQuotaOverview(): string {
       : "";
   };
 
-  const itemHtml = ({ cardSnap, shownSnap, quota, accountSummary }: OverviewItem): string => {
-      const family = providerFamily(cardSnap.id);
-      const jumpId = isParallelAccountFamily(family) ? shownSnap.id : cardSnap.id;
+  const itemHtml = ({ shownSnap, family, jumpId, displayName, hoverName, quota, accountSummary }: OverviewItem): string => {
       const origin = shownSnap.dashboard_url ?? undefined;
       const visual = providerVisual(jumpId || family, origin);
-      const icon = visual?.iconSvg ?? `<span class="icon-fallback">${escapeHtml(cardSnap.name.slice(0, 2))}</span>`;
-      const displayName = shownDisplayName(cardSnap, shownSnap, family, providerDisplayName(family) || cardSnap.name);
+      const icon = visual?.iconSvg ?? `<span class="icon-fallback">${escapeHtml(providerDisplayName(family).slice(0, 2))}</span>`;
       const accountCount = overviewAccountCount(family);
       const accountBadge = overviewKeyBadgeHtml(shownSnap) || overviewAccountBadgeHtml(accountCount, accountSummary);
       // Accounts or api-keys, whichever this family folds (never both).
@@ -6898,7 +6786,9 @@ function renderQuotaOverview(): string {
       const cx = 22;
       const cy = 22;
       const circumference = 100.53; // 2 * Math.PI * 16
-      const textHeadline = quota.status === "text" ? overviewTextHeadline(quota, 6) : null;
+      const reading = overviewTextReading(quota.valueText);
+      const textHeadline = reading && reading.length <= 6 ? reading : null;
+      const hint = overviewCardHint(shownSnap, quota, reading, textHeadline);
 
       let strokeColor = "var(--border)";
       let progressCircle = "";
@@ -6955,7 +6845,7 @@ function renderQuotaOverview(): string {
           stroke-dashoffset="${dashoffset.toFixed(2)}"
           transform="rotate(-90 ${cx} ${cy})" />`;
       } else if (quota.status === "text") {
-        ringLabel = textHeadline ? escapeHtml(textHeadline) : "?";
+        ringLabel = textHeadline ? escapeHtml(textHeadline) : "—";
         textClass = "is-unknown";
         progressCircle = `<circle class="ring-progress is-unknown" cx="${cx}" cy="${cy}" r="${r}" stroke="var(--muted-foreground)" stroke-width="3.2" fill="none" stroke-dasharray="3 4" />`;
       } else {
@@ -6976,66 +6866,51 @@ function renderQuotaOverview(): string {
       // The user asked for the multiplier rule on hover: the peak window,
       // what it costs now, and how much cheaper the off-peak hours are.
       const peakRule = PEAK_RULES[family];
-      let fullTooltip = overviewHoverTip(shownSnap, quota, displayName);
+      let fullTooltip = overviewHoverTip(shownSnap, quota, hoverName);
       if (peakRule) {
         const peakPrefix = isProviderInPeak(family) ? `${t("peak.now")} ` : "";
         fullTooltip += ` · ${peakPrefix}${t(peakRule.tipKey)}`;
       }
       return `
-        <div class="overview-item tone-${itemTone}" data-jump-provider="${escapeHtml(jumpId)}" tabindex="0" title="${escapeHtml(fullTooltip)} · ${escapeHtml(t("overview.groupHint"))}">
+        <div class="overview-item tone-${itemTone}" data-jump-provider="${escapeHtml(jumpId)}" data-shown-account="${escapeHtml(shownSnap.id)}" tabindex="0" title="${escapeHtml(fullTooltip)} · ${escapeHtml(t("overview.groupHint"))}">
           <div class="overview-item-head">
             <span class="overview-item-icon">${icon}</span>
-            <span class="overview-item-name" title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</span>
-            ${accountBadge}
-            ${overviewAcctFoldBtn(family, foldCount)}
+            <span class="overview-item-name">${escapeHtml(displayName)}</span>
             <span class="overview-dot ${statusDot}"></span>
           </div>
-          <div class="overview-ring-wrap"${quota.status === "text" ? ` title="${escapeHtml(t("overview.ratioUnknown"))}"` : ""}>
-            <svg width="44" height="44" viewBox="0 0 44 44" class="overview-ring">
-              <circle class="ring-track" cx="${cx}" cy="${cy}" r="${r}" stroke="var(--border)" stroke-width="3.2" fill="none" opacity="0.4" />
-              ${progressCircle}
-              <text class="ring-text ${textClass}" x="${cx}" y="${cy + 4}" text-anchor="middle"${ringAria ? ` aria-label="${escapeHtml(ringAria)}"` : ""}>${ringLabel}</text>
-            </svg>
+          <div class="overview-item-meter-line">
+            <div class="overview-ring-wrap"${quota.status === "text" ? ` title="${escapeHtml(t("overview.ratioUnknown"))}"` : ""}>
+              <svg width="44" height="44" viewBox="0 0 44 44" class="overview-ring">
+                <circle class="ring-track" cx="${cx}" cy="${cy}" r="${r}" stroke="var(--border)" stroke-width="3.2" fill="none" opacity="0.4" />
+                ${progressCircle}
+                <text class="ring-text ${textClass}" x="${cx}" y="${cy + 4}" text-anchor="middle"${ringAria ? ` aria-label="${escapeHtml(ringAria)}"` : ""}>${ringLabel}</text>
+              </svg>
+            </div>
+            ${accountBadge || foldCount > 1 ? `<div class="overview-item-controls">${accountBadge}${overviewAcctFoldBtn(family, foldCount)}</div>` : ""}
           </div>
-          ${overviewAcctFolded(family, foldCount) ? "" : accountRingsHtml(family)}
-          ${overviewAcctFolded(family, foldCount) ? "" : accountMetersHtml(family)}
-          ${overviewAcctFolded(family, foldCount) ? "" : overviewKeyListHtml(shownSnap)}
-          <div class="overview-item-foot">
-            <span class="overview-item-meta ${quota.isMaxed ? 'meta-maxed' : ''}"${quota.resetsAt && quota.window !== null && !quota.notStarted ? ` data-reset-at="${quota.resetsAt}"` : ""}>
-              ${quota.status === "text" ? (textHeadline && quota.metricLabel ? escapeHtml(displayMetricLabel(quota.metricLabel)) : overviewTextValuesHtml(shownSnap)) : quota.status === "error" || quota.status === "needs_setup" ? escapeHtml(overviewFailureLabel(shownSnap)) : quota.isMaxed
-                ? (quota.resetsAt
-                    ? escapeHtml(fmtDuration(Math.max(0, quota.resetsAt - Date.now())))
-                    : escapeHtml(t("overview.maxedBadge", { n: "" }).trim()))
-                : quota.window !== null
-                  ? (quota.notStarted
-                      ? escapeHtml(t("card.notStarted"))
-                      : quota.resetsAt
-                        ? escapeHtml(fmtDuration(Math.max(0, quota.resetsAt - Date.now())))
-                        : escapeHtml(overviewWindowLabel(quota)))
-                  : escapeHtml(t("overview.noData"))}
-            </span>
+          <div class="overview-item-foot${quota.status === "text" ? " is-text" : ""}">
+            <span class="overview-item-meta ${quota.isMaxed ? "meta-maxed" : ""}"${hint.resetAt ? ` data-reset-at="${hint.resetAt}"` : ""}>${escapeHtml(hint.text)}</span>
           </div>
+          ${overviewAcctFolded(family, foldCount) ? "" : overviewDetailsHtml(family, shownSnap)}
         </div>`;
   };
 
   /// Compact two-line bar alternative to the ring tiles: slimmer rows in a
   /// two-column grid — line 1 = icon/name/percent, line 2 = thin bar plus
   /// the reset countdown or the relevant window state.
-  const barItemHtml = ({ cardSnap, shownSnap, quota, accountSummary }: OverviewItem): string => {
-    const family = providerFamily(cardSnap.id);
-    const jumpId = isParallelAccountFamily(family) ? shownSnap.id : cardSnap.id;
+  const barItemHtml = ({ shownSnap, family, jumpId, displayName, hoverName, quota, accountSummary }: OverviewItem): string => {
     const origin = shownSnap.dashboard_url ?? undefined;
     const visual = providerVisual(jumpId || family, origin);
-    const icon = visual?.iconSvg ?? `<span class="icon-fallback">${escapeHtml(cardSnap.name.slice(0, 2))}</span>`;
-    const displayName = shownDisplayName(cardSnap, shownSnap, family, providerDisplayName(family) || cardSnap.name);
-    const nameClass = accountNote(shownSnap.id) || cardNote(jumpId) ? " is-note" : "";
+    const icon = visual?.iconSvg ?? `<span class="icon-fallback">${escapeHtml(providerDisplayName(family).slice(0, 2))}</span>`;
+    const nameClass = cardNote(family) ? " is-note" : "";
     const accountCount = overviewAccountCount(family);
     const accountBadge = overviewKeyBadgeHtml(shownSnap) || overviewAccountBadgeHtml(accountCount, accountSummary);
     // Accounts or api-keys, whichever this family folds (never both).
     const foldCount = overviewFoldCount(accountCount, keyAvailabilityCounts(shownSnap.metrics).total);
 
-    // Same as the ring: a known balance replaces the unknown-ratio "?".
-    const textHeadline = quota.status === "text" ? overviewTextHeadline(quota, 12) : null;
+    const reading = overviewTextReading(quota.valueText);
+    const textHeadline = reading && reading.length <= 18 ? reading : null;
+    const hint = overviewCardHint(shownSnap, quota, reading, textHeadline);
 
     let itemTone = "normal";
     let pct: number | null = null;
@@ -7061,16 +6936,6 @@ function renderQuotaOverview(): string {
     const shownPct = pct === null ? null : showsUsed() ? pct : 100 - pct;
     const pctLabel = pct === null ? null : quotaPctLabel(pct);
 
-    const meta = quota.status === "error" || quota.status === "needs_setup"
-      ? overviewFailureLabel(shownSnap)
-      : quota.notStarted
-        ? t("card.notStarted")
-        : quota.resetsAt
-          ? fmtDuration(Math.max(0, quota.resetsAt - Date.now()))
-          : quota.window !== null
-            ? overviewWindowLabel(quota)
-            : t("overview.noData");
-
     let statusDot = "green";
     if (quota.status === "error") statusDot = "error";
     else if (quota.status === "needs_setup") statusDot = "yellow";
@@ -7078,7 +6943,7 @@ function renderQuotaOverview(): string {
     if (statusDot === "green" && isSnapshotMaxed(shownSnap)) statusDot = "red";
     if (statusDot === "green" && isProviderInPeak(family)) statusDot = "yellow";
 
-    let fullTooltip = overviewHoverTip(shownSnap, quota, displayName);
+    let fullTooltip = overviewHoverTip(shownSnap, quota, hoverName);
     const peakRule = PEAK_RULES[family];
     if (peakRule) {
       const peakPrefix = isProviderInPeak(family) ? `${t("peak.now")} ` : "";
@@ -7086,31 +6951,50 @@ function renderQuotaOverview(): string {
     }
 
     return `
-      <div class="overview-bar-item tone-${itemTone}" data-jump-provider="${escapeHtml(jumpId)}" tabindex="0" title="${escapeHtml(fullTooltip)} · ${escapeHtml(t("overview.groupHint"))}">
+      <div class="overview-bar-item tone-${itemTone}" data-jump-provider="${escapeHtml(jumpId)}" data-shown-account="${escapeHtml(shownSnap.id)}" tabindex="0" title="${escapeHtml(fullTooltip)} · ${escapeHtml(t("overview.groupHint"))}">
         <div class="ovbar-line1">
           <div class="ovbar-identity">
             <span class="overview-item-icon">${icon}</span>
-            <span class="overview-item-name${nameClass}" title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</span>
+            <span class="overview-item-name${nameClass}">${escapeHtml(displayName)}</span>
           </div>
-          <div class="ovbar-details">
-            ${accountBadge}
-            ${overviewAcctFoldBtn(family, foldCount)}
-            <span class="ovbar-reading"><span class="overview-dot ${statusDot}"></span>
-              <span class="ovbar-pct ${pctClass}"${quota.status === "text" ? ` title="${escapeHtml(t("overview.ratioUnknown"))}" aria-label="${escapeHtml(t("overview.ratioUnknown"))}"` : pctLabel ? ` title="${escapeHtml(pctLabel)}" aria-label="${escapeHtml(pctLabel)}"` : ""}>${quota.status === "text" ? escapeHtml(textHeadline ?? "?") : pctLabel ? escapeHtml(pctLabel) : "—"}</span>
-            </span>
-          </div>
+          ${accountBadge || foldCount > 1 ? `<div class="ovbar-accounts">${accountBadge}${overviewAcctFoldBtn(family, foldCount)}</div>` : ""}
+          <span class="ovbar-reading"><span class="overview-dot ${statusDot}"></span>
+            <span class="ovbar-pct ${pctClass}"${pctLabel ? ` aria-label="${escapeHtml(pctLabel)}"` : ""}>${escapeHtml(textHeadline ?? pctLabel ?? "—")}</span>
+          </span>
         </div>
         <div class="ovbar-line2">
           <span class="ovbar${quota.status === "text" ? " is-unknown" : ""}"${quota.status === "text" ? ` title="${escapeHtml(t("overview.ratioUnknown"))}"` : ""}>${quota.status === "text" ? "" : `<span class="ovbar-fill tone-${itemTone}" style="width:${shownPct ?? 0}%"></span>`}</span>
-          <span class="ovbar-meta">${quota.status === "text" ? (textHeadline && quota.metricLabel ? escapeHtml(displayMetricLabel(quota.metricLabel)) : overviewTextValuesHtml(shownSnap)) : escapeHtml(meta || t("overview.noData"))}</span>
+          <span class="ovbar-meta"${hint.resetAt ? ` data-reset-at="${hint.resetAt}"` : ""}>${escapeHtml(hint.text)}</span>
         </div>
-        ${overviewAcctFolded(family, foldCount) ? "" : accountMetersHtml(family)}
-        ${overviewAcctFolded(family, foldCount) ? "" : overviewKeyListHtml(shownSnap)}
+        ${overviewAcctFolded(family, foldCount) ? "" : overviewDetailsHtml(family, shownSnap)}
       </div>`;
   };
 
   const barsView = config.overviewStyle === "bars";
-  const overviewRender = barsView ? barItemHtml : itemHtml;
+  const overviewRender = (item: OverviewItem): string => {
+    if (!item.pools.length) return barsView ? barItemHtml(item) : itemHtml(item);
+    const { shownSnap, family, jumpId, displayName, hoverName, pools, maxed, accountSummary } = item;
+    const visual = providerVisual(jumpId, shownSnap.dashboard_url ?? undefined);
+    const icon = visual?.iconSvg ?? `<span class="icon-fallback">${escapeHtml(providerDisplayName(family).slice(0, 2))}</span>`;
+    const count = overviewAccountCount(family);
+    const foldCount = overviewFoldCount(count, 0);
+    const accountBadge = overviewAccountBadgeHtml(count, accountSummary);
+    const statusDot = maxed ? "red" : isProviderInPeak(family) ? "yellow" : "green";
+    const tooltip = [hoverName, ...pools.map((pool) => poolReadingTip(shownSnap, pool)), t("overview.groupHint")].join(" · ");
+    const tile = barsView ? "overview-bar-item" : "overview-item";
+    const head = barsView ? "ovbar-line1" : "overview-item-head";
+    const nameClass = cardNote(family) ? " is-note" : "";
+    return `<div class="${tile} overview-pool-item" data-jump-provider="${escapeHtml(jumpId)}" data-shown-account="${escapeHtml(shownSnap.id)}" tabindex="0" title="${escapeHtml(tooltip)}">
+      <div class="${head}">
+        <div class="ovbar-identity"><span class="overview-item-icon">${icon}</span>
+          <span class="overview-item-name${nameClass}">${escapeHtml(displayName)}</span></div>
+        <div class="overview-pool-controls">${accountBadge}${overviewAcctFoldBtn(family, foldCount)}
+          <span class="overview-dot ${statusDot}"></span></div>
+      </div>
+      <div class="overview-pool-meters">${pools.map((pool) => poolMeterHtml(shownSnap, pool, !barsView)).join("")}</div>
+      ${overviewAcctFolded(family, foldCount) ? "" : overviewDetailsHtml(family, shownSnap)}
+    </div>`;
+  };
 
   const foldChevron = isFolded
     ? `<button class="card-fold-toggle" data-overview-fold title="${escapeHtml(t("card.expand"))}">${uiIcon("caretDown")}</button>`
@@ -7145,23 +7029,21 @@ function renderQuotaOverview(): string {
   // Reset-sorted reminder rows. Window label rides each quota; remaining
   // under an hour reads red so the top of the list is the "act now" part.
   const expiringRow = (
-    { cardSnap, shownSnap, quota }: OverviewItem,
+    { shownSnap, family, jumpId, displayName, hoverName, quota, resetPool }: OverviewItem,
     remainText: string,
     rowClass: string,
   ): string => {
-    const family = providerFamily(cardSnap.id);
-    const jumpId = isParallelAccountFamily(family) ? shownSnap.id : cardSnap.id;
     const origin = shownSnap.dashboard_url ?? undefined;
     const visual = providerVisual(jumpId || family, origin);
-    const icon = visual?.iconSvg ?? `<span class="icon-fallback">${escapeHtml(cardSnap.name.slice(0, 2))}</span>`;
-    const displayName = shownDisplayName(cardSnap, shownSnap, family, providerDisplayName(family) || cardSnap.name);
+    const icon = visual?.iconSvg ?? `<span class="icon-fallback">${escapeHtml(providerDisplayName(family).slice(0, 2))}</span>`;
     // A derived ceiling has no window; the chip states that instead of a
     // bare "Quota" that would imply a measured period.
-    const win = quota.window === null
+    const windowLabel = quota.window === null || (resetPool && quota.window === "generic")
       ? ""
-      : escapeHtml(quota.derivedCeiling ? t("overview.derivedCeiling") : t(windowLabelKey[quota.window]));
+      : quota.derivedCeiling ? t("overview.derivedCeiling") : t(windowLabelKey[quota.window]);
+    const win = escapeHtml([resetPool && t(resetPool.pool.labelKey), windowLabel].filter(Boolean).join(" · "));
     return `
-        <div class="expiring-row${rowClass}" data-jump-provider="${escapeHtml(jumpId)}" tabindex="0">
+        <div class="expiring-row${rowClass}" data-jump-provider="${escapeHtml(jumpId)}" data-shown-account="${escapeHtml(shownSnap.id)}" tabindex="0" title="${escapeHtml(hoverName)}">
           <span class="expiring-icon">${icon}</span>
           <span class="expiring-name">${escapeHtml(displayName)}</span>
           ${win ? `<span class="expiring-win">${win}</span>` : ""}
@@ -7171,7 +7053,7 @@ function renderQuotaOverview(): string {
   const expiringRows =
     timedItems
       .map((it) => {
-        const remainMs = Math.max(0, (it.quota.resetsAt ?? 0) - Date.now());
+        const remainMs = Math.max(0, (it.nextResetAt ?? 0) - Date.now());
         return expiringRow(
           it,
           escapeHtml(fmtDuration(remainMs)),
@@ -7181,7 +7063,7 @@ function renderQuotaOverview(): string {
       .join("") +
     pendingItems
       .map((it) => {
-        if (isSnapshotMaxed(it.shownSnap)) {
+      if (it.maxed) {
           return expiringRow(it, escapeHtml(t("overview.pendingReset")), " urgent");
         }
         if (it.quota.notStarted || it.quota.window === "5h") {
@@ -7215,11 +7097,9 @@ function renderQuotaOverview(): string {
         <span class="overview-refreshing">${uiIcon("circleNotch")}<span class="overview-refreshing-text">${escapeHtml(t("footer.refreshing"))}</span></span>
         <span class="overview-badges-tools">
           <span class="overview-badges">${badgeHtml}</span>
-          <button type="button" class="card-refresh overview-group-manage" data-overview-group-manage title="${escapeHtml(t("overview.groupManage"))}">${uiIcon("gear")}</button>
         </span>
         <span class="spacer"></span>
         ${styleTabs}
-        <button type="button" class="card-refresh overview-topology" data-topology-open title="${escapeHtml(t("topology.open"))}">${uiIcon("globe")}</button>
         <button type="button" class="card-refresh overview-expiring${overviewExpiringOpen ? " on" : ""}" data-overview-expiring title="${escapeHtml(t("overview.expiring"))}">⏱</button>
         <button type="button" class="card-refresh overview-refresh" data-overview-refresh title="${escapeHtml(t("overview.refresh"))}">${uiIcon("arrowsClockwise")}</button>
         ${foldChevron}
@@ -7954,6 +7834,7 @@ function openProviderHelp(
   fam: string,
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null,
   returnSelector?: string,
+  serviceSettings = false,
 ) {
   const def = providerDefinition(fam);
   const keyUrl = getApiKeyLink(fam);
@@ -8032,6 +7913,13 @@ function openProviderHelp(
       boundary: t(mech?.limitsKey ?? "provider.limit.general"),
       facts,
       links,
+      serviceToggle: serviceSettings ? {
+        label: serviceEnabledLabel(fam),
+        toggle: async () => {
+          await setProviderEnabled(fam, isCardDisabled(fam));
+          return serviceEnabledLabel(fam);
+        },
+      } : undefined,
       test: async () => {
         let response: string;
         try {
@@ -8089,11 +7977,7 @@ function releaseGroupMenuSlot(shell: DialogShell): void {
   if (dismissGroupMenu === shell.close) dismissGroupMenu = null;
 }
 
-/// The dashboard card's group menu — the main-page tagging entry. Lists
-/// every group (✓ on the card's current one), "Ungrouped", and
-/// "New group…". Tagging lives on the family, so a parallel-account card
-/// moves its whole family. Opens from the card-head ⚙ and right-click.
-/// The note (custom display name) rides along: the note itself is per card.
+/// Create or manage optional dashboard groups from Settings.
 function openGroupManagementPanel(): void {
   closeGroupMenu();
   const builtins = [
@@ -8573,6 +8457,7 @@ function setupOverviewGroupDrag(root: HTMLElement): void {
     "[data-overview-drop-group]",
   ) ?? null;
   root.addEventListener("pointerdown", (event) => {
+    if (!cardGroups().length) return;
     if (event.button !== 0 || event.isPrimary === false || (event.target as Element).closest("button")) return;
     const tile = (event.target as Element).closest<HTMLElement>(
       ".overview-item[data-jump-provider], .overview-bar-item[data-jump-provider]",
@@ -8674,231 +8559,259 @@ function managedAccountForCard(family: string, cardId: string, accounts: Account
   return accounts.find((entry, index) => entry.id === cardId || (cardId === family && index === 0 && (providerDefinition(family)?.supportsApiKey || isWebSessionFamily(family))));
 }
 
+function refreshCardQuota(id: string, btn?: HTMLElement): void {
+  if (btn?.classList.contains("spinning")) return;
+  if (!refreshState.requestCard(id)) return;
+  btn?.classList.add("spinning");
+  btn?.setAttribute("aria-busy", "true");
+  void invoke<Snapshot>("refresh_provider", { providerId: id })
+    .then((snap) => {
+      if (!refreshState.acceptCardResult(id, snap)) return;
+      const idx = lastSnapshots.findIndex((s) => s.id === id);
+      if (idx >= 0) lastSnapshots[idx] = snap;
+      else lastSnapshots.push(snap);
+      requestRender();
+    })
+    .catch((reason) => {
+      const idx = lastSnapshots.findIndex((s) => s.id === id);
+      const prior = lastSnapshots.find((s) => s.id === id);
+      const failure: Snapshot = {
+        ...(prior ?? { name: providerDisplayName(providerFamily(id)), plan: null, metrics: [] }),
+        id, status: "error", error: String(reason), warning: null, stale: false, boot_cache: false,
+      };
+      if (!refreshState.acceptCardResult(id, failure)) return;
+      if (idx >= 0) lastSnapshots[idx] = failure;
+      else lastSnapshots.push(failure);
+      quotaDetailsOpen.add(id);
+      requestRender();
+    })
+    .finally(() => {
+      refreshState.finishCard(id);
+      btn?.classList.remove("spinning");
+      btn?.removeAttribute("aria-busy");
+    });
+}
+
+function serviceConfigurationDestination(family: string): "auth" | "keys" | "relay" | "local" {
+  if (family === ONA_FAMILY) return "relay";
+  const definition = providerDefinition(family);
+  if (definition?.supportsOAuth || isParallelAccountFamily(family)
+      || (definition?.supportsExtraAccounts && isWebSessionFamily(family))) return "auth";
+  if (definition?.supportsApiKey || isWebSessionFamily(family)
+      || CORE_MCP_SERVICES.some((service) => service.id === family)) return "keys";
+  return "local";
+}
+
+function serviceEnabledLabel(family: string): string {
+  return t(isCardDisabled(family) ? "card.menu.enable" : "card.menu.disable");
+}
+
+function serviceSettingsAction(family: string): string {
+  if (config.removedProviders.includes(family)) return "";
+  return `<button type="button" class="mini-btn" data-provider-settings-toggle="${escapeHtml(family)}">${escapeHtml(serviceEnabledLabel(family))}</button>`;
+}
+
+function openServiceConfiguration(family: string, anchor: HTMLElement): void {
+  switch (serviceConfigurationDestination(family)) {
+    case "auth":
+      void jumpToAuthCenter(family);
+      break;
+    case "keys":
+      void openKeysPageFor(family, true);
+      break;
+    case "relay":
+      custConfigOpen = family;
+      setDrawer(true);
+      renderDrawerBody();
+      document.querySelector<HTMLElement>(`#drawer-body [data-cust-provider="${CSS.escape(family)}"]`)
+        ?.scrollIntoView({ block: "start" });
+      break;
+    case "local":
+      openProviderHelp(family, anchor, undefined, true);
+      break;
+  }
+}
+
 function openGroupMenu(
   cardId: string,
   anchor: HTMLElement,
-  includeGrouping = true,
+  surface: "overview" | "card",
   contextPoint?: { x: number; y: number; target?: Element; atCursor?: boolean },
 ): void {
   closeGroupMenu();
-  const current = cardGroupId(cardId);
+  const isOverview = surface === "overview";
+  const family = providerFamily(cardId);
   const groups = cardGroups();
-  const fam = providerFamily(cardId);
-  const contextTarget = contextPoint?.target?.closest<HTMLElement>("[data-card-account], [data-card-pin]");
-  const contextAccount = contextTarget?.dataset.cardAccount?.split("|")[1]
-    ?? contextTarget?.dataset.cardPin?.split("|")[1];
+  const assigned = cardGroupId(cardId);
+  const current = groups.some((group) => group.id === assigned) ? assigned : "";
+  const accountAnchor = contextPoint?.target?.closest<HTMLElement>("[data-card-account], [data-card-pin]");
+  const contextAccount = accountAnchor?.dataset.cardAccount?.split("|")[1]
+    ?? accountAnchor?.dataset.cardPin?.split("|")[1];
   const shownId = contextAccount ?? anchor.closest<HTMLElement>("[data-shown-account]")?.dataset.shownAccount ?? cardId;
-  const accounts = accountsCache.get(fam) ?? [];
-  const targetAccount = managedAccountForCard(fam, shownId, accounts);
-  const accountIndex = targetAccount ? accounts.indexOf(targetAccount) : -1;
-  const item = (gid: string, label: string, checked = false) =>
-    `<button type="button" role="menuitemradio" aria-checked="${checked}" class="group-menu-item${checked ? " on" : ""}" data-group-pick="${escapeHtml(gid)}">
-       <span class="group-menu-check">${checked ? "✓" : ""}</span>${escapeHtml(label)}
-     </button>`;
-  const fallbackName = providerDisplayName(fam) || cardId;
-  const groupingHtml = includeGrouping
-    ? `${item("", t("category.default"), current === "")}
-      ${groups.map((g) => item(g.id, g.name, current === g.id)).join("")}
-      <div class="group-menu-sep"></div>
-      ${item("__new__", `${t("customize.groupNew")}…`)}`
-    : "";
-  // The menu owns the same lifecycle as every other overlay (Escape, Tab wrap,
-  // arrow-key movement, focus return) instead of its own Escape-only handler.
-  // Positioning stays local: it depends on the card's rect and the UI scale.
+  const noteId = isOverview ? family : cardId;
+  const name = notedName(noteId, providerDisplayName(family));
+  const menuButton = (action: string, title: string, icon: UiIconName, submenu = false) =>
+    `<button type="button" class="group-menu-item" role="menuitem" data-card-menu-action="${action}"${
+      submenu ? ' aria-haspopup="menu" aria-expanded="false" aria-controls="card-group-submenu"' : ""}>
+      <span class="group-menu-check" aria-hidden="true">${uiIcon(icon)}</span>
+      <span class="group-menu-label">${escapeHtml(title)}</span>
+      ${submenu ? '<span class="card-menu-chevron" aria-hidden="true">›</span>' : ""}
+    </button>`;
+  const groupButton = (groupId: string, label: string) => {
+    const active = groupId === current;
+    return `<button type="button" role="menuitemradio" aria-checked="${active}" class="group-menu-item${active ? " on" : ""}"
+      data-group-pick="${escapeHtml(groupId)}"><span class="group-menu-check" aria-hidden="true">${active ? uiIcon("checkCircle") : ""}</span>
+      <span class="group-menu-label" title="${escapeHtml(label)}">${escapeHtml(label)}</span></button>`;
+  };
+
   const unlockScroll = lockBackgroundScroll();
   const shell = mountDialogShell({
     overlayClass: "group-menu-overlay",
     arrowKeys: true,
-    onClose: () => { unlockScroll(); releaseGroupMenuSlot(shell); },
+    handleKey: (event) => {
+      if (groupMenu && !groupMenu.hidden && (event.key === "Escape" || event.key === "ArrowLeft")) {
+        closeSubmenu();
+        return true;
+      }
+      if (groupTrigger === document.activeElement && event.key === "ArrowRight") {
+        openSubmenu();
+        return true;
+      }
+      return false;
+    },
+    onClose: () => {
+      window.removeEventListener("resize", onResize);
+      unlockScroll();
+      releaseGroupMenuSlot(shell);
+    },
   });
   dismissGroupMenu = shell.close;
   const overlay = shell.host;
   overlay.innerHTML = `
-    <div class="group-menu${includeGrouping ? " overview-move-menu" : ""}" role="menu">
-      <div class="group-menu-title">${escapeHtml(t(includeGrouping ? "overview.moveGroup" : "customize.cardSettings"))}</div>
-      ${groupingHtml}
-      ${includeGrouping ? "" : `<button class="group-menu-item" role="menuitem" data-card-config="${escapeHtml(fam)}"><span class="group-menu-check">＋</span>${escapeHtml(t(supportsExtraAccounts(fam) ? "customize.acctAdd" : "customize.addCredential"))}</button>`}
-      <div class="group-menu-sep"></div>
-      <button class="group-menu-item" role="menuitem" data-card-note="${escapeHtml(cardId)}">
-        <span class="group-menu-check">✎</span>${escapeHtml(t("customize.noteProviderMenu"))}
-      </button>
-      ${contextAccount ? `<button class="group-menu-item" role="menuitem" data-card-acct-note="${escapeHtml(contextAccount)}">
-        <span class="group-menu-check">✎</span><span class="group-menu-label">${escapeHtml(t("customize.noteAccountMenu"))} · ${escapeHtml(labelForAccount(contextAccount, accounts))}</span>
-      </button>` : ""}
-      ${contextAccount ? `<button type="button" role="menuitemradio" aria-checked="${providerLayout(fam).pinnedAccount === contextAccount}" class="group-menu-item" data-card-pin-acct="${escapeHtml(contextAccount)}"><span class="group-menu-check">★</span><span class="group-menu-label">${escapeHtml(t(providerLayout(fam).pinnedAccount === contextAccount ? "customize.acctUnpin" : "customize.acctPin"))} · ${escapeHtml(labelForAccount(contextAccount, accounts))}</span></button>` : ""}
-      ${includeGrouping ? "" : `<button class="group-menu-item" role="menuitem" data-card-help="${escapeHtml(fam)}"><span class="group-menu-check">?</span>${escapeHtml(t("customize.helpMenu"))}</button><button class="group-menu-item" role="menuitem" data-card-test="${escapeHtml(shownId)}"><span class="group-menu-check">⚡</span>${escapeHtml(t("customize.testConnection"))}</button>`}
-      ${includeGrouping ? "" : `<div class="group-menu-sep"></div>
-      ${accountIndex >= 0 ? `<button class="group-menu-item" role="menuitem" data-card-acct-archive="${accountIndex}"><span class="group-menu-check">⬇</span><span class="group-menu-label">${escapeHtml(t("customize.acctArchive"))} · ${escapeHtml(labelForAccount(shownId, accounts))}</span></button>` : ""}
-      ${accountIndex >= 0 ? `<button class="group-menu-item danger" role="menuitem" data-card-account-remove="${accountIndex}"><span class="group-menu-check">×</span><span class="group-menu-label">${escapeHtml(t("customize.acctDelete"))} · ${escapeHtml(labelForAccount(shownId, accounts))}</span></button>` : ""}`}
-      <div class="group-menu-sep"></div>
-      <button class="group-menu-item" role="menuitem" data-card-service-toggle><span class="group-menu-check">${isCardDisabled(fam) ? "＋" : "−"}</span>${escapeHtml(t(isCardDisabled(fam) ? "customize.enable" : "customize.disable"))}</button>
-      ${includeGrouping ? "" : `
-      <button class="group-menu-item danger" role="menuitem" data-card-remove="${escapeHtml(cardId)}">
-        <span class="group-menu-check">×</span>${escapeHtml(cardId.includes("@") ? t("customize.acctDelete") : t("customize.providerDelete"))}
-      </button>`}
-    </div>`;
-  // Escape, backdrop click, Tab wrap and focus return belong to the shell;
-  // `close` is only the name this function already used for them.
-  const close = shell.close;
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) {
-      close();
-      return;
-    }
-    if ((e.target as HTMLElement).closest("[data-card-service-toggle]")) {
-      close();
-      void setProviderEnabled(fam, isCardDisabled(fam));
-      if (customizeOpen) renderDrawerBody();
-      return;
-    }
-    const accountRemove = (e.target as HTMLElement).closest<HTMLElement>("[data-card-account-remove]");
-    if (accountRemove) {
-      close();
-      void deleteAccountById(fam, targetAccount!.id!, labelForAccount(shownId, accounts)).catch((error) => settingsToast(String(error), true));
-      return;
-    }
-    const accountArchive = (e.target as HTMLElement).closest<HTMLElement>("[data-card-acct-archive]");
-    if (accountArchive) {
-      close();
-      void archiveAccountById(fam, targetAccount!.id!, labelForAccount(shownId, accounts))
-        .catch((error) => settingsToast(String(error), true));
-      return;
-    }
-    const accountRestore = (e.target as HTMLElement).closest<HTMLElement>("[data-card-acct-restore]");
-    if (accountRestore) {
-      const [restoreFam, restoreCardId] = accountRestore.dataset.cardAcctRestore!.split("|");
-      close();
-      void doAccountRestore(restoreFam, restoreCardId);
-      return;
-    }
-    const helpBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-card-help]");
-    if (helpBtn) {
-      close();
-      openProviderHelp(helpBtn.dataset.cardHelp!, anchor, `[data-card-group-menu="${CSS.escape(shownId)}"]`);
-      return;
-    }
-    const configure = (e.target as HTMLElement).closest<HTMLElement>("[data-card-config]");
-    if (configure) {
-      close();
-      if (SETTINGS_ONLY_AUTH.has(fam)) void openKeysPageFor(fam);
-      else if (fam === "cursor") openCursorAccountDialog();
-      else {
-        custConfigOpen = fam; setDrawer(true); renderDrawerBody();
-        document.querySelector<HTMLElement>(`#drawer-body [data-cust-provider="${CSS.escape(fam)}"]`)?.scrollIntoView({ block: "start" });
-      }
-      return;
-    }
-    const removeBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-card-remove]");
-    if (removeBtn) {
-      close();
-      const name = notedName(cardId, providerDisplayName(fam) || cardId);
-      const isSubAccount = cardId.includes("@");
-      void appConfirm({
-        title: isSubAccount ? t("customize.acctCardDeleteTitle") : t("customize.providerDeleteTitle"),
-        message: isSubAccount
-          ? t("settings.deleteAccountBody", { name })
-          : t("settings.deleteProviderBody", { name }),
-        confirmLabel: isSubAccount ? t("customize.acctDelete") : t("customize.providerDelete"),
-        danger: true,
-        checkboxLabel: t("settings.deleteKeepUsage"),
-        checkboxDefault: true,
-      }).then(async (res) => {
-        if (!res.ok) return;
-        if (!res.checked) {
-          await invoke("remove_usage_history", { cardId }).catch(() => {});
-        }
-        removeProviderCard(cardId);
-      });
-      return;
-    }
-    const noteBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-card-note]");
-    if (noteBtn) {
-      // Provider-level note: drives the card title everywhere.
-      const noteId = noteBtn.dataset.cardNote!;
-      close();
-      void appPrompt({
-        title: t("customize.notePrompt", { name: fallbackName }),
-        placeholder: t("customize.notePh"),
-        initial: cardNote(noteId),
-        confirmLabel: t("settings.save"),
-        allowEmpty: true,
-      }).then((note) => {
-        if (note === null) return;
-        setCardNote(noteId, note);
-      });
-      return;
-    }
-    const acctNoteBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-card-acct-note]");
-    if (acctNoteBtn) {
-      // Account-level note: one canonical display name, read through aliases
-      // so a note written before the account cache loaded is not orphaned.
-      const acctId = acctNoteBtn.dataset.cardAcctNote!;
-      const name = labelForAccount(acctId, accountsCache.get(fam) ?? []);
-      close();
-      void appPrompt({
-        title: t("customize.notePrompt", { name }),
-        placeholder: t("customize.notePh"),
-        initial: accountNote(acctId),
-        confirmLabel: t("settings.save"),
-        allowEmpty: true,
-      }).then((note) => {
-        if (note === null) return;
-        syncAccountName(acctId, note);
-      });
-      return;
-    }
-    const pinAcct = (e.target as HTMLElement).closest<HTMLElement>("[data-card-pin-acct]");
-    if (pinAcct) {
-      close();
-      setPinnedAccount(fam, pinAcct.dataset.cardPinAcct!);
-      return;
-    }
-    const testBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-card-test]");
-    if (testBtn) {
-      const testId = testBtn.dataset.cardTest!;
-      close();
-      const status = document.querySelector("#status")!;
-      status.textContent = t("card.testing");
-      void invoke<string>("test_provider", { providerId: testId })
-        .then((result) => {
-          status.textContent = testProviderLabel(result);
-          void refresh(true, true);
-        })
-        .catch((err) => {
-          status.textContent = t("card.testFail", { err: String(err) });
-        });
-      return;
-    }
-    const pick = includeGrouping
-      ? (e.target as HTMLElement).closest<HTMLElement>("[data-group-pick]")
-      : null;
-    if (!pick) return;
-    const choice = pick.dataset.groupPick!;
-    close();
-    void applyGroupChoice(cardId, choice);
-  });
-  // Overview buttons use their whole tile as the anchor, matching right-click.
-  const menu = overlay.querySelector<HTMLElement>(".group-menu")!;
-  const tile = includeGrouping ? anchor.closest<HTMLElement>(".overview-item, .overview-bar-item, .expiring-row") : null;
-  const accountAnchor = contextPoint?.target?.closest<HTMLElement>("[data-card-account], [data-card-pin]");
-  const rect = (accountAnchor ?? tile ?? anchor).getBoundingClientRect();
-  const uiRect = scaledUiRect(rect);
-  if (contextPoint?.atCursor) {
-    placeMenuAt(menu, { x: contextPoint.x, y: contextPoint.y }, { gap: 6 });
-  } else if (tile) {
+    <div class="group-menu provider-context-menu${isOverview ? " overview-move-menu" : ""}" role="menu" aria-label="${escapeHtml(t("customize.cardSettings"))}">
+      ${menuButton("configure", t("card.menu.configure"), "gear")}
+      ${menuButton("refresh", t("card.menu.refresh"), "arrowsClockwise")}
+      ${overviewQuotaPools[family] ? menuButton("pools", t("card.menu.pools"), "rows") : ""}
+      ${menuButton("note", t("customize.noteProviderMenu"), "pencil")}
+      ${groups.length ? menuButton("groups", t("overview.moveGroup"), "columns", true) : ""}
+      ${contextAccount ? `<div class="group-menu-sep" role="separator"></div>
+        ${menuButton("account-note", t("customize.noteAccountMenu"), "pencil")}
+        ${menuButton("account-pin", t(providerLayout(family).pinnedAccount === contextAccount ? "customize.acctUnpin" : "customize.acctPin"), "pushPin")}` : ""}
+    </div>
+    ${groups.length ? `<div id="card-group-submenu" class="group-menu provider-context-menu card-group-submenu" role="menu"
+      aria-label="${escapeHtml(t("overview.moveGroup"))}" hidden>
+      <button type="button" role="menuitem" class="group-menu-item" data-card-menu-action="back" hidden>‹ ${escapeHtml(t("card.menu.back"))}</button>
+      ${groupButton("", t("category.default"))}
+      ${groups.map((group) => groupButton(group.id, group.name)).join("")}
+    </div>` : ""}`;
+
+  const menu = overlay.querySelector<HTMLElement>(".provider-context-menu")!;
+  const groupMenu = overlay.querySelector<HTMLElement>("#card-group-submenu");
+  const groupTrigger = menu.querySelector<HTMLButtonElement>('[data-card-menu-action="groups"]');
+  const backButton = groupMenu?.querySelector<HTMLButtonElement>('[data-card-menu-action="back"]');
+  const tile = isOverview ? anchor.closest<HTMLElement>(".overview-item, .overview-bar-item, .expiring-row") : null;
+  const menuAnchor = accountAnchor ?? tile ?? anchor;
+  const openingRect = menuAnchor.getBoundingClientRect();
+
+  function positionMenu(): void {
     const viewport = uiViewport();
-    const { x, y } = groupMenuPosition(uiRect, menu.offsetWidth, menu.offsetHeight, overviewMenuSide(tile), viewport.width, viewport.height);
-    menu.style.left = `${x}px`;
-    menu.style.top = `${y}px`;
-  } else if (contextPoint) {
-    // Pick the corner nearest the press; flip above only when needed.
-    const rightSide = contextPoint.x <= rect.left + rect.width / 2;
-    placeMenuAt(menu, rect, { align: rightSide ? "right" : "left", gap: 4 });
-  } else {
-    placeMenuAt(menu, rect, { align: "right", gap: 4 });
+    for (const panel of [menu, groupMenu]) {
+      panel?.style.setProperty("--context-menu-width-limit", `${Math.max(0, viewport.width - 16)}px`);
+      panel?.style.setProperty("--context-menu-height-limit", `${Math.max(0, viewport.height - 16)}px`);
+    }
+    const rect = menuAnchor.isConnected ? menuAnchor.getBoundingClientRect() : openingRect;
+    if (contextPoint?.atCursor) {
+      placeMenuAt(menu, { x: contextPoint.x, y: contextPoint.y }, { gap: 6 });
+    } else if (tile) {
+      const { x, y } = groupMenuPosition(scaledUiRect(rect), menu.offsetWidth, menu.offsetHeight, overviewMenuSide(tile), viewport.width, viewport.height);
+      menu.style.left = `${x}px`;
+      menu.style.top = `${y}px`;
+    } else {
+      const align = !contextPoint || contextPoint.x <= rect.left + rect.width / 2 ? "right" : "left";
+      placeMenuAt(menu, rect, { align, gap: 4 });
+    }
   }
-  // A `role="menu"` that never moves focus leaves the keyboard user at the
-  // trigger with a list they cannot reach. Land on the first entry.
+
+  function openSubmenu(): void {
+    if (!groupMenu || !groupTrigger || !backButton || !groupMenu.hidden) return;
+    const parent = scaledUiRect(menu.getBoundingClientRect());
+    const triggerTop = scaledUiRect(groupTrigger.getBoundingClientRect()).top;
+    const viewport = uiViewport();
+    groupTrigger.setAttribute("aria-expanded", "true");
+    groupMenu.hidden = false;
+    const place = () => placeContextSubmenu(parent, triggerTop, {
+      width: groupMenu.offsetWidth, height: groupMenu.offsetHeight,
+    }, viewport);
+    let position = place();
+    if (position.side === "inline") {
+      backButton.hidden = false;
+      position = place();
+      menu.hidden = true;
+    }
+    groupMenu.dataset.side = position.side;
+    groupMenu.style.left = `${position.x}px`;
+    groupMenu.style.top = `${position.y}px`;
+    groupMenu.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+  }
+
+  function closeSubmenu(): void {
+    if (!groupMenu || groupMenu.hidden) return;
+    groupMenu.hidden = true;
+    if (backButton) backButton.hidden = true;
+    menu.hidden = false;
+    groupTrigger?.setAttribute("aria-expanded", "false");
+    groupTrigger?.focus({ preventScroll: true });
+  }
+
+  function onResize(): void {
+    closeSubmenu();
+    positionMenu();
+  }
+
+  overlay.addEventListener("click", (event) => {
+    const target = event.target as HTMLElement;
+    const group = target.closest<HTMLElement>("[data-group-pick]");
+    if (group) {
+      const choice = group.dataset.groupPick!;
+      shell.close();
+      if (choice !== current && (choice === "" || cardGroup(choice))) setCardGroup(cardId, choice);
+      return;
+    }
+    const action = target.closest<HTMLElement>("[data-card-menu-action]")?.dataset.cardMenuAction;
+    if (!action) return;
+    if (action === "groups") {
+      if (groupMenu?.hidden) openSubmenu();
+      else closeSubmenu();
+      return;
+    }
+    if (action === "back") {
+      closeSubmenu();
+      return;
+    }
+    shell.close();
+    if (action === "configure") openServiceConfiguration(family, anchor);
+    else if (action === "refresh") refreshCardQuota(shownId);
+    else if (action === "pools") openOverviewPoolSettings(family);
+    else if (action === "account-pin" && contextAccount) setPinnedAccount(family, contextAccount);
+    else if (action === "note" || (action === "account-note" && contextAccount)) {
+      const account = action === "account-note" ? contextAccount : undefined;
+      const display = account ? labelForAccount(account, accountsCache.get(family) ?? []) : name;
+      void appPrompt({
+        title: t("customize.notePrompt", { name: display }),
+        placeholder: t("customize.notePh"),
+        initial: account ? accountNote(account) : cardNote(noteId),
+        confirmLabel: t("settings.save"),
+        allowEmpty: true,
+      }).then((note) => {
+        if (note === null) return;
+        if (account) syncAccountName(account, note);
+        else setCardNote(noteId, note);
+      });
+    }
+  });
+
+  window.addEventListener("resize", onResize);
+  positionMenu();
   shell.focusFirst(menu.querySelector<HTMLElement>(".group-menu-item"));
 }
 
@@ -9722,6 +9635,15 @@ function creditEntriesForRange(range: ShareRange): { id: string; name: string; v
   return rows.sort((a, b) => a.name.localeCompare(b.name, localeTag()));
 }
 
+function measuredUsageRow(row: ReturnType<typeof creditEntriesForRange>[number]): string {
+  const providerId = row.id === "qodercn-local" ? "qodercn" : row.id;
+  const icon = providerVisual(providerId)?.iconSvg;
+  const mark = icon ? `<span class="legend-ico" aria-hidden="true">${icon}</span>`
+    : `<span class="dot" aria-hidden="true" style="background:${spendColor(providerId)}"></span>`;
+  return `<span class="spend-credit-item">${mark}<span class="spend-credit-name">${escapeHtml(row.name)}</span>
+    <span class="spend-credit-value">${escapeHtml(formatUsageQuantity(row.value, row.unit))}</span>${row.note ? `<span class="spend-credit-note">${escapeHtml(row.note)}</span>` : ""}</span>`;
+}
+
 async function shareSpendEnvelope(range: ShareRange, trigger?: HTMLElement): Promise<void> {
   const status = document.querySelector("#status")!;
   try {
@@ -9749,13 +9671,13 @@ async function shareSpendEnvelope(range: ShareRange, trigger?: HTMLElement): Pro
     const rows = shown
       .map((e) => {
         const pct = denom > 0 ? Math.max(2, Math.round((metricVal(e.w) / denom) * 100)) : 0;
-        return `<div class="envelope-row">${lead(e.s.id)}<span class="envelope-name">${escapeHtml(e.s.name)}${spendBadgesFor(e.s.id, range, e.estimated === true)}</span><span class="envelope-bar" aria-hidden="true"><i style="width:${pct}%;background:${spendColor(e.s.id)}"></i></span><span class="envelope-val">${escapeHtml(fmtSpendVal(e.w))}</span></div>`;
+        return `<div class="envelope-row">${lead(e.s.id)}<span class="envelope-name">${escapeHtml(e.s.name)}</span><span class="envelope-bar" aria-hidden="true"><i style="width:${pct}%;background:${spendColor(e.s.id)}"></i></span><span class="envelope-val">${escapeHtml(fmtSpendVal(e.w))}</span></div>`;
       })
       .join("");
     const body = entries.length
       ? `${rows}${overflow > 0 ? `<div class="envelope-more">+${overflow}</div>` : ""}`
       : credits.length ? "" : `<div class="envelope-empty">${escapeHtml(t("spend.noUsage"))}</div>`;
-    const creditBody = credits.length ? `<div class="spend-credits"><span class="spend-credits-label">${escapeHtml(t("usage.meters"))}</span>${credits.map((row) => `<span class="spend-credit-item"><span class="spend-credit-name">${escapeHtml(row.name)}</span><span class="spend-credit-value">${escapeHtml(formatUsageQuantity(row.value, row.unit))}</span>${row.note ? `<span class="spend-credit-note">${escapeHtml(row.note)}</span>` : ""}</span>`).join("")}</div>` : "";
+    const creditBody = credits.length ? `<div class="spend-credits"><span class="spend-credits-label">${escapeHtml(t("usage.meters"))}</span>${credits.map(measuredUsageRow).join("")}</div>` : "";
 
     const card = document.createElement("div");
     card.className = "envelope snap-card";
@@ -9973,7 +9895,7 @@ function showConfigNotice(): void {
     noticeClosed();
     return;
   }
-  const font = config.uiFont.trim() || t("fontGuide.system");
+  const font = config.uiFont.trim() || t("fontGuide.latinDefault");
   const layout = t(config.overviewStyle === "bars" ? "overview.styleBars" : "overview.styleRings");
   const body = [
     t("configNotice.recommended"),
@@ -11081,6 +11003,8 @@ function applyUiFont(): void {
   const root = document.documentElement;
   const latin = String(config.uiFont ?? "").trim();
   const cjk = String(config.uiFontCjk ?? "").trim();
+  const restoreLatin = document.querySelector<HTMLButtonElement>("#ui-font-restore");
+  if (restoreLatin) restoreLatin.hidden = latin.toLowerCase() !== "mv boli";
   if (!latin && !cjk) {
     root.style.removeProperty("--app-font");
     requestAnimationFrame(fitProviderNames);
@@ -11088,9 +11012,9 @@ function applyUiFont(): void {
   }
   const parts: string[] = [];
   if (latin) parts.push(quoteFontFamily(latin));
-  else parts.push('"Segoe UI Variable"', '"Segoe UI"');
+  else parts.push('"Segoe UI Variable"', '"Segoe UI Variable Text"', '"Segoe UI"');
   if (cjk) parts.push(quoteFontFamily(cjk));
-  if (latin) parts.push('"Segoe UI Variable"', '"Segoe UI"');
+  if (latin) parts.push('"Segoe UI Variable"', '"Segoe UI Variable Text"', '"Segoe UI"');
   parts.push(
     '"Microsoft YaHei"',
     "system-ui",
@@ -11421,6 +11345,13 @@ async function settingsFontFamilies(): Promise<string[]> {
   });
   const installed = await systemFontFamilies;
   return [...new Set([...fontPackFamilies(), ...installed])].sort((a, b) => a.localeCompare(b));
+}
+
+async function latinFontFamilies(): Promise<string[]> {
+  const families = await settingsFontFamilies();
+  const preferred = ["Segoe UI Variable", "Segoe UI Variable Text", "Segoe UI"];
+  return preferred.filter((family) => families.includes(family))
+    .concat(families.filter((family) => !preferred.includes(family)));
 }
 
 /// Day/night toggle with a circular wipe: the new theme
@@ -12014,7 +11945,9 @@ function notifyAccountsChanged(family: string): void {
   void emit("accounts-updated", family).catch(() => {});
 }
 
-async function afterCredentialMutation(family: string, savedId?: string, enable = true): Promise<void> {
+async function afterCredentialMutation(
+  family: string, savedId?: string, enable = true, onUpdated?: () => void,
+): Promise<void> {
   for (const id of authSessionChecks.keys()) {
     if (providerFamily(id) === family) authSessionChecks.delete(id);
   }
@@ -12041,6 +11974,7 @@ async function afterCredentialMutation(family: string, savedId?: string, enable 
   accountProbeSnapshots.delete(family);
   requestRender();
   notifyAccountsChanged(family);
+  onUpdated?.();
   if (IS_PANEL_FORM) {
     // fetch_usage broadcasts usage-updated to the popover as well.
     await invoke("fetch_usage", { clearBenches: true });
@@ -12976,6 +12910,7 @@ function renderCustStatus(id: string): string {
 /// renamed/deleted inline. Rendered for every family card regardless of
 /// credential kind — grouping is orthogonal to how the card connects.
 function groupPickerHtml(id: string): string {
+  if (!cardGroups().length) return "";
   const current = cardGroupId(id);
   const currentName = current === "" ? t("customize.groupNone") : (cardGroup(current)?.name ?? t("customize.groupNone"));
   const manage =
@@ -15488,7 +15423,6 @@ async function refresh(
   }
   if (refreshState.acceptResult("spend", myGen, spend)) {
     lastSpend = normalizeProviderSpend(spend);
-    if (topologyOpen) topologySchedulePaint();
   }
   if (lastSnapshots.length) ensureLayout();
   // The merged account tabs on the dashboard need the account labels; load
@@ -17388,73 +17322,73 @@ function renderVaultBar(): void {
   inner.className = "kv-vault-bar-inner";
   const state = document.createElement("span");
   state.className = "kv-vault-state";
-  const buttons: HTMLButtonElement[] = [];
-  const button = (label: string, action: string, iconName: UiIconName) => {
+  const actions = document.createElement("div");
+  actions.className = "kv-vault-actions";
+  let icon: UiIconName = "shield";
+  const button = (label: string, action: string, iconName: UiIconName, primary = false) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "mini-btn";
+    b.className = primary ? "mini-btn primary" : "mini-btn";
     b.innerHTML = uiIcon(iconName) + escapeHtml(label);
     b.dataset.kvVaultAction = action;
-    buttons.push(b);
+    return b;
   };
   const problemText: Record<string, string> = {
     corrupted: t("settings.kvVaultCorrupted"),
     unsupported_version: t("settings.kvVaultUnsupported"),
     io_error: t("settings.kvVaultIoError"),
   };
-  if (!vaultStatus.has_password && vaultStatus.state !== "legacy_plain") {
-    // Empty state: one compact row — icon, two short lines, one CTA.
-    const card = document.createElement("div");
-    card.className = "kv-vault-empty-card";
-    card.innerHTML = `
-      <span class="kv-vault-empty-icon">${uiIcon("shield")}</span>
-      <span class="kv-vault-empty-texts">
-        <strong class="kv-vault-empty-title">${escapeHtml(t("settings.kvVaultEmptyTitle"))}</strong>
-        <span class="kv-vault-empty-sub">${escapeHtml(t("settings.kvVaultEmptySub"))}</span>
-      </span>
-      <button type="button" class="kv-vault-empty-cta" data-kv-vault-action="setup">${escapeHtml(t("settings.kvAddMaster"))}</button>`;
-    bar.append(card);
-    return;
-  }
   if (vaultStatus.state && problemText[vaultStatus.state]) {
-    // Damaged/newer/unreadable file: diagnosis only, never any write button.
+    icon = "lock";
     state.textContent = problemText[vaultStatus.state];
     state.classList.add("locked");
   } else if (!vaultStatus.has_password) {
-    // A plain v1 file: offer the old v2 upgrade (the v3 wizard only
-    // starts from a truly empty machine).
-    state.textContent = t("settings.kvVaultNoPassword");
-    button(t("settings.kvSetPassword"), "set", "key");
+    const legacy = vaultStatus.state === "legacy_plain";
+    state.textContent = t(legacy ? "settings.kvVaultNoPassword" : "settings.kvVaultEmptySub");
+    actions.append(button(t("settings.kvSetPassword"), legacy ? "set" : "setup", "key", true));
   } else if (vaultStatus.unlocked) {
-    state.textContent = t("settings.kvVaultUnlocked", { count: vaultStatus.count });
-    button(t("settings.kvChange"), "change", "key");
-    button(
+    icon = "checkCircle";
+    inner.classList.add("is-unlocked");
+    state.textContent = t("settings.kvVaultReady");
+    const options = document.createElement("details");
+    options.className = "kv-vault-options";
+    const summary = document.createElement("summary");
+    summary.className = "mini-btn";
+    summary.textContent = t("settings.kvVaultOptions");
+    const controls = document.createElement("div");
+    controls.className = "kv-vault-options-list";
+    controls.append(button(t("settings.kvChange"), "change", "key"), button(
       vaultStatus.recovery_questions > 0 ? t("settings.kvRecoveryEdit") : t("settings.kvRecoverySet"),
       "questions",
       "shield",
-    );
+    ));
     if (vaultStatus.version === 3) {
-      button(
+      controls.append(button(
         vaultStatus.recovery_code
           ? t("settings.kvRecoveryCodeRegen")
           : t("settings.kvRecoveryCodeGen"),
         "recovery-code",
         "shield",
-      );
+      ));
       if (vaultStatus.recovery_code) {
-        button(t("settings.kvRecoveryCodeOff"), "recovery-code-off", "shield");
+        controls.append(button(t("settings.kvRecoveryCodeOff"), "recovery-code-off", "shield"));
       }
     }
-    button(t("settings.kvLock"), "lock", "lock");
+    options.append(summary, controls);
+    actions.append(options, button(t("settings.kvLock"), "lock", "lock"));
   } else {
-    state.textContent = t("settings.kvVaultLocked", { count: vaultStatus.count });
+    icon = "lock";
+    state.textContent = t("settings.kvVaultLockedHint");
     state.classList.add("locked");
-    button(t("settings.kvUnlock"), "unlock", "lockOpen");
-    if (vaultStatus.recovery_questions > 0 || vaultStatus.recovery_code) {
-      button(t("settings.kvForgot"), "forgot", "question");
-    }
+    actions.append(button(t("settings.kvUnlock"), "unlock", "lockOpen", true));
   }
-  inner.append(state, ...buttons);
+  inner.innerHTML = `<span class="kv-vault-icon" aria-hidden="true">${uiIcon(icon)}</span>`;
+  const copy = document.createElement("div");
+  copy.className = "kv-vault-text";
+  const title = document.createElement("strong");
+  title.textContent = t("settings.kvVaultEmptyTitle");
+  copy.append(title, state);
+  inner.append(copy, actions);
   bar.append(inner);
 }
 
@@ -18106,7 +18040,13 @@ async function recoveryChallengeDialog(): Promise<void> {
   } catch {
     qs = [];
   }
-  if (!qs.length) return;
+  if (!qs.length) {
+    shell.err.textContent = t("settings.kvUnlockQuestionsUnavailable");
+    shell.err.hidden = false;
+    shell.submit.disabled = true;
+    shell.focusBody();
+    return;
+  }
   shell.body.innerHTML = `
     <p class="kv-hint">${escapeHtml(t("settings.kvForgotHint"))}</p>
     ${qs
@@ -18174,16 +18114,53 @@ function settingsToast(message: string, isError = false): void {
     toast.setAttribute("aria-live", "polite");
     document.body.append(toast);
   }
-  toast.textContent = message;
-  toast.hidden = false;
-  toast.classList.toggle("is-error", isError);
-  // `is-error` is colour only, and the status region reads `textContent` —
-  // so an assertive region for failures, polite for the rest.
   toast.setAttribute("aria-live", isError ? "assertive" : "polite");
+  toast.hidden = false;
+  setSettingsFeedback(toast, message, isError ? "error" : "success");
   clearTimeout((settingsToast as unknown as { timer?: number }).timer);
   (settingsToast as unknown as { timer?: number }).timer = window.setTimeout(() => {
     toast!.hidden = true;
   }, 3200);
+}
+
+function setSettingsFeedback(node: HTMLElement, message: string, tone: "success" | "error" | "pending" = "error"): void {
+  node.classList.add("settings-action-feedback");
+  node.dataset.feedback = tone;
+  node.innerHTML = message
+    ? `${uiIcon(tone === "success" ? "checkCircle" : tone === "error" ? "info" : "circleNotch")}<span>${escapeHtml(message)}</span>`
+    : "";
+}
+
+async function saveKeyWithFeedback<T>(
+  save: () => Promise<T | null>,
+  button?: HTMLButtonElement,
+  feedback?: HTMLElement,
+): Promise<T | null> {
+  if (button?.dataset.saving) return null;
+  if (button) {
+    button.dataset.saving = "1";
+    button.disabled = true;
+  }
+  if (feedback) setSettingsFeedback(feedback, t("settings.keySaving"), "pending");
+  try {
+    const result = await save();
+    if (result !== null) {
+      const message = t("settings.keySaved");
+      settingsToast(message);
+      if (feedback) setSettingsFeedback(feedback, message, "success");
+    } else if (feedback) setSettingsFeedback(feedback, "");
+    return result;
+  } catch {
+    const message = t("settings.keySaveFailed");
+    if (feedback?.isConnected) setSettingsFeedback(feedback, message);
+    else settingsToast(message, true);
+    return null;
+  } finally {
+    if (button) {
+      delete button.dataset.saving;
+      button.disabled = false;
+    }
+  }
 }
 
 function openPanelWindowSafely(): void {
@@ -18192,34 +18169,151 @@ function openPanelWindowSafely(): void {
   });
 }
 
-/// Returns true when the vault ended up unlocked (so callers can retry the
-/// gated action that triggered the prompt).
-async function unlockVault(): Promise<boolean> {
-  const pw = await appPrompt({
-    title: t("settings.kvUnlockTitle"),
-    placeholder: t("settings.kvPasswordPlaceholder"),
-    confirmLabel: t("settings.kvUnlock"),
-    secret: true,
+let vaultUnlockInFlight: Promise<boolean> | null = null;
+
+/// Share one dialog between the vault bar and key actions waiting to continue.
+function unlockVault(): Promise<boolean> {
+  vaultUnlockInFlight ??= showVaultUnlock().finally(() => { vaultUnlockInFlight = null; });
+  return vaultUnlockInFlight;
+}
+
+function showVaultUnlock(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const hasQuestions = (vaultStatus?.recovery_questions ?? 0) > 0;
+    const isV3 = vaultStatus?.version === 3;
+    const canReset = hasQuestions || vaultStatus?.recovery_code;
+    let method: "password" | "answers" = "password";
+    let busy = false;
+    let unlocked = false;
+    const releaseScroll = lockBackgroundScroll();
+    const shell = mountDialogShell({
+      overlayId: "vault-unlock-overlay",
+      canClose: () => !busy,
+      onClose: () => { releaseScroll(); resolve(unlocked); },
+    });
+    shell.host.innerHTML = `
+      <form id="vault-unlock-box" role="dialog" aria-modal="true" aria-labelledby="vault-unlock-title">
+        <header class="vault-unlock-head">
+          <span class="kv-vault-icon" aria-hidden="true">${uiIcon("lockOpen")}</span>
+          <div><h3 id="vault-unlock-title">${escapeHtml(t("settings.kvUnlockVault"))}</h3>
+            <p>${escapeHtml(t("settings.kvUnlockVaultHint"))}</p></div>
+        </header>
+        ${hasQuestions ? `<div class="vault-unlock-methods" role="group" aria-label="${escapeHtml(t("settings.kvUnlockMethod"))}">
+          <button type="button" aria-pressed="true" data-vault-method="password">${uiIcon("key")}${escapeHtml(t("settings.kvUnlockPassword"))}</button>
+          <button type="button" aria-pressed="false" data-vault-method="answers">${uiIcon("shield")}${escapeHtml(t("settings.kvWizardStep2"))}</button>
+        </div>` : ""}
+        <label class="vault-unlock-field" data-vault-password>${escapeHtml(t("settings.kvUnlockPassword"))}
+          <input type="password" name="vault-password" autocomplete="current-password">
+        </label>
+        <div class="vault-unlock-questions" data-vault-questions hidden>
+          <p id="vault-unlock-guidance">${escapeHtml(t(isV3 ? "settings.kvUnlockTwoHint" : "settings.kvUnlockAllHint"))}</p>
+          <div data-vault-answer-list></div>
+        </div>
+        <p class="vault-setup-error" data-vault-error role="alert" hidden></p>
+        <div class="vault-unlock-footer">
+          ${canReset ? `<button type="button" class="vault-unlock-reset" data-vault-reset>${escapeHtml(t("settings.kvUnlockReset"))}</button>` : ""}
+          <div class="vault-unlock-actions">
+            <button type="button" class="mini-btn" data-vault-cancel>${escapeHtml(t("dialog.cancel"))}</button>
+            <button type="submit" class="mini-btn primary" data-vault-submit>${escapeHtml(t("settings.kvUnlock"))}</button>
+          </div>
+        </div>
+      </form>`;
+    const form = shell.host.querySelector("form")!;
+    const passwordPanel = form.querySelector<HTMLElement>("[data-vault-password]")!;
+    const password = passwordPanel.querySelector("input")!;
+    const questionsPanel = form.querySelector<HTMLElement>("[data-vault-questions]")!;
+    const answerList = form.querySelector<HTMLElement>("[data-vault-answer-list]")!;
+    const error = form.querySelector<HTMLElement>("[data-vault-error]")!;
+    const submit = form.querySelector<HTMLButtonElement>("[data-vault-submit]")!;
+    const fail = (message: string) => { setSettingsFeedback(error, message); error.hidden = false; };
+    let questionRequest: Promise<[string, string][]> | undefined;
+    form.querySelectorAll<HTMLButtonElement>("[data-vault-method]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        if (busy || button.dataset.vaultMethod === method) return;
+        method = button.dataset.vaultMethod === "answers" ? "answers" : "password";
+        for (const option of form.querySelectorAll<HTMLButtonElement>("[data-vault-method]")) {
+          option.setAttribute("aria-pressed", String(option === button));
+        }
+        error.hidden = true;
+        passwordPanel.hidden = method !== "password";
+        questionsPanel.hidden = method !== "answers";
+        form.querySelectorAll<HTMLInputElement>("input").forEach((input) => { input.value = ""; });
+        if (method === "password") {
+          submit.disabled = false;
+          password.focus();
+          return;
+        }
+        submit.disabled = true;
+        try {
+          questionRequest ??= invoke<Array<[string, string]>>("keyvault_recovery_questions");
+          const questions = await questionRequest;
+          if (!form.isConnected || method !== "answers") return;
+          if (!questions.length) { questionRequest = undefined; fail(t("settings.kvUnlockQuestionsUnavailable")); return; }
+          answerList.innerHTML = questions.map(([id, question]) => `
+            <label class="vault-unlock-field"><span>${escapeHtml(question)}</span>
+              <input type="password" data-vault-answer="${escapeHtml(id)}" aria-describedby="vault-unlock-guidance" autocomplete="off" maxlength="${isV3 ? 80 : 40}">
+            </label>`).join("");
+          submit.disabled = false;
+          answerList.querySelector("input")?.focus();
+        } catch {
+          questionRequest = undefined;
+          if (form.isConnected && method === "answers") fail(t("settings.kvUnlockQuestionsUnavailable"));
+        }
+      });
+    });
+    form.querySelector("[data-vault-cancel]")?.addEventListener("click", () => { if (!busy) shell.close(); });
+    form.querySelector("[data-vault-reset]")?.addEventListener("click", () => {
+      if (busy) return;
+      shell.close();
+      if (isV3) void vaultResetDialog();
+      else void recoveryChallengeDialog();
+    });
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (busy || submit.disabled) return;
+      const fields = [...answerList.querySelectorAll<HTMLInputElement>("[data-vault-answer]")];
+      const answers = fields.filter((field) => field.value.trim())
+        .map((field) => [field.dataset.vaultAnswer!, field.value]);
+      if (method === "password" && !password.value.trim()) { fail(t("settings.kvUnlockPasswordRequired")); return; }
+      if (method === "answers" && answers.length < (isV3 ? 2 : fields.length)) {
+        fail(t(isV3 ? "settings.kvUnlockTwoHint" : "settings.kvUnlockAllHint"));
+        return;
+      }
+      busy = true;
+      error.hidden = true;
+      form.setAttribute("aria-busy", "true");
+      const disabled = [...form.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input")];
+      disabled.forEach((element) => { element.disabled = true; });
+      submit.textContent = t("settings.kvUnlockWorking");
+      try {
+        vaultStatus = method === "password"
+          ? await invoke<VaultStatus>("keyvault_unlock", { password: password.value })
+          : await invoke<VaultStatus>("keyvault_unlock_with_answers", { answers });
+        if (!vaultStatus.unlocked) { fail(t("settings.kvUnlockFailed")); return; }
+        unlocked = true;
+        const fromBar = !!shell.opener?.closest("#kv-vault-bar");
+        shell.close();
+        // Keep the initiating key row and button mounted for its pending action.
+        renderVaultBar();
+        if (fromBar) document.querySelector<HTMLButtonElement>('[data-kv-vault-action="lock"]')?.focus({ preventScroll: true });
+        settingsToast(t("settings.kvUnlockDone"));
+      } catch (err) {
+        const message = String(err);
+        const cooldown = message.match(/too many wrong attempts .* (\d+) min/);
+        fail(cooldown ? t("settings.kvUnlockCooldown", { count: cooldown[1] })
+          : message.includes("recovery answers did not unlock") ? t("settings.kvUnlockAnswersIncorrect")
+          : /wrong master password|unlock failed/i.test(message) ? t("settings.kvWrongPassword")
+          : t("settings.kvUnlockFailed"));
+      } finally {
+        busy = false;
+        form.setAttribute("aria-busy", "false");
+        disabled.forEach((element) => { element.disabled = false; });
+        submit.textContent = t("settings.kvUnlock");
+        if (form.isConnected) (method === "password" ? password : fields[0])?.focus();
+      }
+    });
+    shell.focusFirst(password);
   });
-  if (pw === null) return false;
-  try {
-    vaultStatus = await invoke<VaultStatus>("keyvault_unlock", { password: pw });
-    // Refresh only the lock banner. Re-listing the rows here would replace
-    // the button and masked-key nodes the caller is holding, so its reveal
-    // would write into a detached node and look like a dead click.
-    renderVaultBar();
-    settingsToast(`${t("settings.kvUnlock")} ✓`);
-    return true;
-  } catch (err) {
-    const message = String(err);
-    settingsToast(
-      message.includes("wrong master password") ? t("settings.kvWrongPassword") : message,
-      true,
-    );
-    const status = document.querySelector("#status");
-    if (status) status.textContent = t("settings.kvWrongPassword");
-    return false;
-  }
 }
 
 async function lockVault(): Promise<void> {
@@ -18269,6 +18363,70 @@ async function changeVaultPassword(): Promise<void> {
   }
 }
 
+function setSettingsKeyButton(button: HTMLButtonElement, icon: UiIconName, label: string): void {
+  const compact = button.classList.contains("skey-account-icon");
+  button.innerHTML = uiIcon(icon) + (compact ? "" : escapeHtml(label));
+  if (compact) {
+    button.title = label;
+    button.setAttribute("aria-label", label);
+  }
+}
+
+function settingsKeyIconButton(icon: UiIconName, label: string, extraClass = ""): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `mini-btn skey-account-icon${extraClass}`;
+  setSettingsKeyButton(button, icon, label);
+  return button;
+}
+
+async function withVaultKeyAccess<T>(action: () => Promise<T>): Promise<T | null> {
+  try {
+    return await action();
+  } catch (error) {
+    if (!String(error).includes("vault is locked")) throw error;
+    return await unlockVault() ? action() : null;
+  }
+}
+
+const keyCopyTimers = new WeakMap<HTMLButtonElement, number>();
+
+function showKeyCopyResult(button: HTMLButtonElement, success: boolean): void {
+  const label = t(success ? "settings.kvCopied" : "settings.keyCopyFailed");
+  window.clearTimeout(keyCopyTimers.get(button));
+  button.dataset.feedback = success ? "success" : "error";
+  setSettingsKeyButton(button, success ? "checkCircle" : "x", label);
+  settingsToast(label, !success);
+  keyCopyTimers.set(button, window.setTimeout(() => {
+    delete button.dataset.feedback;
+    setSettingsKeyButton(button, "copy", t("settings.kvCopy"));
+    keyCopyTimers.delete(button);
+  }, 1600));
+}
+
+async function readSettingsKey(family: string, entryId: string | null): Promise<string | null> {
+  const read = () => entryId
+    ? invoke<string>("reveal_account_key", { provider: family, id: entryId, password: "" })
+    : invoke<string>("reveal_provider_key", { provider: family, password: "" });
+  if (vaultStatus?.has_password && !vaultStatus.unlocked) {
+    return await unlockVault() ? read() : null;
+  }
+  try {
+    return await read();
+  } catch (err) {
+    const message = String(err);
+    if (message.includes("no master password is set")) {
+      settingsToast(t("settings.kvSetFirst"), true);
+      return null;
+    }
+    if (!message.includes("wrong master password") && !message.includes("vault is locked")) throw err;
+    // The other window can lock the shared backend session while this tab is open.
+    vaultStatus = await invoke<VaultStatus>("keyvault_status");
+    renderVaultBar();
+    return await unlockVault() ? read() : null;
+  }
+}
+
 /// Copy a stored provider/account key straight to the clipboard — same
 /// gate as viewing (open session first, master-password prompt when
 /// locked), but the plaintext never renders anywhere.
@@ -18277,62 +18435,13 @@ async function copySettingsKey(
   entryId: string | null,
   button: HTMLButtonElement,
 ): Promise<void> {
-  const status = document.querySelector("#status");
-  const call = (password: string) =>
-    entryId
-      ? invoke<string>("reveal_account_key", { provider: family, id: entryId, password })
-      : invoke<string>("reveal_provider_key", { provider: family, password });
   try {
-    if (vaultStatus?.has_password && !vaultStatus.unlocked) {
-      if (!(await unlockVault())) return;
-      const row = document.querySelector<HTMLElement>(
-        entryId
-          ? `.skey-account[data-skey-account="${CSS.escape(entryId)}"]`
-          : `.skey-item[data-skey-family="${CSS.escape(family)}"]`,
-      );
-      const nextButton = row?.querySelector<HTMLButtonElement>(
-        entryId ? "[data-skey-copy]" : "[data-skey-provider-copy]",
-      );
-      if (nextButton) button = nextButton;
-    }
-    let raw: string;
-    try {
-      raw = await call("");
-    } catch (err) {
-      const msg = String(err);
-      if (msg.includes("no master password is set")) {
-        if (status) status.textContent = t("settings.kvSetFirst");
-        return;
-      }
-      if (!msg.includes("wrong master password")) throw err;
-      const pw = await appPrompt({
-        title: t("settings.kvUnlockTitle"),
-        placeholder: t("settings.kvPasswordPlaceholder"),
-        confirmLabel: t("settings.kvUnlock"),
-        secret: true,
-      });
-      if (pw === null) return;
-      raw = await call(pw);
-      // A direct password probe also opens the backend session; reflect it
-      // so the next reveal/copy in this window does not prompt again.
-      try {
-        vaultStatus = await invoke<VaultStatus>("keyvault_status");
-        renderVaultBar();
-      } catch { /* keep the previous status */ }
-    }
+    const raw = await readSettingsKey(family, entryId);
+    if (raw === null) return;
     await navigator.clipboard.writeText(raw);
-    const old = button.textContent;
-    button.innerHTML = uiIcon("copy") + escapeHtml(t("settings.kvCopied"));
-    window.setTimeout(() => {
-      button.innerHTML = uiIcon("copy") + escapeHtml(old || t("settings.kvCopy"));
-    }, 1400);
-  } catch (err) {
-    const message = String(err);
-    settingsToast(
-      message.includes("wrong master password") ? t("settings.kvWrongPassword") : message,
-      true,
-    );
-    if (status) status.textContent = String(err);
+    showKeyCopyResult(button, true);
+  } catch {
+    showKeyCopyResult(button, false);
   }
 }
 
@@ -18346,20 +18455,17 @@ async function revealSettingsKey(
   button: HTMLButtonElement,
   stateEl: HTMLElement,
 ): Promise<void> {
-  const status = document.querySelector("#status");
   if (button.dataset.revealed === "1") {
     if (button.dataset.masked) stateEl.textContent = button.dataset.masked;
+    stateEl.classList.remove("kv-revealed");
     delete button.dataset.revealed;
-    button.innerHTML = uiIcon("eye") + escapeHtml(t("settings.kvReveal"));
+    setSettingsKeyButton(button, "eye", t("settings.kvReveal"));
     return;
   }
-  const call = (password: string) =>
-    entryId
-      ? invoke<string>("reveal_account_key", { provider: family, id: entryId, password })
-      : invoke<string>("reveal_provider_key", { provider: family, password });
   try {
-    if (vaultStatus?.has_password && !vaultStatus.unlocked) {
-      if (!(await unlockVault())) return;
+    const raw = await readSettingsKey(family, entryId);
+    if (raw === null) return;
+    if (!button.isConnected) {
       const row = document.querySelector<HTMLElement>(
         entryId
           ? `.skey-account[data-skey-account="${CSS.escape(entryId)}"]`
@@ -18372,49 +18478,14 @@ async function revealSettingsKey(
         entryId ? ".skey-acct-masked" : ".skey-state",
       ) ?? stateEl;
     }
-    let raw: string;
-    try {
-      raw = await call("");
-    } catch (err) {
-      const msg = String(err);
-      if (msg.includes("no master password is set")) {
-        if (status) status.textContent = t("settings.kvSetFirst");
-        return;
-      }
-      if (!msg.includes("wrong master password")) {
-        if (status) status.textContent = msg;
-        return;
-      }
-      const pw = await appPrompt({
-        title: t("settings.kvUnlockTitle"),
-        placeholder: t("settings.kvPasswordPlaceholder"),
-        confirmLabel: t("settings.kvUnlock"),
-        secret: true,
-      });
-      if (pw === null) return;
-      raw = await call(pw);
-      // A direct password probe also opens the backend session; reflect it
-      // so the next reveal/copy in this window does not prompt again.
-      try {
-        vaultStatus = await invoke<VaultStatus>("keyvault_status");
-        renderVaultBar();
-      } catch { /* keep the previous status */ }
-    }
+    if (!stateEl.isConnected) return;
     button.dataset.masked = stateEl.textContent || "";
     stateEl.textContent = raw;
+    stateEl.classList.add("kv-revealed");
     button.dataset.revealed = "1";
-    button.innerHTML = uiIcon("eyeSlash") + escapeHtml(t("settings.kvHide"));
-  } catch (err) {
-    const msg = String(err);
-    settingsToast(
-      msg.includes("wrong master password") ? t("settings.kvWrongPassword") : msg,
-      true,
-    );
-    if (status) {
-      status.textContent = msg.includes("wrong master password")
-        ? t("settings.kvWrongPassword")
-        : msg;
-    }
+    setSettingsKeyButton(button, "eyeSlash", t("settings.kvHide"));
+  } catch {
+    settingsToast(t("settings.keyRevealFailed"), true);
   }
 }
 
@@ -18426,43 +18497,37 @@ async function revealKeyvaultEntry(id: string, button: HTMLButtonElement): Promi
     code.textContent = item.dataset.kvMasked || "";
     code.classList.remove("kv-revealed");
     item.dataset.kvShown = "0";
-    button.innerHTML = uiIcon("eye") + escapeHtml(t("settings.kvReveal"));
+    setSettingsKeyButton(button, "eye", t("settings.kvReveal"));
     return;
   }
   try {
-    const raw = await invoke<string>("keyvault_reveal", { id });
+    const raw = await withVaultKeyAccess(() => invoke<string>("keyvault_reveal", { id }));
+    if (raw === null || !code.isConnected) return;
     item.dataset.kvMasked = code.textContent || "";
     code.textContent = raw;
     code.classList.add("kv-revealed");
     item.dataset.kvShown = "1";
-    button.innerHTML = uiIcon("eyeSlash") + escapeHtml(t("settings.kvHide"));
-  } catch (err) {
-    if (String(err).includes("locked") && (await unlockVault())) {
-      return revealKeyvaultEntry(id, button);
-    }
-    const status = document.querySelector("#status");
-    if (status && !String(err).includes("locked")) status.textContent = String(err);
+    setSettingsKeyButton(button, "eyeSlash", t("settings.kvHide"));
+  } catch {
+    settingsToast(t("settings.keyRevealFailed"), true);
   }
 }
 
-async function editKeyvaultNote(id: string): Promise<void> {
+async function renameKeyvaultEntry(id: string): Promise<void> {
   const row = lastVaultRows.find((r) => r.id === id);
-  const note = await appPrompt({
-    title: t("settings.kvNoteTitle"),
-    placeholder: t("settings.kvNotePlaceholder"),
+  const label = await appPrompt({
+    title: t("settings.acctRename"),
     initial: row?.label || row?.note || "",
-    confirmLabel: t("settings.kvSaveNote"),
-    allowEmpty: true,
+    confirmLabel: t("settings.save"),
   });
-  if (note === null) return;
+  if (label === null || label === row?.label) return;
   try {
-    renderKeyvault(await invoke<KeyVaultRow[]>("keyvault_set_note", { id, note }));
-  } catch (err) {
-    if (String(err).includes("locked") && (await unlockVault())) {
-      return editKeyvaultNote(id);
-    }
-    const status = document.querySelector("#status");
-    if (status) status.textContent = String(err);
+    const rows = await withVaultKeyAccess(() => invoke<KeyVaultRow[]>("keyvault_rename", { id, label }));
+    if (rows === null) return;
+    renderKeyvault(rows);
+    settingsToast(t("settings.keyRenamed"));
+  } catch {
+    settingsToast(t("settings.keyRenameFailed"), true);
   }
 }
 
@@ -19097,6 +19162,7 @@ function settingsKeyRow(family: string): HTMLElement {
   help.setAttribute("aria-label", t("customize.helpMenu"));
   help.addEventListener("click", () => openProviderHelp(family, help, `[data-skey-family="${CSS.escape(family)}"] .skey-help`));
   actions.append(help);
+  actions.insertAdjacentHTML("beforeend", serviceSettingsAction(family));
   // A single-account web-session family (BibiGPT, OpenDesign) still needs a
   // sign-in control; only families with no credential lane at all stop here.
   if (!keyable && !multi && !isWebSessionFamily(family)) return item;
@@ -19168,27 +19234,28 @@ function settingsKeyRow(family: string): HTMLElement {
     actions.append(cancel);
   } else {
     if (configured) {
-      const view = button(t("settings.kvReveal"), "", "eye");
+      const view = settingsKeyIconButton("eye", t("settings.kvReveal"));
       view.dataset.skeyProviderReveal = family;
       view.addEventListener("click", () => {
         void revealSettingsKey(family, null, view, state);
       });
       actions.append(view);
-      const copy = button(t("settings.kvCopy"), " ok", "copy");
+      const copy = settingsKeyIconButton("copy", t("settings.kvCopy"));
       copy.dataset.skeyProviderCopy = family;
       copy.addEventListener("click", () => {
         void copySettingsKey(family, null, copy);
       });
       actions.append(copy);
     }
-    const edit = button(configured ? t("settings.keyReplace") : t("settings.keyEdit"), "", "pencil");
+    const edit = configured ? settingsKeyIconButton("pencil", t("settings.keyReplace"))
+      : button(t("settings.keyEdit"), "", "pencil");
     edit.addEventListener("click", () => {
       skeyEditing.add(family);
       renderSettingsProviderKeys();
     });
     actions.append(edit);
     if (configured) {
-      const remove = button(t("settings.keyRemove"), " danger", "trash");
+      const remove = settingsKeyIconButton("trash", t("settings.keyRemove"), " skey-key-delete");
       remove.addEventListener("click", () => {
         void appConfirm({
           title: t("settings.keyRemove"),
@@ -19198,9 +19265,11 @@ function settingsKeyRow(family: string): HTMLElement {
           if (!ok) return;
           try {
             await invoke("set_api_key", { provider: family, key: "" });
-          } catch (err) {
-            console.error("remove api key failed:", err);
+          } catch {
+            settingsToast(t("settings.keyDeleteFailed"), true);
+            return;
           }
+          settingsToast(t("settings.keyDeleted"));
           await refreshSettingsProviderKey(family);
           renderSettingsProviderKeys();
         });
@@ -19214,7 +19283,7 @@ function settingsKeyRow(family: string): HTMLElement {
     if (accounts.length) {
       const list = document.createElement("div");
       list.className = "skey-accounts";
-      accounts.forEach((entry, index) => list.append(settingsAccountRow(family, entry, index)));
+      accounts.forEach((entry) => list.append(settingsAccountRow(family, entry)));
       item.append(list);
     }
     if (skeyAddingAccount.has(family)) item.append(settingsAccountEditor(family));
@@ -19226,10 +19295,19 @@ function settingsKeyRow(family: string): HTMLElement {
 
 async function addWebSessionAccount(button: HTMLButtonElement, family: string): Promise<void> {
   if (button.disabled) return;
-  const label = button.textContent;
+  const compact = button.classList.contains("skey-account-icon");
+  const label = (compact ? button.getAttribute("aria-label") : button.textContent) ?? "";
+  const setLabel = (text: string) => {
+    if (compact) {
+      button.title = text;
+      button.setAttribute("aria-label", text);
+    } else {
+      button.textContent = text;
+    }
+  };
   const name = providerDisplayName(family);
   button.disabled = true;
-  button.textContent = t("settings.webLoginWaiting", { name });
+  setLabel(t("settings.webLoginWaiting", { name }));
   try {
     await invoke("web_session_login", { family });
     await afterCredentialMutation(family);
@@ -19239,7 +19317,7 @@ async function addWebSessionAccount(button: HTMLButtonElement, family: string): 
     settingsToast(t("settings.webLoginFailed", { name, reason: String(error) }), true);
   } finally {
     button.disabled = false;
-    button.textContent = label;
+    setLabel(label);
   }
 }
 
@@ -19294,10 +19372,10 @@ function attachKeyTest(
   const update = () => {
     generation++;
     accountProbeSnapshots.delete(family);
-    save.disabled = !keyInput.value.trim() || Boolean(urlInput && !urlInput.value.trim());
+    save.disabled = Boolean(save.dataset.saving) || !keyInput.value.trim() || Boolean(urlInput && !urlInput.value.trim());
     test.disabled = save.disabled;
     test.classList.remove("ok");
-    err.textContent = "";
+    if (!save.dataset.saving) setSettingsFeedback(err, "");
   };
   keyInput.addEventListener("input", update);
   urlInput?.addEventListener("input", update);
@@ -19310,17 +19388,17 @@ function attachKeyTest(
       const result = await invoke<{ok: boolean; message: string; snapshot?: Snapshot}>("test_api_key", {
         provider: family, key: keyInput.value.trim(), baseUrl: urlInput?.value.trim() || null,
       });
-      if (current !== generation || !test.isConnected) return;
+      if (current !== generation || !test.isConnected || save.dataset.saving) return;
       if (result.snapshot) accountProbeSnapshots.set(family, result.snapshot);
       test.classList.toggle("ok", result.ok);
-      err.textContent = result.ok ? t("settings.keyTestOk") : failureText(result.message);
-    } catch (error) {
-      if (current === generation) err.textContent = failureText(String(error));
+      setSettingsFeedback(err, result.ok ? t("settings.keyTestOk") : t("settings.keyTestFailed"), result.ok ? "success" : "error");
+    } catch {
+      if (current === generation && !save.dataset.saving) setSettingsFeedback(err, t("settings.keyTestFailed"));
     } finally {
       if (current === generation) {
         test.disabled = false;
         test.textContent = t("settings.keyTest");
-        save.disabled = !keyInput.value.trim() || Boolean(urlInput && !urlInput.value.trim());
+        save.disabled = Boolean(save.dataset.saving) || !keyInput.value.trim() || Boolean(urlInput && !urlInput.value.trim());
       }
     }
   });
@@ -19355,34 +19433,27 @@ function settingsKeyEditor(family: string): HTMLElement {
     form.append(url);
   }
   const err = document.createElement("div");
-  err.className = "skey-error";
+  err.setAttribute("role", "status");
   const row = document.createElement("div");
   row.className = "skey-editor-actions";
   const save = document.createElement("button");
   save.type = "button";
   save.className = "mini-btn primary";
   save.textContent = t("settings.save");
-  save.addEventListener("click", () => {
+  save.addEventListener("click", async () => {
     const value = key.value.trim();
     if (!value) {
-      err.textContent = t("settings.keyRequired");
+      setSettingsFeedback(err, t("settings.keyRequired"));
       return;
     }
-    save.disabled = true;
-    void invoke("set_api_key", {
+    const result = await saveKeyWithFeedback(() => invoke("set_api_key", {
       provider: family,
       key: value,
       baseUrl: url?.value.trim() || null,
-    })
-      .then(async () => {
-        skeyEditing.delete(family);
-        await afterCredentialMutation(family);
-        renderSettingsProviderKeys();
-      })
-      .catch((e) => {
-        err.textContent = String(e);
-        save.disabled = false;
-      });
+    }).then(() => true), save, err);
+    if (result === null) return;
+    skeyEditing.delete(family);
+    await refreshSavedProviderKey(family);
   });
   // Testing and saving are independent; failed credentials remain repairable.
   row.append(attachKeyTest(family, key, url, save, err), save);
@@ -19390,9 +19461,68 @@ function settingsKeyEditor(family: string): HTMLElement {
   return form;
 }
 
-function settingsAccountRow(family: string, entry: AccountEntry, _index: number): HTMLElement {
+async function refreshSavedProviderKey(family: string, savedId?: string): Promise<void> {
+  try {
+    await afterCredentialMutation(family, savedId, true, renderSettingsProviderKeys);
+  } catch {
+    renderSettingsProviderKeys();
+    settingsToast(t("settings.keySavedRefreshFailed"), true);
+  }
+}
+
+type SettingsAccountAction = {
+  label: string;
+  icon: UiIconName | "archive";
+  run: () => void;
+  danger?: boolean;
+};
+
+function openSettingsAccountMenu(anchor: HTMLButtonElement, actions: SettingsAccountAction[]): void {
+  closeGroupMenu();
+  anchor.focus({ preventScroll: true });
+  anchor.setAttribute("aria-expanded", "true");
+  const unlockScroll = lockBackgroundScroll();
+  const shell = mountDialogShell({
+    overlayClass: "group-menu-overlay",
+    arrowKeys: true,
+    onClose: () => {
+      anchor.setAttribute("aria-expanded", "false");
+      unlockScroll();
+      releaseGroupMenuSlot(shell);
+    },
+  });
+  dismissGroupMenu = shell.close;
+  const menu = document.createElement("div");
+  menu.className = "group-menu skey-account-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", t("auth.more"));
+  for (const action of actions) {
+    if (action.danger) {
+      const sep = document.createElement("div");
+      sep.className = "group-menu-sep";
+      sep.setAttribute("role", "separator");
+      menu.append(sep);
+    }
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = `group-menu-item${action.danger ? " danger" : ""}`;
+    item.setAttribute("role", "menuitem");
+    const icon = action.icon === "archive" ? "↓" : uiIcon(action.icon);
+    item.innerHTML = `<span class="group-menu-check" aria-hidden="true">${icon}</span><span class="group-menu-label">${escapeHtml(action.label)}</span>`;
+    item.addEventListener("click", () => {
+      shell.close();
+      action.run();
+    });
+    menu.append(item);
+  }
+  shell.host.append(menu);
+  placeMenuAt(menu, anchor.getBoundingClientRect());
+  shell.focusFirst();
+}
+
+function settingsAccountRow(family: string, entry: AccountEntry): HTMLElement {
   const row = document.createElement("div");
-  row.className = "skey-account";
+  row.className = "skey-account skey-account-compact";
   row.dataset.skeyAccount = entry.id ?? "";
   const familyAccounts = accountsCache.get(family) ?? [];
   const displayName = entry.id
@@ -19408,30 +19538,20 @@ function settingsAccountRow(family: string, entry: AccountEntry, _index: number)
   actions.className = "skey-account-actions";
   const keyable = providerDefinition(family)?.supportsApiKey ?? false;
   if (entry.id && keyable) {
-    const view = document.createElement("button");
-    view.type = "button";
-    view.className = "mini-btn";
+    const view = settingsKeyIconButton("eye", t("settings.kvReveal"));
     view.dataset.skeyReveal = entry.id ?? "";
-    view.innerHTML = uiIcon("eye") + escapeHtml(t("settings.kvReveal"));
     view.addEventListener("click", () => {
       void revealSettingsKey(family, entry.id!, view, masked);
     });
     actions.append(view);
-    const copy = document.createElement("button");
-    copy.type = "button";
-    copy.className = "mini-btn ok";
+    const copy = settingsKeyIconButton("copy", t("settings.kvCopy"));
     copy.dataset.skeyCopy = entry.id ?? "";
-    copy.innerHTML = uiIcon("copy") + escapeHtml(t("settings.kvCopy"));
     copy.addEventListener("click", () => {
       void copySettingsKey(family, entry.id!, copy);
     });
     actions.append(copy);
   }
-  const rename = document.createElement("button");
-  rename.type = "button";
-  rename.className = "mini-btn";
-  rename.innerHTML = uiIcon("pencil") + escapeHtml(t("settings.acctRename"));
-  rename.addEventListener("click", () => {
+  const rename = () => {
     void appPrompt({
       title: t("settings.acctRename"),
       initial: displayName,
@@ -19440,52 +19560,68 @@ function settingsAccountRow(family: string, entry: AccountEntry, _index: number)
       if (next == null || next === displayName) return;
       // Write the shared display note first so both windows update even if
       // the backend label write is rejected; the label stays the fallback.
-      if (entry.id) setAccountNote(entry.id, next);
+      if (entry.id && !keyable) setAccountNote(entry.id, next);
       try {
         await invoke("account_rename", { provider: family, cardId: entry.id, label: normalizeNote(next) });
-      } catch (e) {
-        console.error("account rename failed:", e);
+        if (keyable && entry.id) {
+          setAccountNote(entry.id, next);
+          settingsToast(t("settings.keyRenamed"));
+        }
+      } catch {
+        settingsToast(t("settings.keyRenameFailed"), true);
       }
       await refreshSettingsProviderKey(family);
       renderSettingsProviderKeys();
       notifyAccountsChanged(family);
     });
-  });
+  };
   const isCli = family === "codex" && (entry.id === "codex" || entry.maskedKey === "CLI 登录");
   if (!isCli) {
+    const remove = () => {
+      if (entry.id) void deleteAccountById(family, entry.id, entry.label || entry.email || entry.maskedKey)
+        .then((deleted) => { if (keyable && deleted) settingsToast(t("settings.keyDeleted")); })
+        .catch((error) => settingsToast(keyable ? t("settings.keyDeleteFailed")
+          : t("customize.acctRemoveFailed", { err: String(error) }), true));
+    };
+    if (keyable && entry.id) {
+      const edit = settingsKeyIconButton("pencil", t("settings.acctRename"));
+      const del = settingsKeyIconButton("trash", t("settings.kvRemove"), " skey-key-delete");
+      edit.addEventListener("click", rename);
+      del.addEventListener("click", remove);
+      actions.append(edit, del);
+    }
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "mini-btn skey-account-icon skey-account-more";
+    more.innerHTML = '<span aria-hidden="true">⋯</span>';
+    more.title = t("auth.more");
+    more.setAttribute("aria-label", t("auth.more"));
+    more.setAttribute("aria-haspopup", "menu");
+    more.setAttribute("aria-expanded", "false");
+    const menu: SettingsAccountAction[] = [];
     if (KEY_PROVIDERS.has(family) && entry.id) {
-      const repair = document.createElement("button");
-      repair.className = "mini-btn"; repair.type = "button";
-      repair.textContent = t("card.needsSetupAction");
-      repair.addEventListener("click", () => openAccountDialog(family, entry.id));
-      actions.append(repair);
+      menu.push({ label: t("card.needsSetupAction"), icon: "question", run: () => openAccountDialog(family, entry.id) });
     }
-    actions.append(rename);
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "mini-btn danger";
-    remove.innerHTML = uiIcon("trash") + escapeHtml(t("settings.kvRemove"));
-    remove.addEventListener("click", () => {
-      if (!entry.id) return;
-      void deleteAccountById(family, entry.id, entry.label || entry.email || entry.maskedKey)
-        .catch((error) => settingsToast(t("customize.acctRemoveFailed", { err: String(error) }), true));
+    if (!keyable) menu.push({ label: t("settings.acctRename"), icon: "pencil", run: rename });
+    menu.push({
+      label: t("customize.acctArchive"),
+      icon: "archive",
+      run: () => {
+        if (entry.id) void archiveAccountById(family, entry.id, entry.label || entry.maskedKey)
+          .catch((error) => settingsToast(String(error), true));
+      },
     });
-    const archive = document.createElement("button");
-    archive.type = "button"; archive.className = "mini-btn";
-    archive.textContent = t("customize.acctArchive");
-    archive.addEventListener("click", () => {
-      if (entry.id) void archiveAccountById(family, entry.id, entry.label || entry.maskedKey)
-        .catch((error) => settingsToast(String(error), true));
-    });
-    actions.append(archive);
     if (isWebSessionFamily(family)) {
-      const relogin = document.createElement("button");
-      relogin.type = "button"; relogin.className = "mini-btn";
-      relogin.textContent = t("settings.trLoginAgain");
-      relogin.addEventListener("click", () => void addWebSessionAccount(relogin, family));
-      actions.append(relogin);
+      menu.push({ label: t("settings.trLoginAgain"), icon: "lockOpen", run: () => void addWebSessionAccount(more, family) });
     }
-    actions.append(remove);
+    if (!keyable) menu.push({
+      label: t("settings.kvRemove"),
+      icon: "trash",
+      danger: true,
+      run: remove,
+    });
+    more.addEventListener("click", () => openSettingsAccountMenu(more, menu));
+    actions.append(more);
   }
   row.append(label, masked, actions);
   return row;
@@ -19516,35 +19652,28 @@ function settingsAccountEditor(family: string): HTMLElement {
     form.append(url);
   }
   const err = document.createElement("div");
-  err.className = "skey-error";
+  err.setAttribute("role", "status");
   const row = document.createElement("div");
   row.className = "skey-editor-actions";
   const save = document.createElement("button");
   save.type = "button";
   save.className = "mini-btn primary";
   save.textContent = t("settings.save");
-  save.addEventListener("click", () => {
+  save.addEventListener("click", async () => {
     const value = key.value.trim();
     if (!value) {
-      err.textContent = t("settings.keyRequired");
+      setSettingsFeedback(err, t("settings.keyRequired"));
       return;
     }
-    save.disabled = true;
-    void invoke<string>("account_add", {
+    const savedId = await saveKeyWithFeedback(() => invoke<string>("account_add", {
       provider: family,
       label: label.value.trim(),
       apiKey: value,
       baseUrl: url?.value.trim() || null,
-    })
-      .then(async (savedId) => {
-        skeyAddingAccount.delete(family);
-        await afterCredentialMutation(family, savedId);
-        renderSettingsProviderKeys();
-      })
-      .catch((e) => {
-        err.textContent = String(e);
-        save.disabled = false;
-      });
+    }), save, err);
+    if (savedId === null) return;
+    skeyAddingAccount.delete(family);
+    await refreshSavedProviderKey(family, savedId);
   });
   // Testing and saving are independent; failed credentials remain repairable.
   row.append(attachKeyTest(family, key, url, save, err), save);
@@ -19573,10 +19702,15 @@ async function saveKeyvaultEntry(
   label: string,
   key: string,
   note = "",
+  button?: HTMLButtonElement,
+  feedback?: HTMLElement,
 ): Promise<void> {
   const s = service.trim().toLowerCase();
   const k = key.trim();
-  if (!s || !k) return;
+  if (!s || !k) {
+    if (feedback) setSettingsFeedback(feedback, t(s ? "settings.keyRequired" : "settings.keyServiceRequired"));
+    return;
+  }
   const run = () =>
     invoke<KeyVaultRow[]>("keyvault_add", {
       service: s,
@@ -19584,18 +19718,15 @@ async function saveKeyvaultEntry(
       key: k,
       note: note.trim(),
     });
+  const rows = await saveKeyWithFeedback(() => withVaultKeyAccess(run), button, feedback);
+  if (rows === null) return;
+  kvAddingForService.delete(s);
+  kvAddingCustomService = false;
+  renderKeyvault(rows);
   try {
-    const rows = await run();
-    kvAddingForService.delete(s);
-    kvAddingCustomService = false;
-    renderKeyvault(rows);
     await afterCredentialMutation(s);
-  } catch (err) {
-    if (String(err).includes("locked") && (await unlockVault())) {
-      return saveKeyvaultEntry(service, label, key, note);
-    }
-    const status = document.querySelector("#status");
-    if (status) status.textContent = String(err);
+  } catch {
+    settingsToast(t("settings.keySavedRefreshFailed"), true);
   }
 }
 
@@ -19667,6 +19798,10 @@ function renderKeyvault(rows: KeyVaultRow[]): void {
     });
     actions.append(addBtn);
 
+    if (CORE_MCP_SERVICES.some((service) => service.id === svc.id)) {
+      actions.insertAdjacentHTML("beforeend", serviceSettingsAction(svc.id));
+    }
+
     head.append(icon, name, state, actions);
     item.append(head);
 
@@ -19696,11 +19831,11 @@ function renderKeyvault(rows: KeyVaultRow[]): void {
       saveBtn.className = "mini-btn ok";
       saveBtn.textContent = t("settings.save");
       const testResult = document.createElement("div");
-      testResult.className = "skey-error";
+      testResult.setAttribute("role", "status");
       const testBtn = CORE_MCP_SERVICES.some((service) => service.id === svc.id)
         ? attachKeyTest(svc.id, keyInput, null, saveBtn, testResult) : null;
       saveBtn.addEventListener("click", () => {
-        void saveKeyvaultEntry(svc.id, labelInput.value, keyInput.value);
+        void saveKeyvaultEntry(svc.id, labelInput.value, keyInput.value, "", saveBtn, testResult);
       });
 
       const cancelBtn = document.createElement("button");
@@ -19725,7 +19860,7 @@ function renderKeyvault(rows: KeyVaultRow[]): void {
 
       for (const row of list) {
         const rowEl = document.createElement("div");
-        rowEl.className = "skey-account";
+        rowEl.className = "skey-account skey-account-compact";
         rowEl.dataset.kvId = row.id;
 
         const labelSpan = document.createElement("span");
@@ -19739,29 +19874,17 @@ function renderKeyvault(rows: KeyVaultRow[]): void {
         const rowActions = document.createElement("span");
         rowActions.className = "skey-account-actions";
 
-        const revealBtn = document.createElement("button");
-        revealBtn.type = "button";
-        revealBtn.className = "mini-btn";
+        const revealBtn = settingsKeyIconButton("eye", t("settings.kvReveal"));
         revealBtn.dataset.kvReveal = row.id;
-        revealBtn.innerHTML = uiIcon("eye") + escapeHtml(t("settings.kvReveal"));
 
-        const copyBtn = document.createElement("button");
-        copyBtn.type = "button";
-        copyBtn.className = "mini-btn ok";
+        const copyBtn = settingsKeyIconButton("copy", t("settings.kvCopy"));
         copyBtn.dataset.kvCopy = row.id;
-        copyBtn.innerHTML = uiIcon("copy") + escapeHtml(t("settings.kvCopy"));
 
-        const editBtn = document.createElement("button");
-        editBtn.type = "button";
-        editBtn.className = "mini-btn";
-        editBtn.dataset.kvNote = row.id;
-        editBtn.innerHTML = uiIcon("pencil") + escapeHtml(t("settings.acctRename"));
+        const editBtn = settingsKeyIconButton("pencil", t("settings.acctRename"));
+        editBtn.dataset.kvRename = row.id;
 
-        const delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "mini-btn danger";
+        const delBtn = settingsKeyIconButton("trash", t("settings.kvRemove"), " skey-key-delete");
         delBtn.dataset.kvRemove = row.id;
-        delBtn.innerHTML = uiIcon("trash") + escapeHtml(t("settings.kvRemove"));
 
         rowActions.append(revealBtn, copyBtn, editBtn, delBtn);
         rowEl.append(labelSpan, maskedSpan, rowActions);
@@ -19818,8 +19941,10 @@ function renderKeyvault(rows: KeyVaultRow[]): void {
     saveBtn.type = "button";
     saveBtn.className = "mini-btn ok";
     saveBtn.textContent = t("settings.save");
+    const feedback = document.createElement("div");
+    feedback.setAttribute("role", "status");
     saveBtn.addEventListener("click", () => {
-      void saveKeyvaultEntry(svclabel.value, keyLabel.value, keyVal.value);
+      void saveKeyvaultEntry(svclabel.value, keyLabel.value, keyVal.value, "", saveBtn, feedback);
     });
 
     const cancelBtn = document.createElement("button");
@@ -19832,7 +19957,7 @@ function renderKeyvault(rows: KeyVaultRow[]): void {
     });
 
     formActions.append(saveBtn, cancelBtn);
-    form.append(svclabel, keyLabel, keyVal, formActions);
+    form.append(svclabel, keyLabel, keyVal, formActions, feedback);
     customBlock.append(form);
   }
   root.append(customBlock);
@@ -19881,31 +20006,23 @@ async function removeKeyvaultEntry(id: string): Promise<void> {
   });
   if (!ok) return;
   try {
-    renderKeyvault(await invoke<KeyVaultRow[]>("keyvault_remove", { id }));
-  } catch (err) {
-    if (String(err).includes("locked") && (await unlockVault())) {
-      return removeKeyvaultEntry(id);
-    }
-    const status = document.querySelector("#status");
-    if (status) status.textContent = String(err);
+    const rows = await withVaultKeyAccess(() => invoke<KeyVaultRow[]>("keyvault_remove", { id }));
+    if (rows === null) return;
+    renderKeyvault(rows);
+    settingsToast(t("settings.keyDeleted"));
+  } catch {
+    settingsToast(t("settings.keyDeleteFailed"), true);
   }
 }
 
 async function copyKeyvaultEntry(id: string, button: HTMLButtonElement): Promise<void> {
   try {
-    const rawKey = await invoke<string>("keyvault_copy", { id });
+    const rawKey = await withVaultKeyAccess(() => invoke<string>("keyvault_copy", { id }));
+    if (rawKey === null) return;
     await navigator.clipboard.writeText(rawKey);
-    const old = button.textContent;
-    button.innerHTML = uiIcon("copy") + escapeHtml(t("settings.kvCopied"));
-    window.setTimeout(() => {
-      button.innerHTML = uiIcon("copy") + escapeHtml(old || t("settings.kvCopy"));
-    }, 1400);
-  } catch (err) {
-    if (String(err).includes("locked") && (await unlockVault())) {
-      return copyKeyvaultEntry(id, button);
-    }
-    const status = document.querySelector("#status");
-    if (status && !String(err).includes("locked")) status.textContent = String(err);
+    showKeyCopyResult(button, true);
+  } catch {
+    showKeyCopyResult(button, false);
   }
 }
 
@@ -20012,7 +20129,6 @@ async function initSettings(): Promise<void> {
   applySkin();
   config.localShortcuts = config.localShortcuts ?? {};
   ensureShortcutBindings();
-  pruneEmptyCardGroups();
   config.locale = normalizeLocalePref(config.locale);
   // Popover chrome comes back the way it was left: the pin state is a
   // window property the OS forgets on restart, and the drag region has to
@@ -20234,7 +20350,7 @@ async function initSettings(): Promise<void> {
           applyAppearance();
         } catch { /* patchConfig reports the save error and reloads the stored settings. */ }
       },
-      families: settingsFontFamilies,
+      families: key === "uiFont" ? latinFontFamilies : settingsFontFamilies,
       label: t,
       chevron: uiIcon("caretDown"),
       position: (menu, anchor) => {
@@ -20244,6 +20360,13 @@ async function initSettings(): Promise<void> {
       },
     }));
   }
+
+  document.querySelector("#ui-font-restore")?.addEventListener("click", () => {
+    void patchConfig({ uiFont: "" }).then(() => {
+      applyUiFont();
+      settingsFontPickers.forEach((picker) => picker.sync());
+    }).catch(() => {});
+  });
 
   for (const manager of document.querySelectorAll<HTMLElement>(".font-pack-manager")) {
     void mountFontPackManager(manager, {
@@ -20369,9 +20492,9 @@ async function initSettings(): Promise<void> {
       void revealKeyvaultEntry(reveal.dataset.kvReveal, reveal);
       return;
     }
-    const noteBtn = target.closest<HTMLButtonElement>("[data-kv-note]");
-    if (noteBtn?.dataset.kvNote) {
-      void editKeyvaultNote(noteBtn.dataset.kvNote);
+    const rename = target.closest<HTMLButtonElement>("[data-kv-rename]");
+    if (rename?.dataset.kvRename) {
+      void renameKeyvaultEntry(rename.dataset.kvRename);
       return;
     }
     const copy = target.closest<HTMLButtonElement>("[data-kv-copy]");
@@ -20394,13 +20517,7 @@ async function initSettings(): Promise<void> {
     else if (btn.dataset.kvVaultAction === "questions") renderRecoveryEditor(null);
     else if (btn.dataset.kvVaultAction === "recovery-code") void generateRecoveryCode();
     else if (btn.dataset.kvVaultAction === "recovery-code-off") void disableRecoveryCode();
-    else if (btn.dataset.kvVaultAction === "forgot") {
-      // v3 vaults take the three-path reset (questions / typed code / TXT
-      // upload); v2 keeps its answer-everything challenge. Both open a
-      // modal dialog, not an inline panel.
-      if (vaultStatus?.version === 3) void vaultResetDialog();
-      else void recoveryChallengeDialog();
-    }
+    btn.closest<HTMLDetailsElement>(".kv-vault-options")?.removeAttribute("open");
   });
 
   // Q&A recovery editor (set/change questions) stays inline under the bar;
@@ -20545,6 +20662,7 @@ function syncSettingsControls(): void {
   setCheck("#hide-while-sharing", config.hideUsageWhileSharing === true);
   setCheck("#show-trend", config.showTrend === true);
   setCheck("#show-total-spend", config.showTotalSpend);
+  syncOverviewPoolSettings();
   setSelect("#appearance", config.appearance);
   setCheck("#density", config.density === "compact");
   setCheck("#glass", config.glassEffects !== false);
@@ -20569,6 +20687,72 @@ function syncSettingsControls(): void {
   );
   if (formRadio) formRadio.checked = true;
   populatePinnedOptions();
+}
+
+function syncOverviewPoolSettings(root: ParentNode = document): void {
+  for (const checkbox of root.querySelectorAll<HTMLInputElement>("input[data-overview-pool-family]")) {
+    const family = checkbox.dataset.overviewPoolFamily!;
+    const enabled = enabledOverviewQuotaPools(family, providerLayout(family).hiddenOverviewPools);
+    checkbox.checked = enabled.some(({ id }) => id === checkbox.value);
+    checkbox.disabled = checkbox.checked && enabled.length === 1;
+  }
+}
+
+function buildOverviewPoolSettings(onlyFamily?: string): HTMLElement {
+  const root = document.createElement(onlyFamily ? "div" : "details");
+  if (!onlyFamily) root.id = "overview-pool-settings";
+  root.className = "overview-pool-settings";
+  root.innerHTML = `
+    ${onlyFamily ? "" : `<summary data-i18n="settings.overviewPools">${escapeHtml(t("settings.overviewPools"))}</summary>`}
+    <p class="settings-note" data-i18n="settings.overviewPoolsHint">${escapeHtml(t("settings.overviewPoolsHint"))}</p>
+    ${Object.entries(overviewQuotaPools).filter(([family]) => !onlyFamily || family === onlyFamily).map(([family, pools]) => `
+      <fieldset>
+        <legend>${escapeHtml(providerDisplayName(family))}</legend>
+        ${pools.map((pool) => `<label class="toggle">
+          <input type="checkbox" data-overview-pool-family="${escapeHtml(family)}" value="${escapeHtml(pool.id)}" />
+          <span data-i18n="${escapeHtml(pool.labelKey)}">${escapeHtml(t(pool.labelKey))}</span>
+        </label>`).join("")}
+      </fieldset>`).join("")}`;
+  syncOverviewPoolSettings(root);
+  root.addEventListener("change", (event) => {
+    const checkbox = event.target;
+    if (!(checkbox instanceof HTMLInputElement)) return;
+    const family = checkbox.dataset.overviewPoolFamily;
+    if (!family) return;
+    const current = providerLayout(family);
+    const hidden = hiddenOverviewPoolsAfterChange(family, current.hiddenOverviewPools, checkbox.value, checkbox.checked);
+    if (!hidden) { syncOverviewPoolSettings(root); return; }
+    const layout = config.layout ?? { providerOrder: [], providers: {} };
+    const updated = { ...current };
+    if (hidden.length) updated.hiddenOverviewPools = hidden;
+    else delete updated.hiddenOverviewPools;
+    layout.providers[family] = updated;
+    const save = patchConfig({ layout });
+    syncOverviewPoolSettings(root);
+    requestRender();
+    void save.catch(() => {});
+  });
+  return root;
+}
+
+function openOverviewPoolSettings(family: string): void {
+  const unlockScroll = lockBackgroundScroll();
+  const shell = mountDialogShell({ overlayClass: "group-menu-overlay", onClose: unlockScroll });
+  const dialog = document.createElement("section");
+  dialog.className = "group-menu group-manage-panel card-pool-settings-dialog";
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-label", t("settings.overviewPools"));
+  const title = document.createElement("div");
+  title.className = "group-menu-title";
+  title.textContent = t("settings.overviewPools");
+  const done = document.createElement("button");
+  done.type = "button";
+  done.className = "mini-btn";
+  done.textContent = t("customize.done");
+  done.addEventListener("click", shell.close);
+  dialog.append(title, buildOverviewPoolSettings(family), done);
+  shell.host.append(dialog);
+  shell.focusFirst();
 }
 
 // ---------------------------------------------------------------------------
@@ -21260,13 +21444,14 @@ function buildPanelShell(): void {
   authView.addEventListener("click", (e) => {
     void handleAuthCenterClick(e.target as HTMLElement);
   });
-  // Broken/offline avatar URLs fall back to the letter tile already behind
-  // the image; remove the img so the alt text never renders.
-  document.addEventListener(
+  // Leave the local illustration in place on a provider image error.
+  authView.addEventListener(
     "error",
     (event) => {
       const target = event.target;
       if (target instanceof HTMLImageElement && target.dataset.authAvatar !== undefined) {
+        const url = target.getAttribute("src");
+        if (url) authAvatarRetryAt.set(url, Date.now() + 5 * 60 * 1000);
         target.remove();
       }
     },
@@ -21346,7 +21531,8 @@ function buildPanelShell(): void {
   const appearanceRow = document.querySelector<HTMLElement>("#appearance")?.closest(".set-row");
   if (appearanceRow) appearanceRow.after(skinsRow);
   else generalCard.append(skinsRow);
-  adoptControl("ui-font", "settings.font", "settings.fontTip");
+  const restoreLatin = document.querySelector<HTMLElement>("#ui-font-restore");
+  adoptControl("ui-font", "settings.font", "settings.fontTip", restoreLatin ? [restoreLatin] : []);
   adoptControl("ui-font-cjk", "settings.fontCjk", "settings.fontCjkTip");
   // Text size / code font / colorblind (#58-08): user preferences on top of
   // the window scale; none of them touches the global UI font choice.
@@ -21514,6 +21700,14 @@ function buildPanelShell(): void {
   }
   adoptSwitch("experimental-features", "settings.experimental", "settings.experimentalTip", toolsSettings.body);
   adoptSwitch("overview-cat-full", "settings.overviewCatFull", "settings.overviewCatFullTip", usageSettings.body);
+  usageSettings.body.append(buildOverviewPoolSettings());
+  const manageCardGroups = document.createElement("button");
+  manageCardGroups.type = "button";
+  manageCardGroups.className = "mini-btn";
+  manageCardGroups.dataset.i18n = "overview.groupManage";
+  manageCardGroups.textContent = t("overview.groupManage");
+  manageCardGroups.addEventListener("click", openGroupManagementPanel);
+  usageSettings.body.append(panelRowDesc("settings.dashboardGroups", "settings.dashboardGroupsHint", manageCardGroups));
   adoptSwitch("qoder-checkin", "settings.qoderCheckin", "settings.qoderCheckinTip", toolsSettings.body);
   adoptControl("install-agent-skill", "settings.agentSkill", "settings.agentSkillTip", [], toolsSettings.body);
   const shortcutEntry = document.createElement("button");
@@ -22281,6 +22475,8 @@ function initPanelForm(): void {
 /// One auth_center_list row.
 interface AuthAccountRow {
   id: string;
+  /** A linked official sign-in supplies quota while id still owns managed actions. */
+  localCardId?: string;
   label: string;
   email?: string;
   maskedKey: string;
@@ -22306,7 +22502,7 @@ interface AuthAccountRow {
   needsRelogin?: boolean;
   /// Coarse, non-secret error class paired with needsRelogin.
   lastErrorKind?: string;
-  /// Public vendor avatar (currently GitHub for Copilot).
+  /// Public avatar from the account's existing provider profile.
   avatarUrl?: string;
 }
 
@@ -22458,7 +22654,7 @@ function applyPanelIntent(): void {
     const revision = panelNavigationRevision;
     if (!intent.family) return;
     if (CORE_MCP_SERVICES.some((service) => service.id === intent.family)) {
-      kvAddingForService.add(intent.family);
+      if (!intent.focusOnly) kvAddingForService.add(intent.family);
       void loadKeyvault().then(() => {
         if (revision !== panelNavigationRevision) return;
         focusNavigationTarget(`[data-skey-family="${CSS.escape(intent.family!)}"]`, "#panel-scroll");
@@ -22543,9 +22739,10 @@ function noteDiscoveredAccounts(groups: AuthFamilyGroup[]): void {
   const names = new Map<string, string>();
   for (const group of groups) {
     for (const acct of group.accounts) {
-      if (acct.kind !== "local" || acct.identityUnknown) continue;
-      const key = `${group.family}:${acct.id}`;
-      current[key] = fingerprintIdentity([acct.id, acct.kind, acct.label, acct.email]);
+      const localId = acct.localCardId ?? (acct.kind === "local" ? acct.id : undefined);
+      if (!localId || acct.identityUnknown) continue;
+      const key = `${group.family}:${localId}`;
+      current[key] = fingerprintIdentity([localId, "local", acct.email ?? acct.label, acct.email]);
       names.set(key, authRowName(group.family, acct));
     }
   }
@@ -22663,10 +22860,23 @@ function authRowName(family: string, acct: AuthAccountRow): string {
   return authPrivacyMasked ? maskAuthIdentity(name) : name;
 }
 
-/// The snapshot behind a row: the account's own card id, which for OAuth
-/// single-login families IS the bare family id.
+const authAvatarRetryAt = new Map<string, number>();
+
+function authAvatarHtml(acct: AuthAccountRow): string {
+  const hash = Number.parseInt(fingerprintIdentity([acct.id]), 16);
+  const hue = hash % 360;
+  const source = authPrivacyMasked ? undefined : acct.avatarUrl;
+  const showNative = source && (authAvatarRetryAt.get(source) ?? 0) <= Date.now();
+  return `<span class="auth-avatar" aria-hidden="true">
+    <img class="auth-avatar-fallback" style="--auth-avatar-hue:${hue}deg" src="${authAvatarFallback}" alt="" decoding="async">
+    ${showNative ? `<img src="${escapeHtml(source)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-auth-avatar>` : ""}
+  </span>`;
+}
+
+/// Linked rows follow the official client's quota source. Their managed id
+/// is still used for notes and credential management.
 function authRowSnapshot(acct: AuthAccountRow): Snapshot | undefined {
-  return lastSnapshots.find((s) => s.id === acct.id);
+  return lastSnapshots.find((s) => s.id === (acct.localCardId ?? acct.id));
 }
 
 /// Same sign-in-failure classification the ⚠ Outdated tooltip uses.
@@ -22756,15 +22966,15 @@ function authQuotaHtml(snap: Snapshot | undefined, reauth: string | null): strin
 
 function authRowHtml(family: string, acct: AuthAccountRow, index: number): string {
   const local = acct.kind === "local";
+  const monitoredLocally = local || acct.localCardId !== undefined;
   const snap = authRowSnapshot(acct);
-  // A local row mirrors the official client's own sign-in — never managed,
-  // so it can't need a re-login and has no remove menu.
+  // A saved credential problem must not hide the official client's quota.
   const reloginKind =
-    !local && acct.needsRelogin === true ? acct.lastErrorKind ?? "unknown" : null;
-  const webSession = !local && isWebSessionFamily(family);
+    !monitoredLocally && acct.needsRelogin === true ? acct.lastErrorKind ?? "unknown" : null;
+  const webSession = !monitoredLocally && isWebSessionFamily(family);
   const reauth = reloginKind
     ? authReloginReason(reloginKind)
-    : !local && !webSession ? authNeedsReauth(snap) : null;
+    : !monitoredLocally && !webSession ? authNeedsReauth(snap) : null;
   const showReauthPill = reauth !== null && reloginKind !== "network";
   const check = authSessionChecks.get(acct.id);
   const live = snap && !snap.boot_cache;
@@ -22795,6 +23005,7 @@ function authRowHtml(family: string, acct: AuthAccountRow, index: number): strin
     sub = `<div class="auth-sub" title="${escapeHtml([...details, ...statusBits].filter(Boolean).join(" · "))}">${escapeHtml(details.filter(Boolean).join(" · "))}</div>`;
   } else {
     const details: string[] = [t("auth.source.managed")];
+    if (acct.localCardId && acct.hint) details.push(acct.hint);
     if (acct.source === "desktop") details.push(t("auth.source.desktop"));
     else if (acct.source === "qr") details.push(t("auth.source.qr"));
     if (acct.enterpriseName) details.push(acct.enterpriseName);
@@ -22812,7 +23023,7 @@ function authRowHtml(family: string, acct: AuthAccountRow, index: number): strin
     if (snap) details.push(t("auth.monitoring"));
     sub = `<div class="auth-sub" title="${escapeHtml([...details, ...statusBits].filter(Boolean).join(" · "))}">${escapeHtml(details.join(" · "))}</div>`;
   }
-  const localPills = local
+  const localPills = monitoredLocally
     ? `<span class="auth-pill local">${escapeHtml(t(acct.current ? "auth.source.current" : "auth.source.local"))}</span>${
         acct.identityUnknown
           ? `<span class="auth-pill unknown" title="${escapeHtml(t("auth.identityUnknownTip"))}">${escapeHtml(t("auth.identityUnknown"))}</span>`
@@ -22846,12 +23057,12 @@ function authRowHtml(family: string, acct: AuthAccountRow, index: number): strin
     : `<button class="mini-btn" type="button" data-auth-menu="${escapeHtml(family)}|${index}" title="${escapeHtml(t("auth.more"))}" aria-label="${escapeHtml(t("auth.more"))}"${busy ? " disabled" : ""}>⋯</button>`;
   return `<div class="auth-row${busy ? " busy" : ""}" data-auth-row="${escapeHtml(acct.id)}" aria-busy="${busy}">
     ${selector}
-    <span class="auth-avatar${acct.avatarUrl ? " has-img" : ""}" aria-hidden="true">${acct.avatarUrl ? `<img src="${escapeHtml(acct.avatarUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-auth-avatar>` : ""}<span>${escapeHtml([...name][0] || "?")}</span></span>
+    ${authAvatarHtml(acct)}
     <div class="auth-id">
       <div class="auth-name-line">
         <span class="auth-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
         ${
-          local ? localPills
+          monitoredLocally ? localPills
             : `<span class="auth-pill ${status[0]}">${escapeHtml(t(status[1]))}</span>`
         }
       </div>
@@ -23128,6 +23339,7 @@ function authGroupHtml(group: AuthFamilyGroup): string {
     <div class="st-block-head auth-group-head">
       <span class="auth-group-icon" aria-hidden="true">${icon}</span>
       <h2>${escapeHtml(name)}</h2>
+      ${serviceSettingsAction(family)}
       ${addBtn}
     </div>
     <div class="st-card">${rows}${empty}${authFlowHtml(family)}</div>
@@ -23261,8 +23473,8 @@ async function openFamilyLogin(family: string): Promise<void> {
 }
 
 /// Search/MCP keys live in the key-vault card, not the provider key page.
-async function openKeysPageFor(family: string): Promise<void> {
-  await patchConfig({ panelIntent: { view: "settings", family, at: Date.now() } }).catch(() => {});
+async function openKeysPageFor(family: string, focusOnly = false): Promise<void> {
+  await patchConfig({ panelIntent: { view: "settings", family, focusOnly, at: Date.now() } }).catch(() => {});
   openPanelWindowSafely();
 }
 
@@ -24031,6 +24243,16 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
 });
   document.addEventListener("click", (event) => {
     const target = event.target as HTMLElement;
+    const serviceToggle = target.closest<HTMLButtonElement>("[data-provider-settings-toggle]");
+    if (serviceToggle && !serviceToggle.disabled) {
+      const family = serviceToggle.dataset.providerSettingsToggle!;
+      serviceToggle.disabled = true;
+      void setProviderEnabled(family, isCardDisabled(family)).finally(() => {
+        serviceToggle.textContent = serviceEnabledLabel(family);
+        serviceToggle.disabled = false;
+      });
+      return;
+    }
     const toggle = target.closest<HTMLButtonElement>("[data-changelog-toggle]");
     if (toggle) {
       changelogPreviewOpen = !changelogPreviewOpen;
@@ -24193,7 +24415,7 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
       // Anchor at the cursor: the tile-side anchoring was designed for the ⚙
       // button on a wide layout — in the popover's ~285px CSS viewport it
       // flings the ~200px menu to the opposite edge of the window.
-      openGroupMenu(ovCell.dataset.jumpProvider, ovCell, true, {
+      openGroupMenu(ovCell.dataset.jumpProvider, ovCell, "overview", {
         x: e.clientX,
         y: e.clientY,
         atCursor: true,
@@ -24205,7 +24427,7 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
     const card = (e.target as Element).closest?.<HTMLElement>("article[data-provider]");
     if (card && card.dataset.provider && card.dataset.provider !== "__overview__") {
       e.preventDefault();
-      openGroupMenu(card.dataset.provider, card, false, {
+      openGroupMenu(card.dataset.provider, card, "card", {
         x: e.clientX,
         y: e.clientY,
         target: e.target as Element,
@@ -24351,7 +24573,7 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
     }
     const groupBtn = target.closest<HTMLElement>("[data-card-group-menu]");
     if (groupBtn) {
-      openGroupMenu(groupBtn.dataset.cardGroupMenu!, groupBtn, false);
+      openGroupMenu(groupBtn.dataset.cardGroupMenu!, groupBtn, "card");
       return;
     }
     const pinBtn = target.closest<HTMLElement>("[data-card-pin]");
@@ -24429,38 +24651,7 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
     }
     const cardRefresh = target.closest<HTMLElement>("[data-card-refresh]");
     if (cardRefresh) {
-      const id = cardRefresh.dataset.cardRefresh!;
-      const btn = cardRefresh;
-      if (btn.classList.contains("spinning")) return;
-      if (!refreshState.requestCard(id)) return;
-      btn.classList.add("spinning");
-      btn.setAttribute("aria-busy", "true");
-      void invoke<Snapshot>("refresh_provider", { providerId: id })
-        .then((snap) => {
-          if (!refreshState.acceptCardResult(id, snap)) return;
-          const idx = lastSnapshots.findIndex((s) => s.id === id);
-          if (idx >= 0) lastSnapshots[idx] = snap;
-          else lastSnapshots.push(snap);
-          requestRender();
-        })
-        .catch((reason) => {
-          const idx = lastSnapshots.findIndex((s) => s.id === id);
-          const prior = lastSnapshots.find((s) => s.id === id);
-          const failure: Snapshot = {
-            ...(prior ?? { name: providerDisplayName(providerFamily(id)), plan: null, metrics: [] }),
-            id, status: "error", error: String(reason), warning: null, stale: false, boot_cache: false,
-          };
-          if (!refreshState.acceptCardResult(id, failure)) return;
-          if (idx >= 0) lastSnapshots[idx] = failure;
-          else lastSnapshots.push(failure);
-          quotaDetailsOpen.add(id);
-          requestRender();
-        })
-        .finally(() => {
-          refreshState.finishCard(id);
-          btn.classList.remove("spinning");
-          btn.removeAttribute("aria-busy");
-        });
+      refreshCardQuota(cardRefresh.dataset.cardRefresh!, cardRefresh);
       return;
     }
     const cardFold = target.closest<HTMLElement>("[data-card-fold]");
@@ -24581,20 +24772,10 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
       requestRender();
       return;
     }
-    const openTopo = target.closest<HTMLElement>("[data-topology-open]");
-    if (openTopo) {
-      openTopology();
-      return;
-    }
     const ovExpiring = target.closest<HTMLElement>("[data-overview-expiring]");
     if (ovExpiring) {
       overviewExpiringOpen = !overviewExpiringOpen;
       requestRender();
-      return;
-    }
-    const groupManage = target.closest<HTMLElement>("[data-overview-group-manage]");
-    if (groupManage) {
-      openGroupManagementPanel();
       return;
     }
     const peakHelp = target.closest<HTMLElement>("[data-overview-peak-help]");
@@ -24930,7 +25111,6 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
         (snapshot) => refreshState.cardBusy(snapshot.id) && !hiddenIds.has(snapshot.id),
       ),
     ];
-    topologyNoteActivity(incoming);
     boardLoadPhase = "ready";
     ensureLayout();
     requestRender();

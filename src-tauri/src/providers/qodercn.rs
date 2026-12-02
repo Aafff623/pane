@@ -269,6 +269,15 @@ pub(crate) fn credit_metrics(
     let mut metrics = vec![credit_row("Credits", used + pkg_used, total + pkg_total)
         .with_usage(crate::usage_units::UsageUnit::Credits, used + pkg_used, Some(total + pkg_total))
         .with_reset(earliest_reset, None)];
+    let is_paid = plan.and_then(|p| p.get("is_paid_plan")).and_then(Value::as_bool) == Some(true);
+    if is_paid && total > 0.0 && main_reset.is_some() {
+        let period = Some(30 * 86_400_000);
+        if pkg_total > 0.0 {
+            metrics.push(credit_row("Monthly plan credits", used, total).with_reset(main_reset, period));
+        } else {
+            metrics[0].period_ms = period;
+        }
+    }
     metrics.extend(package_rows);
 
     let plan = plan
@@ -671,8 +680,7 @@ mod tests {
         assert_eq!(snap.id, "qodercn");
         assert_eq!(snap.plan.as_deref(), Some("Pro"));
         assert_eq!(snap.status, "ok");
-        // Main pool + the one available package; the unavailable one is skipped.
-        assert_eq!(snap.metrics.len(), 2);
+        assert_eq!(snap.metrics.len(), 3);
         assert_eq!(snap.metrics[0].label, "Credits");
         // Main row is the aggregate: (5+5)/(2000+2000) — numerically the
         // same 0.25 here by coincidence, detail and reset prove the merge.
@@ -681,9 +689,12 @@ mod tests {
         // Aggregate reset = earliest expiry across pools (package 10-10
         // beats the main pool's monthly 10-11).
         assert_eq!(snap.metrics[0].resets_at, Some(1791620214801));
-        assert_eq!(snap.metrics[1].label, "Qwen Exclusive Credits");
-        assert!(snap.metrics[1].detail.as_deref().unwrap().contains("5 of 2000"));
-        assert_eq!(snap.metrics[1].resets_at, Some(1791620214801));
+        assert_eq!(snap.metrics[1].label, "Monthly plan credits");
+        assert_eq!(snap.metrics[1].resets_at, Some(1791648000000));
+        assert_eq!(snap.metrics[1].detail.as_deref(), Some("5 of 2000 credits used"));
+        assert_eq!(snap.metrics[2].label, "Qwen Exclusive Credits");
+        assert!(snap.metrics[2].detail.as_deref().unwrap().contains("5 of 2000"));
+        assert_eq!(snap.metrics[2].resets_at, Some(1791620214801));
     }
 
     #[test]

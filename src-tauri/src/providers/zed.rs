@@ -86,10 +86,11 @@ pub async fn snapshot_with_login(login: crate::login_accounts::LoginAccount) -> 
 }
 
 pub(crate) fn login_card_name(login: &crate::login_accounts::LoginAccount) -> String {
-    if !login.label.trim().is_empty() {
-        return login.label.clone();
-    }
-    format!("Zed — {}", login.account_id)
+    // Older login records already stored the full default title as a label.
+    let label = login.label.trim();
+    let identity = label.strip_prefix("Zed — ").unwrap_or(label);
+    let identity = if identity.is_empty() { &login.account_id } else { identity };
+    format!("Zed — {identity}")
 }
 
 /// Pure local probe for the Customize gear panel (no network): Zed's thread
@@ -331,6 +332,19 @@ fn fmt_tokens(n: f64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn stored_zed_login_labels_get_one_provider_prefix() {
+        for (label, title) in [
+            ("Zed — 42", "Zed — 42"),
+            ("  Zed work  ", "Zed — Zed work"),
+            ("团队", "Zed — 团队"),
+            ("  ", "Zed — 42"),
+        ] {
+            let login = serde_json::from_value(json!({"account_id": "42", "label": label})).unwrap();
+            assert_eq!(login_card_name(&login), title);
+        }
+    }
 
     fn thread_payload(provider: &str, model: &str, input: i64, output: i64) -> Vec<u8> {
         serde_json::to_vec(&json!({

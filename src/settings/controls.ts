@@ -39,7 +39,8 @@ export const SETTINGS_CONTROLS_HTML = `<div class="acc-group open">
           </div>
           <div class="setting-row">
             <label for="ui-font" data-i18n="settings.font">Font</label>
-            <input id="ui-font" type="text" spellcheck="false" autocomplete="off" placeholder="System font" data-i18n-placeholder="fontGuide.system" />
+            <input id="ui-font" type="text" spellcheck="false" autocomplete="off" placeholder="System default" data-i18n-placeholder="fontGuide.latinDefault" />
+            <button class="mini-btn" id="ui-font-restore" type="button" data-i18n="fontGuide.restoreLatin" hidden>Use system default</button>
           </div>
           <div class="setting-row">
             <label for="ui-font-cjk" data-i18n="settings.fontCjk">Chinese font</label>

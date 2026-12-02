@@ -42,13 +42,16 @@ pub async fn snapshot_with_login(login: crate::login_accounts::LoginAccount) -> 
 }
 
 pub(crate) fn login_card_name(login: &crate::login_accounts::LoginAccount) -> String {
-    if !login.label.trim().is_empty() {
-        return login.label.clone();
+    let label = if !login.label.trim().is_empty() {
+        login.label.trim()
+    } else {
+        login.email.trim()
+    };
+    if label.is_empty() {
+        format!("Kiro @{}", login.account_id.rsplit('/').next().unwrap_or("profile"))
+    } else {
+        format!("Kiro — {label}")
     }
-    if !login.email.trim().is_empty() {
-        return format!("Kiro — {}", login.email);
-    }
-    format!("Kiro @{}", login.account_id.rsplit('/').next().unwrap_or("profile"))
 }
 
 /// The profileArn-backed usage flow for one login. `allow_refresh` gates
@@ -340,7 +343,7 @@ fn parse_usage(doc: &Value) -> Result<Snapshot, String> {
     let mut metrics =
         vec![Metric::progress("Credits", pct.clamp(0.0, 100.0), Some(detail))
             .with_usage(crate::usage_units::UsageUnit::Credits, plan_used, Some(plan_limit))
-            .with_reset(Some(resets_at), None)];
+            .with_reset(Some(resets_at), (!has_bonus).then_some(30 * 86_400_000))];
 
     if overage_used > 0.0 || overage_cap.is_some() {
         match overage_cap.filter(|cap| *cap > 0.0) {

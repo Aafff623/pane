@@ -19,11 +19,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Services whose keys live in this file rather than the vault.
 pub const SEARCH_SERVICES: &[&str] = &["bocha", "tavily", "firecrawl", "brave"];
 
 const VERSION: u32 = 1;
+static STORE: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SearchKey {
@@ -125,14 +127,14 @@ fn write_plain(path: &Path, text: &str) -> Result<(), String> {
 
 /// Every stored key, in insertion order.
 pub fn list() -> Vec<SearchKey> {
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     read_from(&store_path()).keys
 }
 
 /// (label, key) for one service. A key stored without a label falls back to
 /// its mask so the per-key rows stay distinguishable.
 pub fn for_service(service: &str) -> Vec<(String, String)> {
-    let keys = read_from(&store_path()).keys;
-    rows_for(&keys, service)
+    rows_for(&list(), service)
 }
 
 fn rows_for(keys: &[SearchKey], service: &str) -> Vec<(String, String)> {
@@ -151,6 +153,7 @@ fn rows_for(keys: &[SearchKey], service: &str) -> Vec<(String, String)> {
 
 /// Add or update one key (idempotent: the same service+key is one entry).
 pub fn add(service: &str, label: &str, key: &str) -> Result<Vec<SearchKey>, String> {
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let path = store_path();
     let mut file = read_from(&path);
     add_at(&path, &mut file, service, label, key)?;
@@ -187,6 +190,7 @@ fn add_at(
 }
 
 pub fn remove(id: &str) -> Result<Vec<SearchKey>, String> {
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let path = store_path();
     let mut file = read_from(&path);
     let before = file.keys.len();
@@ -195,14 +199,30 @@ pub fn remove(id: &str) -> Result<Vec<SearchKey>, String> {
         return Err("no such key".into());
     }
     // The vault slot goes with the row — a deleted key leaves nothing behind.
-    crate::secretstore::remove(&vault_key(id));
     write_to(&path, &file)?;
+    crate::secretstore::remove(&vault_key(id));
     Ok(file.keys)
 }
 
+pub fn rename(id: &str, label: &str) -> Result<(), String> {
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    rename_at(&store_path(), id, label)
+}
+
+fn rename_at(path: &Path, id: &str, label: &str) -> Result<(), String> {
+    // A label-only edit leaves the credential store and the key id alone.
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut file: File = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    if file.version > VERSION {
+        return Err("unsupported search key file version".into());
+    }
+    let key = file.keys.iter_mut().find(|key| key.id == id).ok_or("no such key")?;
+    key.label = label.trim().to_string();
+    write_plain(path, &serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?)
+}
+
 pub fn reveal(id: &str) -> Result<String, String> {
-    read_from(&store_path())
-        .keys
+    list()
         .into_iter()
         .find(|k| k.id == id)
         .map(|k| k.key)
@@ -210,8 +230,7 @@ pub fn reveal(id: &str) -> Result<String, String> {
 }
 
 pub fn service_of(id: &str) -> Option<String> {
-    read_from(&store_path())
-        .keys
+    list()
         .into_iter()
         .find(|k| k.id == id)
         .map(|k| k.service)
@@ -251,6 +270,23 @@ mod tests {
         assert!(rows_for(&file.keys, "brave").is_empty());
         assert_eq!(keys.len(), 1);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn renaming_search_key_retains_stable_id_and_credential_bytes() {
+        let path = temp("rename-label");
+        let mut rows = File { version: VERSION, keys: vec![SearchKey {
+            id: "fixture-id".into(), service: "firecrawl".into(), label: "Before".into(),
+            key: "fixture-key-only".into(), created_at: 1,
+        }] };
+        write_plain(&path, &serde_json::to_string(&rows).unwrap()).unwrap();
+        rename_at(&path, "fixture-id", "  After  ").unwrap();
+        rows.keys[0].label = "After".into();
+        let updated: File = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(updated.keys, rows.keys);
+        assert!(rename_at(&path, "missing", "Neither").is_err());
+        let unchanged: File = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(unchanged.keys, rows.keys);
     }
 
     #[test]

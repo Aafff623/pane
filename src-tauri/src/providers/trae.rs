@@ -55,13 +55,16 @@ pub async fn snapshot_with_login(login: crate::login_accounts::LoginAccount) -> 
 }
 
 pub(crate) fn login_card_name(login: &crate::login_accounts::LoginAccount) -> String {
-    if !login.label.trim().is_empty() {
-        return login.label.clone();
+    let label = if !login.label.trim().is_empty() {
+        login.label.trim()
+    } else {
+        login.email.trim()
+    };
+    if label.is_empty() {
+        format!("Trae @{}", &login.account_id[..login.account_id.len().min(12)])
+    } else {
+        format!("Trae — {label}")
     }
-    if !login.email.trim().is_empty() {
-        return format!("Trae — {}", login.email);
-    }
-    format!("Trae @{}", &login.account_id[..login.account_id.len().min(12)])
 }
 
 /// Pure local probe for the Customize gear panel (no network): the Trae

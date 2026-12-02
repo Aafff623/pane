@@ -354,7 +354,7 @@ async fn fetch(dir: &std::path::Path, id: &str, name: &str) -> Result<Snapshot, 
                         "Extra usage",
                         (used / cap * 100.0).clamp(0.0, 100.0),
                         Some(format!("${used:.2} of ${cap:.2} limit")),
-                    ));
+                    ).with_reset(parse_reset(extra.get("resets_at")), Some(30 * DAY)));
                 } else if used > 0.0 {
                     metrics.push(Metric::text("Extra usage", format!("${used:.2} spent")));
                 }

@@ -73,6 +73,8 @@ export function mountDialogShell(
     /// Veto a dismissal while it returns false. Used by dialogs that own an
     /// in-flight write whose result cannot be recovered if the node goes away.
     canClose?: () => boolean;
+    /// Handle a dialog-specific key before shared Escape and arrow navigation.
+    handleKey?: (event: KeyboardEvent) => boolean;
     /// Called after the node is removed. Use for listener cleanup.
     onClose?: () => void;
   } = {},
@@ -122,6 +124,11 @@ export function mountDialogShell(
     // Only the topmost dialog reacts. A confirm opened from inside a menu
     // would otherwise see the same Escape as the menu underneath it.
     if (!topmost()) return;
+    if (!composing(e) && options.handleKey?.(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (e.key === "Escape") {
       // An IME candidate window closes with Escape too. Treating that as
       // "dismiss the dialog" swallowed the keystroke mid-composition, which is
@@ -133,7 +140,8 @@ export function mountDialogShell(
       return;
     }
     if (arrowKeys && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End")) {
-      const list = focusables(host);
+      const activeMenu = document.activeElement?.closest<HTMLElement>('[role="menu"]');
+      const list = focusables(activeMenu && host.contains(activeMenu) ? activeMenu : host);
       if (list.length === 0) return;
       const at = list.indexOf(document.activeElement as HTMLElement);
       const next =
@@ -145,7 +153,8 @@ export function mountDialogShell(
               ? at < 0 || at === list.length - 1 ? 0 : at + 1
               : at <= 0 ? list.length - 1 : at - 1;
       e.preventDefault();
-      list[next].focus({ preventScroll: true });
+      // Arrow navigation has to scroll long menus so selection stays visible.
+      list[next].focus();
       return;
     }
     if (!trapFocus || e.key !== "Tab") return;

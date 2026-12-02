@@ -1,28 +1,20 @@
-interface TextMetric {
-  kind: string;
-  label: string;
-  value?: string | null;
-  detail?: string | null;
-  resets_at?: number | null;
+const quantity = String.raw`[+-]?\d[\d,]*(?:\.\d+)?[KMBT]?`;
+const plainNumber = new RegExp(`^${quantity}$`, "i");
+const currency = new RegExp(
+  `^([¥￥$€£]${quantity})(?=$|[（(]|\\s+(?:[·—–(]|(?:credits? )?left\\b))`, "i",
+);
+const unitAmount = new RegExp(
+  `^(?:剩余 )?(${quantity} (?:credits?|points?|tokens?|requests?|calls?|minutes?))(?=$|[（(]|\\s+(?:[·—–(]|left\\b))`, "i",
+);
+
+// Only take amounts we can read without changing their meaning. Plan
+// names, multi-pool counters and free-form provider notes belong in details.
+export function overviewTextReading(value: string | null): string | null {
+  const text = value?.trim() ?? "";
+  return currency.exec(text)?.[1] ?? unitAmount.exec(text)?.[1] ?? (plainNumber.test(text) ? text : null);
 }
 
-// Firecrawl's first row is a team-summary header (or a duplicate for one
-// key). Keep the per-key balances separate: their teams may be shared.
-export function overviewTextMetrics<T extends TextMetric>(metrics: readonly T[], family: string): T[] {
-  const text = metrics.filter((m) => m.kind === "text" && (m.value ?? m.detail));
-  if (family === "firecrawl" && text.length > 1) return text.slice(1);
-  return text.slice(0, 1);
-}
-
-interface TextQuota {
-  valueText?: string | null;
-}
-
-// Text-only providers (balances, notes) have no ratio to draw, but their
-// reading is more useful than a question mark. Keep it short enough for the
-// percent/ring slot; longer copy stays in the foot line.
-export function overviewTextHeadline(quota: TextQuota, maxChars: number): string | null {
-  const value = quota.valueText?.trim();
-  if (!value || value.length > maxChars) return null;
-  return value;
+export function overviewResetAt(timestamp: number | null): number | null {
+  // Some upstreams use the last supported calendar year to mean no expiry.
+  return timestamp !== null && timestamp < Date.UTC(9999, 0, 1) ? timestamp : null;
 }

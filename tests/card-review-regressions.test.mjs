@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { keyAvailabilityCounts } from '../src/keyAvailability.ts';
+import { overviewResetAt, overviewTextReading } from '../src/overviewTextMetrics.ts';
 
 // Evaluate the real pure functions without starting Tauri or the DOM entrypoint.
 const source = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('main.ts', source, ts.ScriptTarget.Latest, true);
-const names = ['cardMetricRows', 'isCoreQuotaMetric', 'isDerivedCeilingDetail', 'isSnapshotMaxed', 'extractOverviewQuota', 'healthDotTitle', 'metricNotStarted'];
+const names = ['cardMetricRows', 'isCoreQuotaMetric', 'isDerivedCeilingDetail', 'isSnapshotMaxed', 'extractOverviewQuota', 'overviewCardHint', 'overviewWindowLabel', 'healthDotTitle', 'metricNotStarted', 'metricWindow'];
 const functions = ast.statements.filter((node) => ts.isFunctionDeclaration(node) && names.includes(node.name?.text));
 assert.equal(functions.length, names.length);
 const context = vm.createContext({
@@ -15,7 +17,9 @@ const context = vm.createContext({
   OVERVIEW_PRIMARY_LABEL: {}, OVERVIEW_KEEP_BINDING: new Set(), overviewTab: 'week',
   providerFamily: (id) => id.split('@')[0],
   is5hPeriod: () => false, is5hLabel: () => false,
-  metricWindow: () => 'other', nearestResetSeconds: () => 0,
+  overviewResetAt, fmtDuration: () => '2 days',
+  windowLabelKey: { '5h': 'overview.win5h', week: 'overview.winWeek', month: 'overview.winMonth' },
+  keyAvailabilityCounts, displayMetricDetail: (value) => value, displayMetricLabel: (label) => label,
   lastSnapshots: [], supportsExtraAccounts: () => true, isParallelAccountFamily: () => false,
   cardHealthDot: () => 'green', t: (key) => key,
 });
@@ -49,6 +53,7 @@ test('historical derived ceiling stays visible in overview without exhausting li
   assert.equal(quota.derivedCeiling, true);
   assert.equal(quota.isMaxed, false);
   assert.equal(quota.status, 'ok');
+  assert.equal(context.overviewCardHint(snap, quota, null, null).text, 'overview.derivedCeiling');
   assert.equal(context.isSnapshotMaxed({ ...snap, metrics: [{ ...derived, detail: 'live usage' }] }), true);
   const searchApp = { ...derived, label: 'hermes-search', used_percent: 70 };
   assert.equal(context.isCoreQuotaMetric(searchApp), true);
@@ -60,6 +65,69 @@ test('healthy peak-hour account does not inherit sibling setup tooltip', () => {
   context.lastSnapshots = [{ id: 'stepfun-plan@a', status: 'ok' }, { id: 'stepfun-plan@b', status: 'needs_setup' }];
   assert.equal(context.healthDotTitle('yellow', 'stepfun-plan@a'), 'customize.acctDotYellow');
   assert.equal(context.healthDotTitle('yellow', 'stepfun-plan@b'), 'customize.acctDotSetup');
+});
+
+test('monthly overview prefers the real month and never treats an annual window as monthly', () => {
+  context.overviewTab = 'month';
+  const day = 86_400_000;
+  const bar = (label, used_percent, period_ms) => ({ label, used_percent, period_ms, kind: 'progress', resets_at: null });
+  const weekly = bar('Weekly', 83, 7 * day);
+  const annual = bar('Annual budget', 95, 365 * day);
+  const monthly = bar('Key limit', 24, 30 * day);
+  const snap = { id: 'openrouter', status: 'ok', metrics: [weekly, annual, monthly] };
+  assert.equal(context.extractOverviewQuota(snap).usedPercent, 24);
+  const fallback = context.extractOverviewQuota({ ...snap, metrics: [weekly, annual] });
+  assert.equal(fallback.window, 'week');
+  assert.equal(fallback.periodFallback, true);
+  assert.equal(context.overviewCardHint(snap, fallback, null, null).text, 'overview.winWeek');
+  const balance = { kind: 'text', label: 'Monthly', value: '$20.00 credits left', period_ms: null, resets_at: 2000000000000 };
+  const text = context.extractOverviewQuota({ ...snap, metrics: [weekly, balance] });
+  assert.equal(text.status, 'text');
+  assert.equal(text.valueText, balance.value);
+  assert.equal(text.resetsAt, balance.resets_at);
+  context.overviewTab = 'week';
+});
+
+test('Firecrawl keeps separate key balances in the expanded rows on every overview tab', () => {
+  const first = { kind: 'text', label: 'Key 1', value: '剩余 10959 credits（套餐 1000；含额外额度）', available: true, period_ms: 30 * 86_400_000, resets_at: 2000000000000 };
+  const second = { ...first, label: 'Key 2', value: '剩余 1000 credits（套餐 1000）' };
+  const summary = { kind: 'text', label: 'Credits', value: '2/2 keys · 团队余额分别显示（可能共享）', period_ms: null };
+  const multi = { id: 'firecrawl', status: 'ok', metrics: [summary, first, second] };
+  try {
+    for (const tab of ['5h', 'week', 'month']) {
+      context.overviewTab = tab;
+      const quota = context.extractOverviewQuota(multi);
+      assert.equal(quota.status, 'text');
+      assert.equal(quota.valueText, null);
+      assert.equal(quota.resetsAt, null);
+      assert.equal(context.overviewCardHint(multi, quota, null, null).text, 'overview.keyBalances');
+    }
+    const single = context.extractOverviewQuota({ ...multi, metrics: [first] });
+    assert.equal(single.valueText, first.value);
+    assert.equal(single.resetsAt, first.resets_at);
+  } finally {
+    context.overviewTab = 'week';
+  }
+});
+
+test('overview shows one hint for the visible reading and ignores unrelated or eternal resets', () => {
+  const wallet = { id: 'bocha', status: 'ok', metrics: [{ kind: 'text', label: 'Balance', value: '¥0.00 — 余额耗尽 (open.bocha.cn)', resets_at: null }] };
+  const balance = context.extractOverviewQuota(wallet);
+  const reading = overviewTextReading(balance.valueText);
+  assert.equal(reading, '¥0.00');
+  assert.deepEqual(plain(context.overviewCardHint(wallet, balance, reading, reading)), { text: 'overview.balanceDepleted' });
+
+  const session = { kind: 'progress', label: '5-hour', used_percent: 0, period_ms: 18_000_000, resets_at: null, pace: { not_started: true } };
+  const monthly = { ...session, label: 'Monthly', used_percent: 100, period_ms: 2_592_000_000, resets_at: Date.UTC(2040, 0, 1), pace: null };
+  const card = { id: 'commandcode', status: 'ok', metrics: [session, monthly] };
+  assert.deepEqual(plain(context.overviewCardHint(card, context.extractOverviewQuota(card), null, null)), { text: 'card.notStarted' });
+  assert.deepEqual(plain(context.overviewCardHint(card, context.extractOverviewQuota({ ...card, metrics: [monthly] }), null, null)), {
+    text: '2 days', resetAt: monthly.resets_at,
+  });
+  const qoder = { id: 'qodercn', status: 'ok', metrics: [{ ...monthly, resets_at: Date.UTC(9999, 11, 31) }] };
+  const exhausted = context.extractOverviewQuota(qoder);
+  assert.equal(exhausted.resetsAt, null);
+  assert.deepEqual(plain(context.overviewCardHint(qoder, exhausted, null, null)), { text: 'overview.exhausted' });
 });
 
 test('fixed StepFun hints localize without changing English API messages', () => {
