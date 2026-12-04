@@ -1,29 +1,3 @@
 {
-  "generatedAt": "2026-10-26T00:40:59.249Z",
-  "packs": [
-    {
-      "id": "signal",
-      "name": "Cloud Post Office",
-      "version": "1.0.2",
-      "size": 1528012,
-      "sha256": "88d97d67d0f96f559cdea6cfc8aec4828e7a6fb1a705f3d057f200a88136680d",
-      "url": "https://pane.threetwoa.live/skins/pane-skin-signal-1.0.2.zip"
-    },
-    {
-      "id": "ink",
-      "name": "山水笺 Ink Wash",
-      "version": "1.0.2",
-      "size": 946684,
-      "sha256": "61a375b7c4ba30ed07b754d0bca3ab89e29d606f3e3cca923de25d77d14888d1",
-      "url": "https://pane.threetwoa.live/skins/pane-skin-ink-1.0.2.zip"
-    },
-    {
-      "id": "comic-pixel",
-      "name": "像素分镜 Comic Pixel",
-      "version": "1.0.2",
-      "size": 109652,
-      "sha256": "a9376c70ec29b33086e173edb28875e717d866a17deeeeca048bbb98b7031425",
-      "url": "https://pane.threetwoa.live/skins/pane-skin-comic-pixel-1.0.2.zip"
-    }
-  ]
+  "packs": []
 }

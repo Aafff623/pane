@@ -5,7 +5,7 @@
 //! provider/HTTP readers pass their own. That keeps `providers` able to use
 //! this reader without a module cycle (config never calls providers).
 
-use crate::{popover_geometry, provider_catalog, skin_packs};
+use crate::{popover_geometry, provider_catalog};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -124,6 +124,7 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     obj.entry("timeFormat").or_insert(json!("auto"));
     obj.entry("layout").or_insert(Value::Null);
     obj.entry("appearance").or_insert(json!("dark"));
+    obj.entry("colorPalette").or_insert(json!("default"));
     obj.entry("density").or_insert(json!("compact"));
     obj.entry("highContrast").or_insert(json!(false));
     obj.entry("accentColor").or_insert(json!(""));
@@ -267,6 +268,7 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     "timeFormat",
     "layout",
     "appearance",
+    "colorPalette",
     "density",
     "highContrast",
     "accentColor",
@@ -311,7 +313,6 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     "startupAnimation",
     "lastStartupBootId",
     "overviewExpanded",
-    "skinId",
     "spendIconTiers",
     "overviewCatFull",
     "mainScrollTop",
@@ -341,12 +342,6 @@ fn apply_config_patch(cfg: &mut Value, patch: &Value) {
                 } else if k == "windowForm" {
                     let ok = matches!(v.as_str(), Some("floating" | "panel"));
                     target.insert(k.clone(), if ok { v.clone() } else { json!("floating") });
-                } else if k == "skinId" {
-                    let skin = match v.as_str() {
-                        Some(id) if skin_packs::valid_skin_id(id) => v.clone(),
-                        _ => Value::Null,
-                    };
-                    target.insert(k.clone(), skin);
                 } else if k == "uiFont" {
                     // A font family name at most — trim and cap so a stray
                     // paste can't bloat config.json.
@@ -363,6 +358,12 @@ fn apply_config_patch(cfg: &mut Value, patch: &Value) {
                         k.clone(),
                         Value::String(if ok { color } else { String::new() }),
                     );
+                } else if k == "colorPalette" {
+                    let palette = match v.as_str() {
+                        Some("jade-vermilion" | "mountain-celadon" | "gold-cinnabar" | "camellia" | "crabapple") => v.clone(),
+                        _ => json!("default"),
+                    };
+                    target.insert(k.clone(), palette);
                 } else if k == "sidebarMode" {
                     let mode = match v.as_str() {
                         Some("expanded" | "compact") => v.clone(),
@@ -440,16 +441,24 @@ mod tests {
 
     #[test]
     fn appearance_preferences_are_validated() {
+        assert_eq!(config_with_defaults(json!({}))["colorPalette"], "default");
+        for palette in ["mountain-celadon", "gold-cinnabar", "camellia", "crabapple"] {
+            let mut cfg = json!({});
+            apply_config_patch(&mut cfg, &json!({ "colorPalette": palette }));
+            assert_eq!(cfg["colorPalette"], palette);
+        }
         let mut cfg = json!({});
         apply_config_patch(
             &mut cfg,
             &json!({
                 "accentColor": "#2563EB",
+                "colorPalette": "jade-vermilion",
                 "highContrast": true,
                 "sidebarMode": "compact"
             }),
         );
         assert_eq!(cfg["accentColor"], "#2563eb");
+        assert_eq!(cfg["colorPalette"], "jade-vermilion");
         assert_eq!(cfg["highContrast"], true);
         assert_eq!(cfg["sidebarMode"], "compact");
 
@@ -457,11 +466,13 @@ mod tests {
             &mut cfg,
             &json!({
                 "accentColor": "red",
+                "colorPalette": "other",
                 "highContrast": "yes",
                 "sidebarMode": "wide"
             }),
         );
         assert_eq!(cfg["accentColor"], "");
+        assert_eq!(cfg["colorPalette"], "default");
         assert_eq!(cfg["highContrast"], false);
         assert_eq!(cfg["sidebarMode"], "auto");
     }

@@ -83,7 +83,7 @@ await build({
 // Vite preserves some CRLF lines from the Windows source HTML while injecting
 // LF markup. Normalize only the generated demo, leaving the shared app alone.
 const demoHtmlPath = resolve(outDir, 'index.html');
-await writeFile(demoHtmlPath, (await readFile(demoHtmlPath, 'utf8')).replaceAll('\r\n', '\n'));
+await writeFile(demoHtmlPath, (await readFile(demoHtmlPath, 'utf8')).replace(/\r+\n/g, '\n'));
 const hashes = demoSourceHashes(source, site);
 await writeFile(resolve(outDir, 'source.json'), JSON.stringify({ version: pkg.version, files: hashes }, null, 2));
 console.log(`Pane ${pkg.version} real frontend bundled to ${outDir}`);

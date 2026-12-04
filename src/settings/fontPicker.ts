@@ -9,7 +9,6 @@ type FontPickerOptions = {
   save: (family: string) => Promise<void>;
   families: () => Promise<string[]>;
   label: (key: string) => string;
-  chevron: string;
   position: (menu: HTMLElement, anchor: HTMLElement) => void;
 };
 
@@ -23,7 +22,6 @@ export function bindFontPicker(input: HTMLInputElement, options: FontPickerOptio
   arrow.className = "font-field-arrow";
   arrow.dataset.i18nAria = "settings.fontOptions";
   arrow.setAttribute("aria-label", options.label("settings.fontOptions"));
-  arrow.innerHTML = options.chevron;
   input.before(field);
   field.append(input, arrow);
   input.setAttribute("role", "combobox");

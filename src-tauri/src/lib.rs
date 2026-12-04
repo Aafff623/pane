@@ -132,14 +132,23 @@ fn proxy_status() -> Value {
 
 #[tauri::command]
 fn get_config() -> Value {
-    config_with_defaults(load_config())
+    let mut cfg = config_with_defaults(load_config());
+    if let Some(shortcut) = debug_wake_shortcut() {
+        cfg["fixedWakeShortcut"] = json!(shortcut);
+    }
+    cfg
 }
 
 /// Every key config.json may hold — the same set config_with_defaults seeds.
 /// set_config drops anything else so a compromised frontend can't stash
 /// arbitrary data in the config file.
 
-fn set_config_inner(patch: Value) -> Result<Value, String> {
+fn set_config_inner(mut patch: Value) -> Result<Value, String> {
+    if debug_wake_shortcut().is_some() {
+        if let Some(fields) = patch.as_object_mut() {
+            fields.remove("shortcut");
+        }
+    }
     let cfg = config::set_config_in(&providers::config_dir(), patch)?;
     HIDE_WANT.store(hide_usage_flag(&cfg), Ordering::Relaxed);
     Ok(cfg)
@@ -1676,7 +1685,7 @@ const BACKUP_SETTINGS_EXCLUDE: &[&str] = &[
     "localShortcuts",
     "shortcut",
     "categoryShortcut",
-    "skinId",
+    "colorPalette",
     "popoverPos",
     "popoverPin",
     "popoverLock",
@@ -1927,35 +1936,6 @@ fn agent_skill_plan() -> Result<Vec<String>, String> {
 #[tauri::command]
 fn agent_skill_install() -> Result<Vec<String>, String> {
     agent_skill::install()
-}
-
-/// Skin resource packs (workshop): download/verify/install a pack zip,
-/// list installed packs with their self-contained CSS, or remove one.
-#[tauri::command]
-async fn skin_pack_install(zip_path: String) -> Result<skin_packs::SkinPackManifest, String> {
-    skin_packs::skin_pack_install(zip_path).await
-}
-
-#[tauri::command]
-async fn skin_pack_download(url: String, sha256: String) -> Result<skin_packs::SkinPackManifest, String> {
-    skin_packs::skin_pack_download(url, sha256).await
-}
-
-#[tauri::command]
-async fn skin_pack_list() -> Result<Vec<skin_packs::InstalledPack>, String> {
-    skin_packs::skin_pack_list().await
-}
-
-/// Official skin index through Rust (no WebView CORS). The workshop falls
-/// back to browser fetch only in the web demo.
-#[tauri::command]
-async fn skin_pack_index() -> Result<Vec<skin_packs::RemotePackEntry>, String> {
-    skin_packs::skin_pack_index().await
-}
-
-#[tauri::command]
-async fn skin_pack_remove(id: String) -> Result<(), String> {
-    skin_packs::skin_pack_remove(id).await
 }
 
 #[tauri::command]
@@ -4732,6 +4712,10 @@ fn save_share_image(
     Ok(path.display().to_string())
 }
 
+fn debug_wake_shortcut() -> Option<&'static str> {
+    cfg!(all(windows, debug_assertions)).then_some("Alt+3")
+}
+
 /// (Re-)registers the global toggle-popover shortcut. An empty string clears
 /// it. The accelerator uses Tauri syntax, e.g. "Ctrl+Shift+U".
 fn register_shortcut(app: &tauri::AppHandle, accel: &str) -> Result<(), String> {
@@ -4755,6 +4739,9 @@ fn register_shortcut(app: &tauri::AppHandle, accel: &str) -> Result<(), String> 
 
 #[tauri::command]
 fn set_shortcut(app: tauri::AppHandle, shortcut: String) -> Result<(), String> {
+    if let Some(fixed) = debug_wake_shortcut() {
+        return Err(format!("The debug wake shortcut is fixed to {fixed}"));
+    }
     let previous = load_config()
         .get("shortcut")
         .and_then(Value::as_str)
@@ -4858,56 +4845,85 @@ fn build_updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater
     builder.build().map_err(|e| e.to_string())
 }
 
-/// Downloads and installs a pending update, then restarts the app. Only
-/// called from the frontend banner after check_for_update announced one.
-/// Byte progress streams as `update-progress` events so the spend-header
-/// indicator can fill a real ring — the mainstream download-progress
-/// detail (electron-updater exposes the same event).
+#[derive(Clone, Serialize)]
+#[serde(tag = "phase", rename_all = "camelCase")]
+enum UpdateProgress {
+    Checking,
+    Downloading { percent: Option<u8> },
+    Verifying,
+    Installing,
+    Failed { error: String },
+}
+
+static UPDATE_PROGRESS: Mutex<Option<UpdateProgress>> = Mutex::new(None);
+
+fn publish_update_progress(app: &tauri::AppHandle, progress: UpdateProgress) {
+    *UPDATE_PROGRESS.lock().unwrap_or_else(|error| error.into_inner()) = Some(progress.clone());
+    let _ = app.emit("update-progress", progress);
+}
+
 #[tauri::command]
-async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
-    let updater = build_updater(&app)?;
-    match updater.check().await.map_err(|e| e.to_string())? {
-        Some(update) => {
-            // Hide the tray before NSIS runs: the installer replacing a
-            // running shell can leave a ghost icon behind, and the update
-            // itself is the last thing this process does. Restore it only
-            // when the install fails and we stay alive.
-            let tray = app.tray_by_id("tray");
-            if let Some(tray) = &tray {
-                let _ = tray.set_visible(false);
-            }
-            // cc-switch's NSIS finding: the updater can inherit a pending
-            // reboot and stall the silent install. ReallySuppress is NSIS's
-            // documented "finish without asking to reboot" switch.
-            #[cfg(windows)]
-            std::env::set_var("REBOOT", "ReallySuppress");
-            let handle = app.clone();
-            let result = update
-                .download_and_install(
-                    move |chunk_len, content_len| {
-                        let _ = handle.emit(
-                            "update-progress",
-                            serde_json::json!({ "chunk": chunk_len, "total": content_len }),
-                        );
-                    },
-                    || {},
-                )
-                .await;
-            #[cfg(windows)]
-            std::env::remove_var("REBOOT");
-            if let Err(error) = result {
-                if let Some(tray) = &tray {
-                    let _ = tray.set_visible(true);
-                }
-                return Err(error.to_string());
-            }
-            app.restart();
-        }
-        // The update the button promised is gone (yanked release, CDN
-        // hiccup). Succeeding silently would strand the frontend in its
-        // "Installing…" state — fail so the button can recover.
-        None => Err("update no longer available — try again shortly".into()),
+fn update_progress() -> Option<UpdateProgress> {
+    UPDATE_PROGRESS.lock().unwrap_or_else(|error| error.into_inner()).clone()
+}
+
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Result<Option<UpdateProgress>, String> {
+    static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_guard) = INSTALL.try_lock() else {
+        return Ok(update_progress());
+    };
+    publish_update_progress(&app, UpdateProgress::Checking);
+    let result = download_and_install_update(&app).await;
+    if let Err(error) = &result {
+        publish_update_progress(&app, UpdateProgress::Failed { error: error.clone() });
     }
+    result.map(|()| None)
+}
+
+async fn download_and_install_update(app: &tauri::AppHandle) -> Result<(), String> {
+    let update = build_updater(app)?
+        .check()
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or("update no longer available — try again shortly")?;
+    let mut downloaded = 0_u64;
+    let mut last_percent = None;
+    publish_update_progress(app, UpdateProgress::Downloading { percent: None });
+    let installer = update
+        .download(
+            |chunk, total| {
+                downloaded += chunk as u64;
+                let percent = total.filter(|size| *size > 0).map(|size| {
+                    (u128::from(downloaded.min(size)) * 100 / u128::from(size)) as u8
+                });
+                if percent != last_percent {
+                    last_percent = percent;
+                    publish_update_progress(app, UpdateProgress::Downloading { percent });
+                }
+            },
+            || publish_update_progress(app, UpdateProgress::Verifying),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+
+    publish_update_progress(app, UpdateProgress::Installing);
+    let tray = app.tray_by_id("tray");
+    if let Some(tray) = &tray {
+        let _ = tray.set_visible(false);
+    }
+    #[cfg(windows)]
+    std::env::set_var("REBOOT", "ReallySuppress");
+    let result = update.install(installer);
+    #[cfg(windows)]
+    std::env::remove_var("REBOOT");
+    if let Err(error) = result {
+        if let Some(tray) = &tray {
+            let _ = tray.set_visible(true);
+        }
+        return Err(error.to_string());
+    }
+    app.restart();
 }
 
 /// Popover-open update check: the footer asks on every tray click and
@@ -5039,6 +5055,16 @@ pub(crate) fn now_ms() -> u64 {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(all(windows, debug_assertions))]
+    {
+        use windows::{core::HSTRING, Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID};
+
+        let app_id = HSTRING::from(context.config().identifier.as_str());
+        if let Err(error) = unsafe { SetCurrentProcessExplicitAppUserModelID(&app_id) } {
+            eprintln!("[pane] debug taskbar identity: {error}");
+        }
+    }
     tauri::Builder::default()
         // Second launches just poke the existing instance's popover open
         // instead of spawning a duplicate tray icon (Mac parity).
@@ -5068,11 +5094,6 @@ pub fn run() {
             keyvault_v3_setup,
             agent_skill_plan,
             agent_skill_install,
-            skin_pack_install,
-            skin_pack_download,
-            skin_pack_list,
-            skin_pack_index,
-            skin_pack_remove,
             font_pack_list,
             font_pack_download,
             font_pack_install,
@@ -5219,6 +5240,7 @@ pub fn run() {
             codex_redeem_credit,
             opendesign_redeem_card,
             install_update,
+            update_progress,
             check_update,
             check_update_details,
             window_shell::set_popover_scale,
@@ -5463,12 +5485,12 @@ pub fn run() {
                 rename_install_shortcuts();
             }
 
-            let saved_shortcut = load_config()
+            let startup_config = load_config();
+            let saved_shortcut = startup_config
                 .get("shortcut")
                 .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if let Err(e) = register_shortcut(app.handle(), &saved_shortcut) {
+                .unwrap_or("");
+            if let Err(e) = register_shortcut(app.handle(), debug_wake_shortcut().unwrap_or(saved_shortcut)) {
                 eprintln!("[pane] shortcut: {e}");
             }
 
@@ -5485,6 +5507,22 @@ pub fn run() {
                     let _ = manager.enable();
                 } else {
                     let _ = manager.disable();
+                }
+            }
+
+            #[cfg(debug_assertions)]
+            {
+                let args: Vec<_> = std::env::args_os().collect();
+                if args.iter().any(|arg| arg == "--open-settings") {
+                    let handle = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = window_shell::ensure_panel_window(&handle).await {
+                            eprintln!("[pane] debug open settings: {error}");
+                        }
+                    });
+                }
+                if args.iter().any(|arg| arg == "--open-dashboard") {
+                    window_shell::toggle_popover_centered(app.handle());
                 }
             }
 
@@ -5513,6 +5551,10 @@ pub fn run() {
                         return;
                     }
                     if !window_shell::popover_is_ready() || !window.is_visible().unwrap_or(false) {
+                        return;
+                    }
+                    #[cfg(debug_assertions)]
+                    if std::env::args_os().any(|arg| arg == "--open-dashboard") {
                         return;
                     }
                     // When the pane process has no foreground rights (e.g.
@@ -5548,7 +5590,7 @@ pub fn run() {
                 }
             }
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 

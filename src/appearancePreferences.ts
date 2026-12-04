@@ -1,4 +1,18 @@
 export type SidebarMode = "auto" | "expanded" | "compact";
+export const COLOR_PALETTES = [
+  ["default", "settings.colorPaletteDefault"],
+  ["jade-vermilion", "settings.colorPaletteJadeVermilion"],
+  ["mountain-celadon", "settings.colorPaletteMountainCeladon"],
+  ["gold-cinnabar", "settings.colorPaletteGoldCinnabar"],
+  ["camellia", "settings.colorPaletteCamellia"],
+  ["crabapple", "settings.colorPaletteCrabapple"],
+] as const;
+
+export type ColorPalette = (typeof COLOR_PALETTES)[number][0];
+
+export function normalizeColorPalette(value: unknown): ColorPalette {
+  return COLOR_PALETTES.find(([id]) => id === value)?.[0] ?? "default";
+}
 
 export interface AccentPreset {
   value: string;

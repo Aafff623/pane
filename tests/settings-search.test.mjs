@@ -26,6 +26,14 @@ test('matches label and section, case-insensitively, across pages', () => {
   assert.deepEqual(filterSearchEntries(entries, 'PROXY').map((e) => e.anchor), ['Proxy%20URL']);
 });
 
+test('finds a Chinese theme by title, description, or palette name', () => {
+  const appearance = { anchor: 'appearance', label: '外观', section: '外观', page: 'general', details: ['所有 Pane 窗口的主题。'] };
+  const palette = { anchor: 'palette', label: '配色主题', section: '外观', page: 'general', details: ['青竹朱印（试验）'] };
+  assert.deepEqual(filterSearchEntries([appearance], '主题'), [appearance]);
+  assert.deepEqual(filterSearchEntries([appearance, palette], '主题'), [palette, appearance]);
+  assert.deepEqual(filterSearchEntries([appearance, palette], '青竹朱印'), [palette]);
+});
+
 test('dedupes anchors and caps the dropdown', () => {
   const duplicated = [...entries, { ...entries[0], section: 'Elsewhere' }];
   assert.equal(filterSearchEntries(duplicated, 'general').length, 3);

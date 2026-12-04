@@ -176,7 +176,7 @@ Per-CLI metering is documented in [Token spend coverage](docs/token-spend-covera
 
 ### Skin workshop
 
-Light / dark themes switch in one keystroke (`Ctrl + L`); **the skin workshop is in beta** — the first skin switch shows a compatibility notice, because these skins predate the current UI and are no longer maintained. Two skins ship built in: **Cloud Post Office** (hand-drawn stamps, a cat courier) and **Ink & Paper** (ink-wash mountains, red koi, paper grain); both follow light and dark. The workshop is a gallery layout: the selected skin's full preview (a total-spend panel sample) on top, thumbnails below, and "use this skin / restore native" pinned in the action bar; day / night / side-by-side preview modes retain scroll position and keyboard focus across switches.
+Choose the default or one of five traditional Chinese color palettes in **Settings → General → Color palette**. Each palette adapts to light and dark mode and applies to both Settings and the floating panel. The old skin packages are preserved in the [skin archive](skins/archive/).
 
 <table>
   <tr>
@@ -200,7 +200,7 @@ Light / dark themes switch in one keystroke (`Ctrl + L`); **the skin workshop is
 <details>
 <summary><b>Resource-pack format</b></summary>
 
-Skins distribute as resource packs: a zip holding `manifest.json` (id, name, version, minAppVersion, entry CSS, per-file sha256) plus assets. Installing means unzip + per-file verification + manifest validation — any failure rejects the whole pack with no leftovers; installed packs live under `%APPDATA%\PaneAafff623\skins\<id>\` and reload from disk after restart. Wallpaper, mascot and exit interactions change as a set; turning it off hot-swaps back to the native skin. Design notes: [skin market design](docs/skin-market-design.md).
+The screenshots preserve the look of the retired skins. See the [skin market design record](docs/skin-market-design.md).
 
 </details>
 

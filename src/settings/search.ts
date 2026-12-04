@@ -8,6 +8,7 @@ export interface SettingsSearchEntry {
   label: string;
   section: string;
   page: string;
+  details?: readonly string[];
 }
 
 export interface SearchCoverage {
@@ -21,8 +22,7 @@ export function normalizeSearchQuery(value: string): string {
   return value.trim().toLowerCase();
 }
 
-/// Keep one result per anchor; label and section both match, so searching a
-/// page name ("proxy") still finds rows whose label does not repeat it.
+/// Rank title matches ahead of descriptions and control choices.
 export function filterSearchEntries(
   entries: readonly SettingsSearchEntry[],
   query: string,
@@ -32,10 +32,19 @@ export function filterSearchEntries(
   if (!needle) return [];
   const seen = new Set<string>();
   const hits: SettingsSearchEntry[] = [];
+  const detailHits: SettingsSearchEntry[] = [];
   for (const entry of entries) {
+    if (`${entry.label}\n${entry.section}`.toLowerCase().includes(needle)) {
+      if (seen.has(entry.anchor)) continue;
+      seen.add(entry.anchor);
+      hits.push(entry);
+      if (hits.length >= limit) return hits;
+    } else if (entry.details?.some((text) => text.toLowerCase().includes(needle))) {
+      detailHits.push(entry);
+    }
+  }
+  for (const entry of detailHits) {
     if (seen.has(entry.anchor)) continue;
-    const haystack = `${entry.label}\n${entry.section}`.toLowerCase();
-    if (!haystack.includes(needle)) continue;
     seen.add(entry.anchor);
     hits.push(entry);
     if (hits.length >= limit) break;

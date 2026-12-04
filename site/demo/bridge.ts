@@ -11,6 +11,7 @@ const families = providerCatalog.map(provider => provider.familyId);
 const params = new URLSearchParams(location.search);
 const locale = params.get('lang') === 'en' ? 'en' : params.get('lang') === 'ru' ? 'ru' : 'zh';
 const version = __SOURCE_VERSION__;
+const paletteStorageKey = 'pane-demo.colorPalette';
 let keyboardDemoEnabled = false;
 
 // The demo mirrors the author's real floating window: same enabled families,
@@ -44,6 +45,7 @@ let config: Record<string, any> = {
     }])),
   },
   appearance: params.get('theme') === 'light' ? 'light' : 'dark', density: 'regular', uiFont: '',
+  colorPalette: sessionStorage.getItem(paletteStorageKey) ?? 'default',
   glassEffects: true, shortcut: 'Alt+2', categoryShortcut: 'Shift+1', localShortcuts: {},
   // Sample accounts are already curated; visitors should land in the panel.
   proxy: { enabled: false, url: '' }, showTotalSpend: true, welcomeDismissed: true, setupPicked: true,
@@ -56,18 +58,17 @@ let config: Record<string, any> = {
   // reads config.removedProviders.includes(...) and crashes on undefined.
   qoderCheckin: false, removedProviders: [],
 };
-// The demo host opens the settings iframe with ?page=skins when the popover's
-// palette button was the entry point. Prime the same one-shot intent the
-// desktop writes through config, so applyPanelIntent lands on the workshop.
-if (params.get('settings') === '1' && params.get('page') === 'skins') {
-  config.panelIntent = { view: 'settings', page: 'skins', at: Date.now() };
-}
 
 const copy = <T>(v: T): T => structuredClone(v);
 const demoListeners = new Map<string, Set<(payload: unknown) => void>>();
 function emitDemo(event: string, payload: unknown): void {
   for (const handler of demoListeners.get(event) ?? []) handler(payload);
 }
+window.addEventListener('storage', event => {
+  if (event.storageArea !== sessionStorage || event.key !== paletteStorageKey) return;
+  config.colorPalette = event.newValue ?? 'default';
+  emitDemo('color-palette-changed', config.colorPalette);
+});
 // Test the real onboarding gate with disposable demo settings only.
 if (params.get('tour') === 'fresh' || params.get('tour') === 'seen') {
   config.lastSeenVersion = '';
@@ -279,6 +280,9 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
   switch (command) {
     case 'get_config': result = config; break;
     case 'set_config':
+      if (args.patch?.colorPalette !== undefined && args.patch.colorPalette !== config.colorPalette) {
+        sessionStorage.setItem(paletteStorageKey, args.patch.colorPalette);
+      }
       config = { ...config, ...args.patch };
       if (args.patch?.overviewTab) publishDemoPeriod();
       result = config; break;
@@ -308,7 +312,7 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
     case 'rtk_integration_targets': result = demoRtkTargets; break;
     case 'install_rtk': case 'install_rtk_integration': result = null; break;
     case 'fetch_credit_history': result = Object.fromEntries(['qodercn', 'traecn'].map((id, i) => [id, Array.from({length:30}, (_,day) => day < 3 ? null : (day * 31 + i * 17) % 300)])); break;
-    case 'font_pack_list': case 'skin_pack_list': result = []; break;
+    case 'font_pack_list': result = []; break;
     case 'reset_wake_settings': result = wakeSettings; break;
     case 'reset_wake_status': result = []; break;
     case 'reset_wake_set': wakeSettings = { ...wakeSettings, ...args.settings }; result = null; break;
@@ -319,7 +323,8 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
     case 'system_ui_locale': result = locale; break;
     case 'get_autostart': result = false; break;
     case 'get_boot_id': result = 1; break;
-    case 'check_update': result = null; break;
+    case 'check_update':
+    case 'update_progress': result = null; break;
     case 'list_system_fonts': result = ['Segoe UI', 'Arial', 'MV Boli']; break;
     case 'account_list': result = args.provider === 'clinepass'
       ? Object.entries(POOL_NOTES).map(([id, note]) => ({ id, label: note, maskedKey: `sk-…${id.slice(-4)}`, baseUrl: null }))
@@ -344,15 +349,8 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
     case 'get_credential_status': result = { source: 'demo', hasKey: false }; break;
     case 'get_base_url': result = null; break;
     case 'open_panel_window':
-      // Desktop opens the standalone panel-form settings window. The web demo
-      // has no window manager: ask the host page to reveal its overlay, with
-      // the requested settings page so the skin entry can land on the shop.
       if (params.get('settings') !== '1') {
-        const page = (config.panelIntent as { page?: string } | null)?.page;
-        parent.postMessage(
-          { type: 'pane-demo', action: 'settings', ...(page ? { page } : {}) },
-          location.origin,
-        );
+        parent.postMessage({ type: 'pane-demo', action: 'settings' }, location.origin);
       }
       result = null; break;
     case 'close_panel_window': document.body.classList.remove('settings-open'); result = null; break;
@@ -417,11 +415,7 @@ function publishDemoPeriod() {
   if (params.get('settings') !== '1') parent.postMessage({ type: 'pane-demo-period', period: config.overviewTab }, location.origin);
 }
 
-// The workshop is a drawer state of the real frontend: [data-skin-close]
-// closes it from the market view, [data-customize-close] from the customize
-// view; whichever is absent is a no-op, so one helper covers every state.
-function closeSkinDrawer() {
-  document.querySelector('[data-skin-close]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+function closeCustomizeDrawer() {
   document.querySelector('[data-customize-close]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 }
 
@@ -446,20 +440,16 @@ window.addEventListener('message', event => {
     document.querySelector('.content')?.scrollTo({ top: 0, behavior: 'auto' });
   }
   if (action === 'settings') document.body.classList.add('settings-open');
-  if (action === 'page' && params.get('settings') === '1' && event.data.page === 'skins') {
-    config.panelIntent = { view: 'settings', page: 'skins', at: Date.now() };
-    emitDemo('config-updated', null);
-  }
   if (action === 'overview') {
     document.body.classList.remove('settings-open');
     document.querySelector('#settings-close')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     document.querySelector('[data-spend-detail-close]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    closeSkinDrawer();
+    closeCustomizeDrawer();
     document.querySelector('.content')?.scrollTo({ top: 0, behavior: 'auto' });
   }
   if (action === 'spend') {
     document.body.classList.remove('settings-open');
-    closeSkinDrawer();
+    closeCustomizeDrawer();
     document.querySelector('[data-spend-details]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   }
   if (action === 'refresh') document.querySelector('#refresh')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -473,10 +463,6 @@ window.addEventListener('message', event => {
     if (btn) parent.postMessage({ type: 'pane-demo-category', category: next, label: btn.textContent?.trim() || next }, location.origin);
   }
   if (action === 'customize') document.querySelector<HTMLElement>('#customize-btn')?.click();
-  // #skin-btn is the app's own workshop entry (the drawer opens straight onto
-  // the skin market), so the host button replays a real click — the exact
-  // path a desktop user takes, not a bespoke web view.
-  if (action === 'skins') document.querySelector<HTMLElement>('#skin-btn')?.click();
   // T (expiring list) is keyboard-only in the app; replay it inside the demo.
   if (action === 'expiring') window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', code: 'KeyT', bubbles: true }));
 });

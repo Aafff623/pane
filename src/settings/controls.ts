@@ -88,7 +88,7 @@ export const SETTINGS_CONTROLS_HTML = `<div class="acc-group open">
             <input id="spend-tier-max" type="number" min="1" max="100000" step="10" />
           </div>
           <div class="setting-row">
-            <label class="toggle" title="Category chips wrap into a two-row grid (3 per row, 6 max) instead of one compact scrollable row; extra categories hide behind …" data-i18n-title="settings.overviewCatFullTip"><input id="overview-cat-full" type="checkbox" /> <span data-i18n="settings.overviewCatFull">Show all overview categories</span></label>
+            <label class="toggle" title="Group filters can wrap to two lines beside the quota periods." data-i18n-title="settings.overviewCatFullTip"><input id="overview-cat-full" type="checkbox" /> <span data-i18n="settings.overviewCatFull">Wrap overview groups</span></label>
           </div>
           <div class="setting-row">
             <label data-i18n-title="settings.agentSkillTip" title="Copies a small skill folder into ~/.agents/skills/pane so your coding agent (Claude Code, Codex, Cursor, ZCode…) can diagnose Pane problems itself through the local read-only API. Shows a plan first; existing files are backed up once." data-i18n="settings.agentSkill">AI agent troubleshooting skill</label>

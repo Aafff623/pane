@@ -613,37 +613,7 @@ async fn fetch_with_access(auth: Access, id: &str, name: &str) -> Result<Snapsho
     }
     let usage: Value = resp.json().await.map_err(|e| format!("usage parse: {e}"))?;
 
-    let mut metrics = Vec::new();
-    let rate_limits = usage
-        .get("rate_limit")
-        .or_else(|| usage.get("rate_limits"))
-        .unwrap_or(&usage);
-    push_window(
-        &mut metrics,
-        rate_limits.get("primary_window").or_else(|| rate_limits.get("primary")),
-        "Session",
-    );
-    push_window(
-        &mut metrics,
-        rate_limits.get("secondary_window").or_else(|| rate_limits.get("secondary")),
-        "Weekly",
-    );
-    // Spark (a separate metered model family) lives in additional_rate_limits;
-    // only the spark entry is shown, matching the Mac app.
-    if let Some(extra_limits) = usage.get("additional_rate_limits").and_then(Value::as_array) {
-        let spark = extra_limits.iter().find(|e| {
-            ["limit_name", "metered_feature"].iter().any(|k| {
-                e.get(*k)
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| s.to_lowercase().contains("spark"))
-            })
-        });
-        if let Some(entry) = spark {
-            let rl = entry.get("rate_limit").unwrap_or(entry);
-            push_window_labeled(&mut metrics, rl.get("primary_window"), "Spark");
-            push_window_labeled(&mut metrics, rl.get("secondary_window"), "Spark Weekly");
-        }
-    }
+    let mut metrics = usage_windows(&usage);
 
     // Extra credits are a reported balance, not an inferred quota ceiling.
     // The same serializer that quotes the balance may quote this flag.
@@ -656,8 +626,7 @@ async fn fetch_with_access(auth: Access, id: &str, name: &str) -> Result<Snapsho
         if credits > 0.0 {
             let dollars = credits * 0.04;
             let suffix = format!(" · {credits:.0} credits");
-            match super::balance_metric( "$", dollars, "Extra credits", &suffix)
-            {
+            match super::balance_metric("$", dollars, "Extra credits", &suffix) {
                 Some(m) => metrics.push(m),
                 None => metrics.push(Metric::text(
                     "Extra credits",
@@ -707,16 +676,90 @@ async fn fetch_with_access(auth: Access, id: &str, name: &str) -> Result<Snapsho
             }
         }
     }
-    if plan.is_none() {
-        plan = usage
-            .get("plan_type")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+    let reported_plan = usage.get("plan_type").and_then(Value::as_str);
+    if reported_plan.is_some_and(|plan| {
+        matches!(plan, "ent26" | "enterprise") || plan.starts_with("enterprise_cbp_")
+    }) {
+        plan = Some("Enterprise".into());
+    } else if plan.is_none() {
+        plan = reported_plan.map(str::to_string);
     }
     if metrics.is_empty() {
-        return Err("usage response had no recognizable rate limits".into());
+        return Err("usage response returned no quota data".into());
     }
     Ok(Snapshot::ok(id, name, plan, metrics))
+}
+
+fn usage_windows(usage: &Value) -> Vec<Metric> {
+    let mut metrics = Vec::new();
+    let rate_limits = usage
+        .get("rate_limit")
+        .or_else(|| usage.get("rate_limits"))
+        .unwrap_or(usage);
+    push_window(
+        &mut metrics,
+        rate_limits.get("primary_window").or_else(|| rate_limits.get("primary")),
+        "Session",
+    );
+    push_window(
+        &mut metrics,
+        rate_limits.get("secondary_window").or_else(|| rate_limits.get("secondary")),
+        "Weekly",
+    );
+    if metrics.is_empty() {
+        metrics.extend(workspace_spending_limit(usage, Utc::now().timestamp_millis()));
+    }
+    // Spark (a separate metered model family) lives in additional_rate_limits;
+    // only the spark entry is shown, matching the Mac app.
+    if let Some(extra_limits) = usage.get("additional_rate_limits").and_then(Value::as_array) {
+        let spark = extra_limits.iter().find(|e| {
+            ["limit_name", "metered_feature"].iter().any(|k| {
+                e.get(*k)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.to_lowercase().contains("spark"))
+            })
+        });
+        if let Some(entry) = spark {
+            let rl = entry.get("rate_limit").unwrap_or(entry);
+            push_window_labeled(&mut metrics, rl.get("primary_window"), "Spark");
+            push_window_labeled(&mut metrics, rl.get("secondary_window"), "Spark Weekly");
+        }
+    }
+
+    metrics
+}
+
+fn workspace_spending_limit(usage: &Value, now_ms: i64) -> Option<Metric> {
+    let allowance = usage.pointer("/spend_control/individual_limit")?;
+    let number = |key: &str| {
+        let value = allowance.get(key)?;
+        value.as_f64()
+            .or_else(|| value.as_str()?.trim().parse().ok())
+            .filter(|value| value.is_finite())
+    };
+    let used = number("used").filter(|value| *value >= 0.0)?;
+    let limit = number("limit").filter(|value| *value > 0.0)?;
+    let unit = allowance.get("unit")?.as_str()?.trim();
+    let (unit, detail) = match unit.to_ascii_lowercase().as_str() {
+        "usd" => ("USD".into(), format!("${used:.2} / ${limit:.2}")),
+        "credit" | "credits" => ("credits".into(), format!("{used:.2} / {limit:.2} credits")),
+        currency if currency.len() == 3 && currency.bytes().all(|byte| byte.is_ascii_lowercase()) => {
+            let currency = currency.to_ascii_uppercase();
+            let detail = format!("{used:.2} / {limit:.2} {currency}");
+            (currency, detail)
+        }
+        _ => return None,
+    };
+    let millis = |key| number(key)
+        .filter(|seconds| *seconds > 0.0 && *seconds < (i64::MAX / 1000) as f64)
+        .map(|seconds| (seconds * 1000.0) as i64);
+    let resets_at = millis("reset_at")
+        .or_else(|| now_ms.checked_add(millis("reset_after_seconds")?));
+    let percent = (used.min(limit) / limit) * 100.0;
+    let mut metric = Metric::progress("Workspace spending limit", percent, Some(detail))
+        .with_reset(resets_at, None);
+    metric.quota = Some(crate::usage_units::QuotaReading { unit, used, limit: Some(limit) });
+    Some(metric)
 }
 
 /// The credit balance from the usage body. The API serializes it
@@ -736,9 +779,61 @@ fn credits_balance(usage: &Value) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{credits_balance, identity_from, login_card_name, openai_provenance};
+    use super::{credits_balance, identity_from, login_card_name, openai_provenance, usage_windows, workspace_spending_limit};
     use base64::Engine;
     use serde_json::json;
+
+    #[test]
+    fn enterprise_seat_uses_the_workspace_spending_limit() {
+        let usage = json!({
+            "plan_type": "ent26",
+            "rate_limit": null,
+            "spend_control": {"individual_limit": {
+                "unit": "usd", "limit": "500", "used": "117.53",
+                "used_percent": 23, "reset_at": "1798761600"
+            }}
+        });
+        let rows = usage_windows(&usage);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.label, "Workspace spending limit");
+        assert_eq!(row.detail.as_deref(), Some("$117.53 / $500.00"));
+        assert!((row.used_percent.unwrap() - 23.506).abs() < 1e-9);
+        assert_eq!(row.resets_at, Some(1_798_761_600_000));
+        assert_eq!(row.period_ms, None);
+        let quota = row.quota.as_ref().unwrap();
+        assert_eq!(quota.unit, "USD");
+        assert_eq!(quota.limit, Some(500.0));
+        assert_eq!(quota.used, 117.53);
+    }
+
+    #[test]
+    fn recurring_windows_win_over_a_workspace_spending_limit() {
+        let usage = json!({
+            "plan_type": "plus",
+            "rate_limit": {
+                "primary_window": {"limit_window_seconds": 18000, "used_percent": 30},
+                "secondary_window": {"limit_window_seconds": 604800, "used_percent": 12}
+            },
+            "spend_control": {"individual_limit": {"unit": "usd", "limit": 500, "used": 20}}
+        });
+        let rows = usage_windows(&usage);
+        assert_eq!(rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(), ["Session", "Weekly"]);
+    }
+
+    #[test]
+    fn workspace_limit_preserves_credits_and_requires_real_figures() {
+        let usage = |limit, used| json!({"spend_control": {"individual_limit": {
+            "unit": "credit", "limit": limit, "used": used, "reset_after_seconds": "30"
+        }}});
+        let row = workspace_spending_limit(&usage(json!(100), json!(101.25)), 10_000).unwrap();
+        assert_eq!(row.quota.unwrap().unit, "credits");
+        assert_eq!(row.used_percent, Some(100.0));
+        assert_eq!(row.resets_at, Some(40_000));
+        for (limit, used) in [(json!(0), json!(0)), (json!(100), json!(null)), (json!(100), json!("NaN")), (json!(100), json!(-1))] {
+            assert!(workspace_spending_limit(&usage(limit, used), 10_000).is_none());
+        }
+    }
 
     #[test]
     fn account_cards_keep_the_provider_name_before_the_account_identity() {

@@ -1,4 +1,4 @@
-// Builds the official skin packs into site/public/skins/ (+ index.json).
+// Builds the archived skin packs into skins/archive/ (+ index.json).
 //
 //   node site/scripts/build-skin-packs.mjs [version]
 //
@@ -17,7 +17,7 @@ const version = process.argv[2] || "1.0.0";
 const site = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = resolve(site, "..");
 const origin = "https://pane.threetwoa.live";
-const outDir = join(site, "public", "skins");
+const outDir = join(repo, "skins", "archive");
 
 // Pack sources live outside the app bundle: `skins/<id>/skin.css` plus its
 // own `assets/` tree. Signal uses app-relative asset tokens that this script

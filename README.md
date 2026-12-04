@@ -178,9 +178,9 @@ Claude、Codex、CodeBuddy、CodeBuddy CN、WorkBuddy、WorkBuddy AI、Cursor、
 
 各 CLI 的计量口径见 [Token 花费覆盖](docs/token-spend-coverage.md)。
 
-### 皮肤工坊
+### 界面配色
 
-深浅主题一键切换（`Ctrl + L`）。皮肤工坊处于内测，使用皮肤前会提示可能出现的兼容性或显示问题。可以从 **设置 → 常规 → 皮肤工坊** 或悬浮面板的调色板按钮进入。官方提供 **云端邮局**（手绘邮票、猫咪邮差）、**山水笺**（水墨、锦鲤、纸张纹理）与 **像素分镜 Comic Pixel** 三套资源包，另有原生外观。工坊提供瀑布流和网格两种布局，支持搜索。详情页可以放大真实面板组件截图，也可以切换日间、夜间和并排预览。
+在 **设置 → 常规 → 配色主题** 选择默认配色，或青竹朱印、江山青绿、国潮金朱、山茶暖棕、海棠绛紫。每套配色随亮暗外观切换，同时应用于设置窗口和悬浮看板。旧皮肤安装包收录在 [皮肤归档](skins/archive/)。
 
 <table>
   <tr>
@@ -204,7 +204,7 @@ Claude、Codex、CodeBuddy、CodeBuddy CN、WorkBuddy、WorkBuddy AI、Cursor、
 <details>
 <summary><b>资源包格式</b></summary>
 
-皮肤以资源包分发：zip 内含 `manifest.json`（id、名称、版本、minAppVersion、入口 CSS、逐文件 sha256）+ 资产文件。安装 = 解压 + 逐文件校验 + manifest 合法性检查，任何一项不过整包拒装不留残骸；已装包落在 `%APPDATA%\PaneAafff623\skins\<id>\`，重启后仍从磁盘恢复。壁纸、吉祥物和退出交互成套换装，关闭即热切回原生皮肤。设计文档见 [皮肤市场设计](docs/skin-market-design.md)。
+上方截图保留了旧皮肤的历史样式。设计记录见 [皮肤市场设计](docs/skin-market-design.md)。
 
 </details>
 

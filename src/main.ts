@@ -19,6 +19,7 @@ import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
 import { MECHANISMS } from "./providerMechanisms";
 import { uiIcon, type UiIconName } from "./uiIcons";
+import { isNewerVersion } from "./versions";
 import { fitDashboardTypography, observeDashboardTypography } from "./responsiveTypography";
 import { overviewResetAt, overviewTextReading } from "./overviewTextMetrics";
 import { placeContextSubmenu } from "./ui/contextMenuPlacement";
@@ -74,16 +75,16 @@ import { chooseWallpaper, initWallpaper, removeWallpaper, wallpaperState } from 
 import paneLogo from "./assets/pane-logo.png?inline";
 import paneIcon from "./assets/pane-icon.png?inline";
 import authAvatarFallback from "./assets/auth-avatar-robot.webp";
-import { SKIN_STORAGE_KEY, SKIN_PACKS_STORAGE_KEY, readSkin, normalizeSkin, embedSkinImages, packSkinList, isPackSkin, refreshInstalledPacks, remotePackIndex, remoteIndexErrorClass, isNewerVersion, refreshSkinIndex, broadcastSkinPackChange, skinIndexSettled, skinIndexRefreshing, type SkinId } from "./skins";
-import { playSkinTransition } from "./skinTransition";
-import { playThemeStartup } from "./themeStartup";
 import { initialTourPending } from "./onboardingState";
 import { fingerprintIdentity, reconcileDiscovery, type DiscoveryBaseline } from "./accountDiscovery";
 import {
   ACCENT_PRESETS,
+  COLOR_PALETTES,
   accentCssVars,
   normalizeAccentColor,
+  normalizeColorPalette,
   normalizeSidebarMode,
+  type ColorPalette,
   sidebarModeIsCompact,
   type SidebarMode,
 } from "./appearancePreferences";
@@ -108,9 +109,7 @@ import { bindFontPicker, quoteFontFamily } from "./settings/fontPicker";
 import { credentialFailure, credentialFinality, accountFormReady, enabledAccountCount } from "./credentialPolicy";
 import { keyAvailabilityCounts, keyAvailabilityRows, keyAvailabilitySummary, overviewFoldCount } from "./keyAvailability";
 import { loadFontPacks, fontPackFamilies, mountFontPackManager } from "./fontPacks";
-import { decorateInkSkin, clearInkSkin, ensureInkDefs } from "./inkEffects";
 import { applyGlass } from "./liquidGlass";
-import { postIcon } from "./skinIcons";
 import { renderSection } from "./settings/section";
 import { renderItem as renderSettingItem } from "./settings/item";
 import {
@@ -602,7 +601,6 @@ interface PanelIntent {
   /// Navigate to a credential row without opening its add-key form.
   focusOnly?: boolean;
   /// Settings sub-page to land on; only `skins` uses it today.
-  page?: "skins";
 }
 
 // Bumped when a config.json migration needs to run exactly once. The field is
@@ -643,6 +641,7 @@ interface Config {
   timeFormat: "auto" | "12" | "24";
   layout: Layout | null;
   appearance: "system" | "light" | "dark";
+  colorPalette: ColorPalette;
   density: "regular" | "compact";
   highContrast: boolean;
   accentColor: string;
@@ -688,7 +687,6 @@ interface Config {
   startupAnimation: boolean;
   lastStartupBootId: number | null;
   overviewExpanded: string[];
-  skinId?: SkinId | null;
   spendIconTiers: { medium: number; high: number; max: number } | null;
   overviewCatFull: boolean;
   mainScrollTop: number;
@@ -731,6 +729,7 @@ const FRONTEND_CONFIG_KEYS = [
   "timeFormat",
   "layout",
   "appearance",
+  "colorPalette",
   "density",
   "highContrast",
   "accentColor",
@@ -773,7 +772,6 @@ const FRONTEND_CONFIG_KEYS = [
   "startupAnimation",
   "lastStartupBootId",
   "overviewExpanded",
-  "skinId",
   "spendIconTiers",
   "overviewCatFull",
   "mainScrollTop",
@@ -942,6 +940,7 @@ const SPEND_KEYS: [string, SpendTab][] = [
   ["Last 30 Days", "last30"],
 ];
 const TREND_KEY = "Usage Trend";
+const WORKSPACE_SPENDING_LIMIT = "Workspace spending limit";
 const DIVIDER = "__ondemand__";
 
 const STALE_MS = 60 * 1000;
@@ -968,6 +967,7 @@ let config: Config = {
   timeFormat: "auto",
   layout: null,
   appearance: "system",
+  colorPalette: "default",
   density: "regular",
   highContrast: false,
   accentColor: "",
@@ -1504,141 +1504,15 @@ let spendTab: SpendTab = "today";
 let rangeTab: RangeTab = "d30";
 let rangeSelected = false;
 let overviewTab: OverviewTab = "5h";
+let overviewGroup: string | null = null;
 /// Header toggle (right side, beside ⟳): when on, the overview body is a
 /// single reset-time-sorted list instead of the 可用/不可用 sections —
 /// the "act soon" view. Follows the 5h/week tab like the sections do.
 let overviewExpiringOpen = false;
 let customizeOpen = false;
-let skinPreviewMode: "light" | "dark" | "both" = "both";
-/// Workshop sample page. Every installed pack renders the same real-control
-/// samples under its own `data-skin`; a demo page never reads live data.
-type SkinPreviewPage = "quota" | "spend" | "settings";
-/// Gate for installed-pack CSS: first paint and the startup sequence must not
-/// run before the saved pack's stylesheet (and its fonts) are in the document.
-let installedSkinLoad: Promise<void> = Promise.resolve();
 /// WorkBuddy's web-session status (ticket 06), loaded at boot and after
 /// every action; the cookie itself never leaves Rust.
 let wbWebStatus: { enabled: boolean; has_cookie: boolean; chrome_major: number | null; saved_at: string | null } | null = null;
-/// Pack id while its download runs; blocks a second parallel download.
-let skinDownloading: string | null = null;
-
-/// #107 storefront. The workshop lives on its own Settings page.
-/// A sentinel that cannot be a pack id (validSkinId requires a letter/digit
-/// first), so a local pack named "native" can never collide with this row.
-const SKIN_SHOP_NATIVE = "__native";
-let skinShopSearch = "";
-let skinShopSelected: string | null = null;
-let skinShopZoom: { id: string; page: SkinPreviewPage; mode: "light" | "dark" } | null = null;
-let skinShopFeedback: string | null = null;
-let skinShopReturnScroll = 0;
-let skinShopReturnId: string | null = null;
-
-/// The installed pack behind the saved selection, or undefined for native.
-function activeSkin() {
-  try {
-    const id = config.skinId === undefined ? readSkin(window.localStorage) : normalizeSkin(config.skinId);
-    if (!id) return undefined;
-    return packSkinList().find((p) => p.id === id);
-  } catch { return undefined; }
-}
-
-/// Index migration: a saved skin id that is not installed but IS in the
-/// distribution index auto-downloads once, so `signal` / `ink` selections
-/// survive the bundled→pack switch. A failure keeps the native appearance
-/// and leaves the workshop download available; the config id is preserved.
-async function migrateSkinFromIndex(): Promise<void> {
-  const wanted = normalizeSkin(config.skinId);
-  if (!wanted || isPackSkin(wanted)) return;
-  const remote = remotePackIndex().find((r) => r.id === wanted);
-  if (!remote) return;
-  try {
-    await invoke("skin_pack_download", { url: remote.url, sha256: remote.sha256 });
-    if (await refreshInstalledPacks()) {
-      applySkin();
-      requestRender();
-    }
-  } catch { /* native appearance holds; the workshop offers the download. */ }
-}
-
-function applySkin(): void {
-  const root = document.documentElement;
-  const skin = activeSkin();
-  if (skin) root.dataset.skin = skin.id;
-  else delete root.dataset.skin;
-  if (skin?.id === "ink") root.setAttribute("data-ink", "");
-  else root.removeAttribute("data-ink");
-  const host = document.querySelector<HTMLElement>("#providers");
-  if (skin?.id === "ink" && host) decorateInkSkin(host);
-  else clearInkSkin(document.body);
-}
-
-let skinSelectionSaving = false;
-/// The workshop skins predate the current UI and are no longer maintained, so
-/// switching into one confirms once per session. Declining leaves the current
-/// appearance untouched.
-let skinBetaAcknowledged = false;
-async function selectSkin(id: SkinId | null): Promise<void> {
-  if (skinSelectionSaving) return;
-  if (id && !skinBetaAcknowledged) {
-    const proceed = await appConfirm({
-      title: t("skin.experimentalTitle"),
-      message: t("skin.experimentalBody"),
-      confirmLabel: t("skin.experimentalContinue"),
-    });
-    if (!proceed) return;
-    skinBetaAcknowledged = true;
-  }
-  skinSelectionSaving = true;
-  skinShopFeedback = null;
-  for (const button of document.querySelectorAll<HTMLButtonElement>(
-    "#skin-shop-root [data-skin-shop-select], #skin-shop-root [data-skin-shop-reset], #skin-shop-root [data-skin-shop-remove]",
-  )) button.disabled = true;
-  const previous = config.skinId;
-  try {
-    await patchConfig({ skinId: normalizeSkin(id) });
-  } catch {
-    config.skinId = previous;
-    skinShopFeedback = t("skin.saveFailed");
-    document.querySelector("#status")!.textContent = t("skin.saveFailed");
-    renderSkinShopIfVisible();
-    return;
-  } finally {
-    skinSelectionSaving = false;
-  }
-  // An early-paint cache only; config.json is authoritative, including null.
-  try {
-    if (id) localStorage.setItem(SKIN_STORAGE_KEY, id);
-    else localStorage.removeItem(SKIN_STORAGE_KEY);
-  } catch { /* A successful native config save still takes precedence. */ }
-  applySkin();
-  requestRender();
-  document.querySelector("#status")!.textContent = id ? "" : t("skin.nativeApplied");
-  requestAnimationFrame(fitProviderNames);
-  renderSkinShopIfVisible();
-}
-
-// Both window forms share the same origin. The emitting window applies locally;
-// other windows receive this event without changing the user's appearance mode.
-window.addEventListener("storage", (event) => {
-  if (event.key === SKIN_PACKS_STORAGE_KEY) {
-    void refreshInstalledPacks().then((ok) => {
-      if (!ok) {
-        skinShopFeedback = t("skin.shopRegistryFailed");
-        renderSkinShopIfVisible();
-        return;
-      }
-      applySkin();
-      requestRender();
-      renderSkinShopIfVisible();
-    });
-    return;
-  }
-  if (event.key !== SKIN_STORAGE_KEY && event.key !== null) return;
-  applySkin();
-  requestAnimationFrame(fitProviderNames);
-  renderSkinShopIfVisible();
-});
-
 let revealTimer = 0;
 let animateExpandId: string | null = null;
 /// Account-tab switches re-render ONLY the card that was clicked. A full
@@ -1811,7 +1685,6 @@ async function patchConfig(patch: Partial<Config>): Promise<void> {
       void reloadConfigFromBackend(true).then(() => {
         applyAppearance();
         applyWindowScale();
-        applySkin();
         requestTraySync();
         requestRender();
         if (IS_PANEL_FORM) settingsToast(t("footer.configSaveReverted"), true);
@@ -1842,7 +1715,6 @@ async function reloadConfigFromBackend(force = false): Promise<void> {
   fresh.localShortcuts = fresh.localShortcuts ?? {};
   fresh.shortcutBindings = fresh.shortcutBindings ?? {};
   fresh.shortcutBindingsMigrated = fresh.shortcutBindingsMigrated === true;
-  fresh.skinId = normalizeSkin(fresh.skinId);
   const hideUnconfiguredChanged =
     (config.hideUnconfigured !== false) !== (fresh.hideUnconfigured !== false);
   const layoutChanged = JSON.stringify(config.layout ?? null) !== JSON.stringify(fresh.layout ?? null);
@@ -1863,8 +1735,6 @@ async function reloadConfigFromBackend(force = false): Promise<void> {
   applyAppearance();
   applyGlass(config.glassEffects !== false);
   applyReduceMotion();
-  applySkin();
-  renderSkinShopIfVisible();
 }
 
 // ---------------------------------------------------------------------------
@@ -2347,7 +2217,12 @@ function ensureLayout(): void {
       const defaults = defaultProviderLayout(snap, lastSpend.find((sp) => sp.id === snap.id), Boolean(trendSourceFor(snap.id)), false);
       for (const key of defaults.metricOrder) {
         if (L.metricOrder.includes(key)) continue;
-        L.metricOrder.push(key);
+        const trendIndex = L.metricOrder.indexOf(TREND_KEY);
+        if (trendIndex >= 0 && snap.metrics.some((metric) => metric.label === key && metric.kind === "progress")) {
+          L.metricOrder.splice(trendIndex, 0, key);
+        } else {
+          L.metricOrder.push(key);
+        }
         if (defaults.onDemand.includes(key)) L.onDemand.push(key);
         changed = true;
       }
@@ -2404,9 +2279,10 @@ function cardGroupId(cardId: string): string {
   return providerLayout(fam).group ?? "";
 }
 
-function setCardGroup(cardId: string, groupId: string): void {
+function setCardGroup(cardId: string, groupId: string, newGroupName?: string): void {
   const fam = providerFamily(cardId);
   const layout = config.layout ?? { providerOrder: [], providers: {} };
+  if (newGroupName) (layout.groups ??= []).push({ id: groupId, name: newGroupName });
   if (!layout.providers[fam]) {
     layout.providers[fam] = {
       metricOrder: [],
@@ -2418,7 +2294,7 @@ function setCardGroup(cardId: string, groupId: string): void {
   }
   if (groupId) layout.providers[fam].group = groupId;
   else delete layout.providers[fam].group;
-  void patchConfig({ layout });
+  void patchConfig({ layout }).catch(() => {});
   requestRender();
 }
 
@@ -3693,6 +3569,20 @@ function cardMetricRows(layout: ProviderLayout, metrics: Metric[]): { always: st
   const visible = layout.metricOrder.filter((k) => !layout.hidden.includes(k) && (present.has(k) || k === TREND_KEY));
   let always = visible.filter((k) => !layout.onDemand.includes(k));
   let onDemand = visible.filter((k) => layout.onDemand.includes(k));
+  if (present.has(WORKSPACE_SPENDING_LIMIT)) {
+    const limits = always.includes(WORKSPACE_SPENDING_LIMIT) ? always : onDemand;
+    const trend = always.includes(TREND_KEY) ? always : onDemand;
+    const limitIndex = limits.indexOf(WORKSPACE_SPENDING_LIMIT);
+    const trendIndex = trend.indexOf(TREND_KEY);
+    if (
+      limitIndex >= 0 &&
+      trendIndex >= 0 &&
+      (trend === limits ? trendIndex < limitIndex : limits === onDemand)
+    ) {
+      trend.splice(trendIndex, 1);
+      limits.splice(limits.indexOf(WORKSPACE_SPENDING_LIMIT) + 1, 0, TREND_KEY);
+    }
+  }
   if (!always.length) {
     always = metrics.map((m) => m.label).filter((k) => !layout.hidden.includes(k) && !onDemand.includes(k));
     if (!always.length && onDemand.length) {
@@ -4896,7 +4786,7 @@ function statsEmptyHtml(title: string, hint: string): string {
   return `<div class="stats-empty"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(hint)}</span></div>`;
 }
 
-function statsKpiHtml(totals: Map<string, StatsDayTotal>): string {
+function statsOverviewHtml(totals: Map<string, StatsDayTotal>): string {
   const active = [...totals.values()].filter((row) => row.tokens > 0);
   const totalTokens = active.reduce((sum, row) => sum + row.tokens, 0);
   const peak = active.reduce<StatsDayTotal | null>(
@@ -4905,12 +4795,7 @@ function statsKpiHtml(totals: Map<string, StatsDayTotal>): string {
   );
   const { current, longest } = statsStreaks(totals);
   const metrics = lastStatsMetrics;
-  const cells: Array<{ label: string; value: string; sub: string }> = [
-    {
-      label: t("stats.kpiTokens"),
-      value: fmtTokens(totalTokens),
-      sub: t("stats.windowHint"),
-    },
+  const details: Array<{ label: string; value: string; sub?: string }> = [
     {
       label: t("stats.kpiPeak"),
       value: peak ? fmtTokens(peak.tokens) : "—",
@@ -4931,11 +4816,10 @@ function statsKpiHtml(totals: Map<string, StatsDayTotal>): string {
     {
       label: t("stats.kpiLongestStreak"),
       value: t("stats.days", { n: longest }),
-      sub: "",
     },
   ];
   if (metrics) {
-    cells.push(
+    details.push(
       {
         label: t("stats.kpiSessions"),
         value: metrics.sessions.toLocaleString(localeTag()),
@@ -4944,16 +4828,21 @@ function statsKpiHtml(totals: Map<string, StatsDayTotal>): string {
       {
         label: t("stats.kpiToolCalls"),
         value: metrics.toolCalls.toLocaleString(localeTag()),
-        sub: "",
       },
     );
   }
-  return `<div class="stats-kpi" role="list">${cells
-    .map(
-      (cell) =>
-        `<div class="stats-kpi-cell" role="listitem"><span class="stats-kpi-label">${escapeHtml(cell.label)}</span><strong class="stats-kpi-value">${escapeHtml(cell.value)}</strong>${cell.sub ? `<span class="stats-kpi-sub">${escapeHtml(cell.sub)}</span>` : ""}</div>`,
-    )
-    .join("")}</div>`;
+  const rows = details.map(({ label, value, sub }) => `
+      <div class="stats-overview-row">
+        <dt>${escapeHtml(label)}${sub ? `<span>${escapeHtml(sub)}</span>` : ""}</dt>
+        <dd>${escapeHtml(value)}</dd>
+      </div>`).join("");
+  return `<div class="stats-block stats-overview">
+    <div class="stats-share-head">
+      <span class="stats-share-total"><strong>${escapeHtml(fmtTokens(totalTokens))}</strong><span>${escapeHtml(t("stats.kpiTokens"))}</span></span>
+      <span class="stats-share-caption">${escapeHtml(t("stats.windowHint"))}</span>
+    </div>
+    <dl class="stats-overview-list">${rows}</dl>
+  </div>`;
 }
 
 function statsHeatHtml(totals: Map<string, StatsDayTotal>): string {
@@ -5283,7 +5172,7 @@ function renderStatsPage(): void {
   root.innerHTML = `<div class="stats-page">
     ${statsError ? `<div class="stats-error"><span>${escapeHtml(t("stats.loadFailed", { err: statsError }))}</span><button type="button" class="mini-btn" data-stats-refresh>${escapeHtml(t("stats.retry"))}</button></div>` : ""}
     ${statsLoading && !statsLoaded ? `<div class="stats-loading">${escapeHtml(t("stats.loading"))}</div>` : `
-      ${statsKpiHtml(totals)}
+      ${statsOverviewHtml(totals)}
       <section class="stats-block">
         <div class="stats-block-head"><div><h3>${escapeHtml(t("stats.heatTitle"))}</h3><p>${escapeHtml(t("stats.heatHint"))}</p></div>${statsPillHtml("heat")}</div>
         ${hasData ? statsHeatHtml(totals) : statsEmptyHtml(t("stats.noUsage"), t("stats.noHeatHint"))}
@@ -5813,7 +5702,7 @@ function renderTotalSpend(): string {
         ${headValueHtml}
         ${isFolded ? "" : `<span class="info" title="${escapeHtml(rtkMode ? t("rtk.help") : t("spend.info", { names: contributors }))}">${uiIcon("info")}</span>`}
         <span class="spacer"></span>
-        ${updateVersion ? `<button class="spend-update-btn${updatePushing ? " busy" : ""}" data-update-push${updatePushing && updatePct != null ? ` style="--pct:${updatePct}"` : ""} title="${escapeHtml(t("update.pushTip", { version: updateVersion }))}" aria-label="${escapeHtml(t("update.pushTip", { version: updateVersion }))}">${uiIcon("arrowUp")}</button>` : ""}
+        ${updateVersion ? `<button class="spend-update-btn" data-update-push${updateBusy() ? " disabled" : ""} title="${escapeHtml(t("update.pushTip", { version: updateVersion }))}" aria-label="${escapeHtml(t("update.pushTip", { version: updateVersion }))}">${uiIcon("arrowUp")}</button>` : ""}
         ${popoverChromeHtml()}
         ${rtkMode ? "" : `<button type="button" class="share-btn" data-share="__total__" aria-haspopup="menu" title="${escapeHtml(t("card.share"))}">${uiIcon("shareNetwork")}</button>`}
         ${foldChevron}
@@ -6532,9 +6421,13 @@ function overviewSectionHtml(
 function renderQuotaOverview(): string {
   const visibleSnaps = overviewSnapshots();
   if (visibleSnaps.length === 0) return "";
-  // No category scope: the overview covers every visible card, and the
-  // user's own groups split it into sections below.
-  const scopedSnaps = visibleSnaps;
+  const groups = cardGroups();
+  if (!groups.length || (overviewGroup && !groups.some((group) => group.id === overviewGroup))) {
+    overviewGroup = null;
+  }
+  const scopedSnaps = overviewGroup === null
+    ? visibleSnaps
+    : visibleSnaps.filter((snapshot) => cardGroupId(snapshot.id) === overviewGroup);
 
   const isFolded = isOverviewCollapsed();
 
@@ -6958,8 +6851,8 @@ function renderQuotaOverview(): string {
 
   const styleTabs = `
         <div class="tabs overview-style-tabs" role="group" aria-label="${escapeHtml(t("overview.styleLabel"))}">
-          <button type="button" class="tab${config.overviewStyle === "rings" ? " active" : ""}" data-overview-style="rings" title="${escapeHtml(t("overview.styleRings"))}">${uiIcon("circleNotch", undefined, 14)}</button>
-          <button type="button" class="tab${config.overviewStyle === "bars" ? " active" : ""}" data-overview-style="bars" title="${escapeHtml(t("overview.styleBars"))}">${uiIcon("rows", undefined, 13)}</button>
+          <button type="button" class="tab${config.overviewStyle === "rings" ? " active" : ""}" data-overview-style="rings" title="${escapeHtml(t("overview.styleRings"))}">${uiIcon("circleNotch")}</button>
+          <button type="button" class="tab${config.overviewStyle === "bars" ? " active" : ""}" data-overview-style="bars" title="${escapeHtml(t("overview.styleBars"))}">${uiIcon("rows")}</button>
         </div>`;
 
   // Availability badges: three disjoint symbols — green shows the
@@ -7037,7 +6930,20 @@ function renderQuotaOverview(): string {
       </div>`
     : "";
   const sectionsView = !isFolded && !overviewExpiringOpen
-    ? `<div class="card-panel overview-panel">${overviewSectionHtml("", "ok", items, overviewRender)}</div>`
+    ? `<div class="card-panel overview-panel">${items.length
+      ? overviewSectionHtml("", "ok", items, overviewRender)
+      : `<div class="expiring-empty">${escapeHtml(t("overview.groupNoCards"))}</div>`}</div>`
+    : "";
+  const groupTab = (id: string | null, name: string) =>
+    `<button type="button" class="tab${overviewGroup === id ? " active" : ""}" aria-pressed="${overviewGroup === id}"
+      ${id === null ? "data-overview-group-all" : `data-overview-group="${escapeHtml(id)}" data-overview-drop-group="${escapeHtml(id)}"`}
+      title="${escapeHtml(name)}">${escapeHtml(name)}</button>`;
+  const groupTabs = groups.length
+    ? `<div class="tabs overview-group-tabs${config.overviewCatFull ? " wrap" : ""}" role="group" aria-label="${escapeHtml(t("overview.groupFilter"))}">
+        ${groupTab(null, t("overview.groupAll"))}
+        ${groupTab("", t("category.default"))}
+        ${groups.map((group) => groupTab(group.id, group.name)).join("")}
+      </div>`
     : "";
 
   return `
@@ -7061,6 +6967,7 @@ function renderQuotaOverview(): string {
         ${foldChevron}
       </div>
       ${isFolded ? "" : `<div class="overview-switch-row">
+        ${groupTabs}
         <div class="tabs overview-tabs">
           <button type="button" class="tab${overviewTab === "5h" ? " active" : ""}" data-overview-tab="5h">${escapeHtml(t("overview.tab5h"))}</button>
           <button type="button" class="tab${overviewTab === "week" ? " active" : ""}" data-overview-tab="week">${escapeHtml(t("overview.tabWeek"))}</button>
@@ -7082,35 +6989,70 @@ let updateVersion: string | null = null;
 let updateNotes: string | null = null;
 let updateNotesFor: string | null = null;
 let aboutUpdateSync: (() => void) | null = null;
-/// In-flight push state for the spend-header indicator. Module-level so a
-/// dashboard re-render mid-download keeps the ring (the button element is
-/// replaced on every refresh cycle).
-let updatePushing = false;
-let updatePct: number | null = null;
-let updateSeen = 0;
+type UpdateProgress =
+  | { phase: "checking" | "verifying" | "installing" }
+  | { phase: "downloading"; percent: number | null }
+  | { phase: "failed"; error: string };
+let updateProgress: UpdateProgress | null = null;
 
-/// Repaint both update surfaces from module state — their elements can be
-/// replaced by a card re-render while a download runs. The spend-header ring
-/// fills with byte progress; the footer button must stop offering (and
-/// silently ignoring clicks for) an update that is already in flight.
-function syncPushProgress(): void {
+function updateBusy(): boolean {
+  return updateProgress !== null && updateProgress.phase !== "failed";
+}
+
+function mountUpdateProgress(): HTMLElement {
+  const row = document.createElement("div");
+  row.id = "app-update-progress";
+  row.className = "app-update-progress";
+  row.hidden = true;
+  row.innerHTML = `<span class="app-update-text" role="status"></span>
+    <progress max="100"></progress>
+    <button type="button" class="mini-btn" hidden></button>`;
+  row.querySelector("button")!.addEventListener("click", startUpdate);
+  return row;
+}
+
+function renderUpdateProgress(): void {
+  const row = document.querySelector<HTMLElement>("#app-update-progress");
+  if (!row) return;
+  row.hidden = updateProgress === null;
+  if (!updateProgress) return;
+  const { phase } = updateProgress;
+  const progress = row.querySelector("progress")!;
+  const label = row.querySelector<HTMLElement>(".app-update-text")!;
+  const retry = row.querySelector("button")!;
+  const percent = phase === "downloading" ? updateProgress.percent : null;
+  progress.hidden = phase === "failed";
+  if (percent !== null) progress.value = percent;
+  else progress.removeAttribute("value");
+  progress.setAttribute("aria-label", t("update.downloading"));
+  label.textContent = phase === "failed"
+    ? t("footer.updateFailed", { err: updateErrorText(updateProgress.error) })
+    : percent !== null ? t("update.downloadPercent", { percent }) : t(`update.${phase === "checking" ? "check" : phase}`);
+  retry.hidden = phase !== "failed";
+  retry.textContent = t("update.retry");
+  row.dataset.phase = phase;
+}
+
+function applyUpdateProgress(progress: UpdateProgress): void {
+  updateProgress = progress;
+  renderUpdateProgress();
   aboutUpdateSync?.();
-  const btn = document.querySelector<HTMLElement>("[data-update-push]");
-  if (btn) {
-    btn.classList.toggle("busy", updatePushing);
-    if (updatePushing && updatePct != null) btn.style.setProperty("--pct", String(updatePct));
-    else btn.style.removeProperty("--pct");
-  }
-  const footer = document.querySelector<HTMLButtonElement>("#update-btn");
-  if (footer && updateVersion) {
-    if (updatePushing) {
-      footer.textContent = t("update.installing");
-      footer.disabled = true;
-    } else {
-      footer.textContent = t("update.to", { version: updateVersion });
-      footer.disabled = false;
-    }
-  }
+  const push = document.querySelector<HTMLButtonElement>("[data-update-push]");
+  if (push) push.disabled = updateBusy();
+  renderBuildInfo();
+}
+
+function startUpdate(): void {
+  if (updateBusy()) return;
+  const checking = { phase: "checking" } as const;
+  applyUpdateProgress(checking);
+  void invoke<UpdateProgress | null>("install_update")
+    .then((progress) => {
+      if (progress && updateProgress === checking) applyUpdateProgress(progress);
+    })
+    .catch((error) => {
+      if (updateProgress === checking) applyUpdateProgress({ phase: "failed", error: String(error) });
+    });
 }
 let checkingUpdate = false;
 
@@ -7118,21 +7060,16 @@ function renderBuildInfo(): void {
   const el = document.querySelector<HTMLElement>("#build-info");
   if (!el) return;
   if (updateVersion) {
-    if (document.querySelector("#update-btn")) return;
-    const version = updateVersion;
-    const btn = document.createElement("button");
-    btn.id = "update-btn";
-    // A re-render mid-download must not resurrect the stale CTA text.
-    if (updatePushing) {
-      btn.textContent = t("update.installing");
-      btn.disabled = true;
-    } else {
-      btn.textContent = t("update.to", { version });
+    let btn = el.querySelector<HTMLButtonElement>("#update-btn");
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.id = "update-btn";
+      btn.type = "button";
+      btn.addEventListener("click", startUpdate);
+      el.replaceChildren(btn);
     }
-    btn.addEventListener("click", () => {
-      if (!updatePushing) maybePromptUpdate(version, true);
-    });
-    el.replaceChildren(btn);
+    btn.textContent = t("update.to", { version: updateVersion });
+    btn.disabled = updateBusy();
   } else {
     el.textContent = checkingUpdate ? t("update.check") : buildText;
   }
@@ -7179,12 +7116,6 @@ async function checkForUpdate(): Promise<void> {
   renderBuildInfo();
 }
 
-// Update popup — detection exposes the indicator; clicking it opens the
-// confirmation. The footer
-// button stays as the always-visible entry point. Mirrors appConfirm's
-// overlay, with "later" dismissing via Esc/backdrop like a confirm cancel.
-let updatePromptedFor: string | null = null;
-
 /// Updater failures arrive as raw reqwest strings. A transport-level
 /// "error sending request for url" is the machine's path to github.com
 /// dying (flaky direct link, proxy down) — name that in the user's
@@ -7193,51 +7124,6 @@ function updateErrorText(err: unknown): string {
   const raw = String(err);
   if (/error sending request/i.test(raw)) return t("update.networkHint", { err: raw });
   return raw;
-}
-
-function maybePromptUpdate(version: string, manual = false): void {
-  if ((!manual && updatePromptedFor === version) || document.querySelector("#update-overlay")) return;
-  updatePromptedFor = version;
-  const shell = mountDialogShell({ overlayId: "update-overlay" });
-  const overlay = shell.host;
-  overlay.innerHTML = `
-    <div id="update-box" role="dialog" aria-modal="true" aria-labelledby="update-title">
-      <h3 id="update-title">${escapeHtml(t("update.availableTitle", { version }))}</h3>
-      <p>${escapeHtml(t("update.availableBody", { version }))}</p>
-      <div id="update-actions">
-        <button id="update-later" class="mini-btn" type="button">${escapeHtml(t("update.later"))}</button>
-        <button id="update-now" class="mini-btn primary" type="button">${escapeHtml(t("update.now"))}</button>
-      </div>
-    </div>`;
-  const close = shell.close;
-  overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) close();
-  });
-  overlay.querySelector("#update-later")!.addEventListener("click", close);
-  const nowBtn = overlay.querySelector<HTMLButtonElement>("#update-now")!;
-  const body = overlay.querySelector("#update-box p");
-  const availableBody = t("update.availableBody", { version });
-  nowBtn.addEventListener("click", () => {
-    if (updatePushing) return;
-    updatePushing = true;
-    updatePct = null;
-    updateSeen = 0;
-    syncPushProgress();
-    // On success the app restarts, so only the failure path matters here.
-    nowBtn.textContent = t("update.installing");
-    nowBtn.disabled = true;
-    // A retry must not keep the previous attempt's error on screen.
-    if (body) body.textContent = availableBody;
-    invoke("install_update").catch((err) => {
-      updatePushing = false;
-      updatePct = null;
-      syncPushProgress();
-      nowBtn.textContent = t("update.now");
-      nowBtn.disabled = false;
-      if (body) body.textContent = t("footer.updateFailed", { err: updateErrorText(err) });
-    });
-  });
-  shell.focusFirst(nowBtn);
 }
 
 // ---------------------------------------------------------------------------
@@ -7374,7 +7260,7 @@ function appPrompt(opts: {
     overlay.innerHTML = `
       <div id="confirm-box" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
         <h3 id="confirm-title">${escapeHtml(opts.title)}</h3>
-        <input id="prompt-input" class="form-input" type="${opts.secret ? "password" : "text"}" spellcheck="false" autocomplete="off" />
+        <input id="prompt-input" class="form-input" type="${opts.secret ? "password" : "text"}" aria-labelledby="confirm-title" spellcheck="false" autocomplete="off" />
         <div id="confirm-actions">
           <button id="confirm-cancel" class="mini-btn" type="button">${escapeHtml(t("dialog.cancel"))}</button>
           <button id="confirm-ok" class="mini-btn primary" type="button">${escapeHtml(opts.confirmLabel)}</button>
@@ -7392,7 +7278,7 @@ function appPrompt(opts: {
     };
     dismissConfirm = () => done(false);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter") {
+      if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         done(true);
       }
@@ -7994,9 +7880,10 @@ function openGroupManagementPanel(): void {
 }
 
 const shortcutPlatform = currentShortcutPlatform();
+let fixedWakeShortcut: string | undefined;
 
 function shortcutLegacyFields(): LegacyShortcutFields {
-  return { shortcut: config.shortcut, categoryShortcut: config.categoryShortcut };
+  return { shortcut: fixedWakeShortcut ?? config.shortcut, categoryShortcut: config.categoryShortcut };
 }
 
 function shortcutOverrides(): Record<string, string[]> {
@@ -8057,6 +7944,12 @@ function setShortcutState(id: string, text: string, kind = ""): void {
 
 function shortcutRowHtml(command: ShortcutCommand): string {
   const bindings = effectiveShortcutBindings(command.id);
+  if (command.id === "wake" && fixedWakeShortcut) {
+    return `<div class="setting-row shortcut-row" data-sc-row="wake">
+      <div class="shortcut-row-head"><label>${escapeHtml(t(command.labelKey))}</label><span class="shortcut-state">${escapeHtml(t("settings.shortcutDevFixed"))}</span></div>
+      <div class="shortcut-bindings"><span class="shortcut-binding"><span class="shortcut-field">${shortcutChips(fixedWakeShortcut)}</span></span></div>
+    </div>`;
+  }
   const legacy = Boolean(command.legacyField);
   const canReset =
     canonicalBindingList(bindings) !== canonicalBindingList(shortcutDefaults(command.id));
@@ -8359,17 +8252,17 @@ async function restoreAllShortcuts(): Promise<void> {
     danger: true,
   });
   if (!accepted) return;
-  try {
-    if (config.shortcut !== "Alt+2") await invoke("set_shortcut", { shortcut: "Alt+2" });
-  } catch (err) {
-    settingsToast(String(err), true);
+  const wakeDefault = shortcutDefaults("wake")[0];
+  if (!fixedWakeShortcut && config.shortcut !== wakeDefault) {
+    try {
+      await invoke("set_shortcut", { shortcut: wakeDefault });
+    } catch (err) {
+      settingsToast(String(err), true);
+      return;
+    }
   }
-  config.shortcut = "Alt+2";
-  config.categoryShortcut = "Shift+1";
-  config.shortcutBindings = {};
-  config.localShortcuts = {};
   await patchConfig({
-    shortcut: "Alt+2",
+    ...(fixedWakeShortcut ? {} : { shortcut: wakeDefault }),
     categoryShortcut: "Shift+1",
     shortcutBindings: {},
     shortcutBindingsMigrated: true,
@@ -8611,7 +8504,7 @@ function openGroupMenu(
       submenu ? ' aria-haspopup="menu" aria-expanded="false" aria-controls="card-group-submenu"' : ""}>
       <span class="group-menu-check" aria-hidden="true">${uiIcon(icon)}</span>
       <span class="group-menu-label">${escapeHtml(title)}</span>
-      ${submenu ? '<span class="card-menu-chevron" aria-hidden="true">›</span>' : ""}
+      ${submenu ? '<span class="card-menu-chevron" aria-hidden="true"></span>' : ""}
     </button>`;
   const groupButton = (groupId: string, label: string) => {
     const active = groupId === current;
@@ -8625,7 +8518,7 @@ function openGroupMenu(
     overlayClass: "group-menu-overlay",
     arrowKeys: true,
     handleKey: (event) => {
-      if (groupMenu && !groupMenu.hidden && (event.key === "Escape" || event.key === "ArrowLeft")) {
+      if (!groupMenu.hidden && (event.key === "Escape" || event.key === "ArrowLeft")) {
         closeSubmenu();
         return true;
       }
@@ -8649,22 +8542,26 @@ function openGroupMenu(
       ${menuButton("refresh", t("card.menu.refresh"), "arrowsClockwise")}
       ${overviewQuotaPools[family] ? menuButton("pools", t("card.menu.pools"), "rows") : ""}
       ${menuButton("note", t("customize.noteProviderMenu"), "pencil")}
-      ${groups.length ? menuButton("groups", t("overview.moveGroup"), "columns", true) : ""}
+      <div class="group-menu-sep" role="separator"></div>
+      ${menuButton("groups", t("overview.moveGroup"), "columns", true)}
+      ${menuButton("new-group", `${t("overview.groupNew")}…`, "plus")}
       ${contextAccount ? `<div class="group-menu-sep" role="separator"></div>
         ${menuButton("account-note", t("customize.noteAccountMenu"), "pencil")}
         ${menuButton("account-pin", t(providerLayout(family).pinnedAccount === contextAccount ? "customize.acctUnpin" : "customize.acctPin"), "pushPin")}` : ""}
     </div>
-    ${groups.length ? `<div id="card-group-submenu" class="group-menu provider-context-menu card-group-submenu" role="menu"
+    <div id="card-group-submenu" class="group-menu provider-context-menu card-group-submenu" role="menu"
       aria-label="${escapeHtml(t("overview.moveGroup"))}" hidden>
-      <button type="button" role="menuitem" class="group-menu-item" data-card-menu-action="back" hidden>‹ ${escapeHtml(t("card.menu.back"))}</button>
+      <button type="button" role="menuitem" class="group-menu-item" data-card-menu-action="back" hidden>${uiIcon("arrowLeft")}${escapeHtml(t("card.menu.back"))}</button>
       ${groupButton("", t("category.default"))}
       ${groups.map((group) => groupButton(group.id, group.name)).join("")}
-    </div>` : ""}`;
+      <div class="group-menu-sep" role="separator"></div>
+      ${menuButton("new-group", `${t("overview.groupNew")}…`, "plus")}
+    </div>`;
 
   const menu = overlay.querySelector<HTMLElement>(".provider-context-menu")!;
-  const groupMenu = overlay.querySelector<HTMLElement>("#card-group-submenu");
-  const groupTrigger = menu.querySelector<HTMLButtonElement>('[data-card-menu-action="groups"]');
-  const backButton = groupMenu?.querySelector<HTMLButtonElement>('[data-card-menu-action="back"]');
+  const groupMenu = overlay.querySelector<HTMLElement>("#card-group-submenu")!;
+  const groupTrigger = menu.querySelector<HTMLButtonElement>('[data-card-menu-action="groups"]')!;
+  const backButton = groupMenu.querySelector<HTMLButtonElement>('[data-card-menu-action="back"]')!;
   const tile = isOverview ? anchor.closest<HTMLElement>(".overview-item, .overview-bar-item, .expiring-row") : null;
   const menuAnchor = accountAnchor ?? tile ?? anchor;
   const openingRect = menuAnchor.getBoundingClientRect();
@@ -8672,8 +8569,8 @@ function openGroupMenu(
   function positionMenu(): void {
     const viewport = uiViewport();
     for (const panel of [menu, groupMenu]) {
-      panel?.style.setProperty("--context-menu-width-limit", `${Math.max(0, viewport.width - 16)}px`);
-      panel?.style.setProperty("--context-menu-height-limit", `${Math.max(0, viewport.height - 16)}px`);
+      panel.style.setProperty("--context-menu-width-limit", `${Math.max(0, viewport.width - 16)}px`);
+      panel.style.setProperty("--context-menu-height-limit", `${Math.max(0, viewport.height - 16)}px`);
     }
     const rect = menuAnchor.isConnected ? menuAnchor.getBoundingClientRect() : openingRect;
     if (contextPoint?.atCursor) {
@@ -8689,7 +8586,7 @@ function openGroupMenu(
   }
 
   function openSubmenu(): void {
-    if (!groupMenu || !groupTrigger || !backButton || !groupMenu.hidden) return;
+    if (!groupMenu.hidden) return;
     const parent = scaledUiRect(menu.getBoundingClientRect());
     const triggerTop = scaledUiRect(groupTrigger.getBoundingClientRect()).top;
     const viewport = uiViewport();
@@ -8711,12 +8608,12 @@ function openGroupMenu(
   }
 
   function closeSubmenu(): void {
-    if (!groupMenu || groupMenu.hidden) return;
+    if (groupMenu.hidden) return;
     groupMenu.hidden = true;
-    if (backButton) backButton.hidden = true;
+    backButton.hidden = true;
     menu.hidden = false;
-    groupTrigger?.setAttribute("aria-expanded", "false");
-    groupTrigger?.focus({ preventScroll: true });
+    groupTrigger.setAttribute("aria-expanded", "false");
+    groupTrigger.focus({ preventScroll: true });
   }
 
   function onResize(): void {
@@ -8736,7 +8633,7 @@ function openGroupMenu(
     const action = target.closest<HTMLElement>("[data-card-menu-action]")?.dataset.cardMenuAction;
     if (!action) return;
     if (action === "groups") {
-      if (groupMenu?.hidden) openSubmenu();
+      if (groupMenu.hidden) openSubmenu();
       else closeSubmenu();
       return;
     }
@@ -8748,6 +8645,7 @@ function openGroupMenu(
     if (action === "configure") openServiceConfiguration(family, anchor);
     else if (action === "refresh") refreshCardQuota(shownId);
     else if (action === "pools") openOverviewPoolSettings(family);
+    else if (action === "new-group") void applyGroupChoice(cardId, "__new__");
     else if (action === "account-pin" && contextAccount) setPinnedAccount(family, contextAccount);
     else if (action === "note" || (action === "account-note" && contextAccount)) {
       const account = action === "account-note" ? contextAccount : undefined;
@@ -9221,11 +9119,8 @@ async function renderElementSnapshot(el: HTMLElement, W: number): Promise<string
   // Installed packs inject their whole (self-contained) stylesheet, artwork
   // included. A snapshot only needs the pack it was taken under; carrying the
   // others would bloat the SVG data URL by megabytes for no visible effect.
-  const snapshotPack = activeSkin()?.id ?? "";
   for (const sheet of Array.from(document.styleSheets)) {
     try {
-      const owner = sheet.ownerNode as HTMLElement | null;
-      if (owner?.dataset.skinPack && owner.dataset.skinPack !== snapshotPack) continue;
       appendRules(sheet.cssRules);
     } catch {
       // Inaccessible sheet (shouldn't happen — all styles are bundled).
@@ -9274,45 +9169,22 @@ async function renderElementSnapshot(el: HTMLElement, W: number): Promise<string
   // document is the <svg>, so the attributes are mirrored there for the
   // :root[data-…] rules to keep matching.
   const root = document.documentElement;
-  const urlVars = root.hasAttribute("data-ink")
-    ? ["--ink-koi", "--ink-landscape", "--ink-grain"]
-    : root.dataset.skin === "signal"
-      ? ["--post-wall", "--post-atlas", "--post-atlas-extra"]
-      : [];
-  if (urlVars.length) {
-    const appearance = getComputedStyle(root);
-    // Chromium's SVG-image renderer does not reliably resolve URL-valued
-    // custom properties across SVG/XHTML. Put the URL at its CSS use site.
-    for (const name of urlVars) {
-      css = css.split(`var(${name})`).join(appearance.getPropertyValue(name));
-    }
-  }
-  // Paint servers live outside the card in the app. The isolated SVG needs
-  // its own copies for quota strokes and credit-trend brush textures.
-  const inkDefs = root.hasAttribute("data-ink")
-    ? document.getElementById("ink-graph-paint")?.closest("svg")?.innerHTML ?? ""
-    : "";
-  let svgMarkup =
+  const svgMarkup =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W2 * S}" height="${H2 * S}" ` +
     `viewBox="0 0 ${W2} ${H2}" data-theme="${root.dataset.theme ?? ""}" ` +
-    `data-density="${root.dataset.density ?? ""}" data-skin="${root.dataset.skin ?? ""}" ` +
-    `style="${escapeHtml(root.style.cssText)}" ` +
-    `${root.hasAttribute("data-ink") ? "data-ink=\"\"" : ""}>` +
+    `data-density="${root.dataset.density ?? ""}" data-color-palette="${normalizeColorPalette(config.colorPalette)}" ` +
+    `style="${escapeHtml(root.style.cssText)}">` +
     // CDATA so CSS containing XML-special characters (`<`, `&` — e.g. in
     // a content: string) can never malform the snapshot document. A
     // literal "]]>" inside CSS would end the section early, so split it.
     // An SVG-namespace style is parsed as CSS in an SVG image document;
     // XHTML style + CDATA inside foreignObject loses theme rules in Chromium.
     `<style xmlns="http://www.w3.org/2000/svg"><![CDATA[${css.split("]]>").join("]]]]><![CDATA[>")}]]></style>` +
-    inkDefs +
     `<foreignObject width="${W2}" height="${H2}">` +
     `<div xmlns="http://www.w3.org/1999/xhtml" id="snap-root">` +
     new XMLSerializer().serializeToString(el) +
     `<div id="snap-foot"><img src="${paneIcon}" alt="" /><span>${escapeHtml(t("share.tagline"))}</span></div>` +
     `</div></foreignObject></svg>`;
-
-  const skin = activeSkin();
-  if (skin) svgMarkup = await embedSkinImages(svgMarkup, skin.id);
 
   const img = new Image();
   img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
@@ -9742,9 +9614,7 @@ function maybeShowFontGuide(): boolean {
     pendingFontGuide = "skip";
     void getVersion().then((version) => patchConfig({ uiFontPromptVersion: version, welcomeDismissed: true })).then(maybeStartTour);
   };
-  const theme = activeSkin();
-  const name = theme ? theme.name : t("skin.nativeName");
-  const body = `${t("fontGuide.font", { font: config.uiFont || t("fontGuide.latinDefault") })}\n\n${t("fontGuide.theme", { theme: name, themes: skinShopEntries().filter((entry) => !entry.native).map((entry) => entry.name).join(" / ") })}`;
+  const body = t("fontGuide.font", { font: config.uiFont || t("fontGuide.latinDefault") });
   showChangelogDialog(t("fontGuide.newTitle"),
     [{ version: appVersion, date: "", summary: "", items: [], body }], {
       kind: "plain",
@@ -10462,7 +10332,7 @@ function onboardingStepBody(step: number): string {
       <p class="onboarding-lead">${escapeHtml(t("onboarding.lead1"))}</p>
       <div class="onboarding-points">
         <div class="onboarding-point"><span class="onboarding-point-icon">${uiIcon("bell")}</span><div><strong>${escapeHtml(t("onboarding.trayTitle"))}</strong><p>${escapeHtml(t("onboarding.trayBody"))}</p></div></div>
-        <div class="onboarding-point"><span class="onboarding-point-icon">${uiIcon("keyboard")}</span><div><strong>${escapeHtml(t("onboarding.hotkeyTitle"))}</strong><p>${escapeHtml(t("onboarding.hotkeyBody", { key: config.shortcut || "Alt+2" }))}</p></div></div>
+        <div class="onboarding-point"><span class="onboarding-point-icon">${uiIcon("keyboard")}</span><div><strong>${escapeHtml(t("onboarding.hotkeyTitle"))}</strong><p>${escapeHtml(t("onboarding.hotkeyBody", { key: shortcutValue("wake") || shortcutDefaults("wake")[0] }))}</p></div></div>
         <div class="onboarding-point"><span class="onboarding-point-icon">${uiIcon("shield")}</span><div><strong>${escapeHtml(t("onboarding.localTitle"))}</strong><p>${escapeHtml(t("onboarding.localBody"))}</p></div></div>
       </div>`;
   }
@@ -10931,6 +10801,7 @@ function applyAppearance(): void {
   const mode =
     config.appearance === "system" ? (systemLight.matches ? "light" : "dark") : config.appearance;
   document.documentElement.dataset.theme = mode;
+  applyColorPalette();
   document.documentElement.dataset.contrast = config.highContrast ? "more" : "normal";
   const themeSelect = document.querySelector<HTMLSelectElement>("#appearance");
   if (themeSelect) {
@@ -10948,7 +10819,7 @@ function applyAppearance(): void {
   document.documentElement.dataset.density = config.density;
   const btn = document.querySelector<HTMLElement>("#theme-btn");
   if (btn) {
-    btn.innerHTML = `<span class="native-theme-icon">${mode === "light" ? "☾" : "☀"}</span>${postIcon(mode === "light" ? 1 : 0)}`;
+    btn.innerHTML = uiIcon(mode === "light" ? "moon" : "sun");
     btn.title = mode === "light" ? t("sidebar.themeToDark") : t("sidebar.themeToLight");
     delete btn.dataset.tip;
   }
@@ -10956,6 +10827,13 @@ function applyAppearance(): void {
   applyUiFont();
   applyCodeFont();
   applyWindowResize();
+}
+
+function applyColorPalette(): void {
+  const palette = normalizeColorPalette(config.colorPalette);
+  document.documentElement.dataset.colorPalette = palette;
+  const select = document.querySelector<HTMLSelectElement>("#color-palette");
+  if (select) select.value = palette;
 }
 
 /// The user's accent is an override of the existing brand token, never a
@@ -12899,7 +12777,7 @@ function groupPickerHtml(id: string): string {
   return `<div class="form-field">
       <span class="form-label">${escapeHtml(t("customize.groupLabel"))}</span>
       <div class="form-actions">
-        <button type="button" class="form-input cust-group-trigger" data-group-open="${escapeHtml(id)}" aria-haspopup="menu"><span>${escapeHtml(currentName)}</span><span class="cust-group-chev">⌄</span></button>
+        <button type="button" class="form-input cust-group-trigger" data-group-open="${escapeHtml(id)}" aria-haspopup="menu"><span>${escapeHtml(currentName)}</span></button>
         ${manage}
       </div>
       <div class="form-help">${escapeHtml(t("customize.groupHelp"))}</div>
@@ -12915,10 +12793,9 @@ async function applyGroupChoice(cardId: string, choice: string): Promise<void> {
       placeholder: t("customize.groupNew"),
       confirmLabel: t("dialog.ok"),
     });
-    if (!name) return;
+    if (!name?.trim()) return;
     const gid = newGroupId();
-    upsertCardGroup(gid, name);
-    setCardGroup(cardId, gid);
+    setCardGroup(cardId, gid, name.trim());
     return;
   }
   setCardGroup(cardId, choice);
@@ -13457,685 +13334,6 @@ function accountChildRows(family: string): string {
   return `<div class="cust-account-children" data-accounts-children="${escapeHtml(family)}">${children}${archivedHtml}</div>`;
 }
 
-// Workshop samples use the dashboard's own card, metric, donut and settings
-// classes with fixed demo data. They never read accounts, spend or snapshots,
-// and every sample carries the id of the skin it previews so one pack can
-// never repaint another pack's sample.
-function renderSpendSkinSampleBody(skinId: SkinId): string {
-  const rows = [
-    { id: "claude", name: "Claude", cost: 18.4 },
-    { id: "codex", name: "Codex", cost: 9.6 },
-    { id: "copilot", name: "Copilot", cost: 4.8 },
-  ];
-  const total = rows.reduce((sum, row) => sum + row.cost, 0);
-  let angle = 0;
-  const segments = rows.map((row) => {
-    const start = angle;
-    angle += row.cost / total * TAU;
-    return `<path class="seg" fill-rule="evenodd" d="${sectorPath(start + 0.025, angle - 0.025)}" style="fill:${spendColor(row.id)}"></path>`;
-  }).join("");
-  const ring = `<svg width="96" height="96" viewBox="0 0 96 96" aria-hidden="true">${segments}<text class="donut-total" x="48" y="49" text-anchor="middle" font-size="13" font-weight="600">$32.80</text><text class="donut-sub" x="48" y="61" text-anchor="middle" font-size="8">${t("spend.today")}</text></svg>`;
-  return `<article class="provider total-spend" inert>
-      <div class="provider-head">
-        <span class="provider-name">${t("spend.title")}</span>
-        <span class="spacer"></span>
-        <span class="spend-head-value">${uiIcon("lightning")}2.4M</span>
-      </div>
-      <div class="card-panel">
-        <div class="donut-wrap">
-          ${skinId === "ink" ? `<div class="ink-donut-art"><span class="ink-koi" aria-hidden="true"></span>${ring}</div>` : ring}
-          <div class="spend-cols"><div class="spend-col">
-            <div class="col-head-row"><span class="tab col-head active">${t("spend.today")}</span><span class="tab col-head">${t("spend.yesterday")}</span><span class="tab col-head">${t("spend.days7")}</span></div>
-            <div class="col-total">$32.80</div>
-            <div class="legend">${rows.map((row) => `<div class="legend-row"><span class="dot" style="background:${spendColor(row.id)}"></span><span class="legend-name">${row.name}</span><span class="legend-val">$${row.cost.toFixed(2)}</span></div>`).join("")}</div>
-          </div></div>
-        </div>
-      </div>
-    </article>`;
-}
-
-/// Quota page: two real provider cards, one healthy and one inside the
-/// low-quota warning tier, plus the account switcher tabs. Fixed literals
-/// only — 93% used is what paints `.fill.low`, so no fake styling is needed.
-function renderQuotaSkinSampleBody(): string {
-  const HOUR = 3_600_000;
-  const rows = [
-    { name: "Codex", plan: "Pro", used: 32, resetIn: 2.25 * HOUR },
-    { name: "Claude", plan: "Max", used: 93, resetIn: 0.4 * HOUR },
-  ];
-  const accountTabs = `<div class="card-account-tabs"><button type="button" class="card-account-tab on" tabindex="-1"><span class="acct-dot green"></span><span class="card-account-tab-label">${escapeHtml(t("customize.acctDefaultShort"))}</span></button><button type="button" class="card-account-tab" tabindex="-1"><span class="acct-dot yellow"></span><span class="card-account-tab-label">2</span></button></div>`;
-  return rows.map((row, index) => `<article class="provider" inert>
-      <div class="provider-head"><span class="provider-name">${row.name}</span><span class="spacer"></span><span class="plan">${row.plan}</span></div>
-      <div class="card-panel">${index === 0 ? accountTabs : ""}${renderMetric({
-        label: "Session",
-        kind: "progress",
-        used_percent: row.used,
-        detail: null,
-        value: null,
-        resets_at: Date.now() + row.resetIn,
-        period_ms: 5 * HOUR,
-      })}</div>
-    </article>`).join("");
-}
-
-/// Settings page: the same rows the settings surface renders — a select, the
-/// real self-drawn `.toggle input` switches and a plain field/button pair.
-function renderSettingsSkinSampleBody(): string {
-  return `<article class="provider" inert>
-      <div class="provider-head"><span class="provider-name">${escapeHtml(t("settings.title"))}</span></div>
-      <div class="st-card">
-        <div class="setting-row"><label>${escapeHtml(t("settings.appearance"))}</label><select tabindex="-1" aria-hidden="true"><option>${escapeHtml(t("settings.appearSystem"))}</option></select></div>
-        <div class="setting-row"><label>${escapeHtml(t("settings.font"))}</label><input type="text" value="Geist" readonly tabindex="-1" aria-hidden="true" /></div>
-        <div class="setting-row"><label class="toggle"><input type="checkbox" checked tabindex="-1" /><span>${escapeHtml(t("settings.compact"))}</span></label></div>
-        <div class="setting-row"><label class="toggle"><input type="checkbox" tabindex="-1" /><span>${escapeHtml(t("settings.reduceAnim"))}</span></label></div>
-        <div class="setting-row"><label>${escapeHtml(t("settings.startupAnim"))}</label><button class="mini-btn" type="button" tabindex="-1">${escapeHtml(t("settings.startupAnimReplay"))}</button></div>
-      </div>
-    </article>`;
-}
-
-/// Capability-driven: any installed pack gets all three pages, each in its own
-/// `data-skin` scope. Compact gallery thumbnails stay on the spend card so the
-/// gallery reads as one comparable row.
-function renderSkinSample(
-  mode: "light" | "dark",
-  skinId: SkinId | null = "signal",
-  compact = false,
-  pageOverride?: SkinPreviewPage,
-): string {
-  const page: SkinPreviewPage = pageOverride ?? (compact ? "spend" : "quota");
-  const body = page === "quota"
-    ? renderQuotaSkinSampleBody()
-    : page === "settings"
-      ? renderSettingsSkinSampleBody()
-      : renderSpendSkinSampleBody(skinId ?? "signal");
-  const label = page === "spend"
-    ? t("skin.spendPreview")
-    : `${t(`skin.page.${page}`)} · ${t(mode === "light" ? "skin.light" : "skin.dark")}`;
-  const scope = skinId ? ` data-skin="${skinId}" ${skinId === "ink" ? "data-ink" : ""}` : "";
-  return `<div class="skin-sample"${scope} data-theme="${mode}" role="img" aria-label="${escapeHtml(label)}">
-    ${compact ? "" : `<div class="skin-sample-head"><span>${uiIcon(mode === "light" ? "sun" : "moon")}${t(mode === "light" ? "skin.light" : "skin.dark")}</span></div>`}
-    ${body}
-  </div>`;
-}
-
-/// ---- #107 storefront -------------------------------------------------------
-/// One shop row. `native` is a first-class entry with no pack and no download;
-/// every other row comes from the real pack registry or the distribution index.
-type SkinShopEntry = {
-  id: string;
-  name: string;
-  tagline: string;
-  version: string | null;
-  size: number | null;
-  installed: boolean;
-  /// The pack id saved in config, even when that pack is missing locally.
-  selected: boolean;
-  applied: boolean;
-  updateAvailable: boolean;
-  native: boolean;
-  remote?: { url: string; sha256: string };
-};
-
-function skinShopTagline(id: string): string {
-  if (id === "signal") return t("skin.signalTagline");
-  if (id === "ink") return t("skin.inkTagline");
-  return "";
-}
-
-function skinShopEntries(): SkinShopEntry[] {
-  const savedId = normalizeSkin(config.skinId);
-  const activeId = activeSkin()?.id ?? null;
-  const index = remotePackIndex();
-  const entries: SkinShopEntry[] = [{
-    id: SKIN_SHOP_NATIVE,
-    name: t("skin.nativeName"),
-    tagline: t("skin.nativeTagline"),
-    version: null,
-    size: null,
-    installed: true,
-    selected: savedId === null,
-    applied: savedId === null,
-    updateAvailable: false,
-    native: true,
-  }];
-  for (const pack of packSkinList()) {
-    const remote = index.find((entry) => entry.id === pack.id);
-    entries.push({
-      id: pack.id,
-      name: pack.name || pack.id,
-      tagline: skinShopTagline(pack.id),
-      version: pack.version,
-      size: remote?.size ?? null,
-      installed: true,
-      selected: savedId === pack.id,
-      applied: activeId === pack.id,
-      updateAvailable: !!remote && isNewerVersion(remote.version, pack.version),
-      native: false,
-      remote: remote ? { url: remote.url, sha256: remote.sha256 } : undefined,
-    });
-  }
-  for (const remote of index) {
-    if (entries.some((entry) => entry.id === remote.id)) continue;
-    entries.push({
-      id: remote.id,
-      name: remote.name || remote.id,
-      tagline: skinShopTagline(remote.id),
-      version: remote.version,
-      size: remote.size,
-      installed: false,
-      selected: savedId === remote.id,
-      applied: false,
-      updateAvailable: false,
-      native: false,
-      remote: { url: remote.url, sha256: remote.sha256 },
-    });
-  }
-  const rank = (entry: SkinShopEntry) => entry.applied ? 0 : entry.selected ? 1 : entry.installed ? 2 : 3;
-  return entries.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-}
-
-function skinShopEntry(id: string): SkinShopEntry | undefined {
-  return skinShopEntries().find((entry) => entry.id === id);
-}
-
-function skinShopPackSize(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function skinShopSubtitle(entry: SkinShopEntry): string {
-  if (entry.tagline) return entry.tagline;
-  if (entry.version) return `${t("skin.shopBundlePackage")} · v${entry.version}`;
-  return t("skin.nativeTagline");
-}
-
-function skinShopCountLabel(count: number): string {
-  return t(count === 1 ? "skin.shopCountOne" : "skin.shopCount", { n: count });
-}
-
-function skinShopStateLabel(entry: SkinShopEntry): string {
-  if (entry.applied) return t("skin.applied");
-  if (entry.selected && !entry.installed) return t("skin.shopMissing");
-  if (entry.native) return t("skin.builtIn");
-  if (entry.installed) return t("skin.installed");
-  return t("skin.remoteState");
-}
-
-/// The real panel component at its natural 360px width. The wrapper clips a
-/// phone-shaped window into it; nothing here is a screenshot or a mock-up.
-function skinShopSample(
-  id: string,
-  page: SkinPreviewPage,
-  mode: "light" | "dark",
-  cls: string,
-): string {
-  const skinId = id === SKIN_SHOP_NATIVE ? null : id;
-  return `<div class="${cls}"><div class="skin-shot-canvas" inert>${renderSkinSample(mode, skinId, true, page)}</div></div>`;
-}
-
-function skinShopPlaceholder(): string {
-  return `<div class="skin-shop-placeholder">${uiIcon("palette")}<span>${escapeHtml(t("skin.previewAfterDownload"))}</span></div>`;
-}
-
-function skinShopVisible(): boolean {
-  return IS_PANEL_FORM
-    && activePanelPage === "skins"
-    && !!document.querySelector("#panel-view-settings:not([hidden]) #skin-shop-root");
-}
-
-function renderSkinShopIfVisible(): void {
-  if (skinShopVisible()) renderSkinShop();
-}
-
-const SKIN_SHOP_FOCUS_ATTRS = [
-  "data-skin-shop-select",
-  "data-skin-shop-download",
-  "data-skin-shop-remove",
-  "data-skin-shop-reset",
-  "data-skin-shop-view",
-  "data-skin-shop-mode",
-  "data-skin-shop-back",
-  "data-skin-shop-open",
-  "data-skin-shop-search",
-  "data-skin-shop-refresh",
-] as const;
-
-function captureSkinShopFocus(root: HTMLElement): { attr: string; value: string } | null {
-  const active = document.activeElement;
-  if (!(active instanceof HTMLElement) || !root.contains(active)) return null;
-  for (const attr of SKIN_SHOP_FOCUS_ATTRS) {
-    if (active.hasAttribute(attr)) return { attr, value: active.getAttribute(attr) ?? "" };
-  }
-  return { attr: "", value: "" };
-}
-
-function restoreSkinShopFocus(
-  root: HTMLElement,
-  saved: { attr: string; value: string } | null,
-): void {
-  if (!saved) return;
-  if (saved.attr) {
-    const target = root.querySelector<HTMLElement>(`[${saved.attr}="${CSS.escape(saved.value)}"]`);
-    if (target && !target.hasAttribute("disabled")) {
-      target.focus({ preventScroll: true });
-      return;
-    }
-  }
-  const back = root.querySelector<HTMLElement>("[data-skin-shop-back]");
-  if (back) {
-    back.focus({ preventScroll: true });
-    return;
-  }
-  const sameCard = saved.value
-    ? root.querySelector<HTMLElement>(`[data-skin-shop-open="${CSS.escape(saved.value)}"]`)
-    : null;
-  const fallback = sameCard ?? root.querySelector<HTMLElement>("[data-skin-shop-search]")
-    ?? root.querySelector<HTMLElement>(".skin-card");
-  fallback?.focus({ preventScroll: true });
-}
-
-function renderSkinShop(): void {
-  const root = document.querySelector<HTMLElement>("#skin-shop-root");
-  if (!root) return;
-  const savedFocus = captureSkinShopFocus(root);
-  const entries = skinShopEntries();
-  if (skinShopSelected) {
-    const entry = entries.find((item) => item.id === skinShopSelected);
-    if (entry) {
-      root.innerHTML = renderSkinShopDetail(entry);
-      if (root.querySelector(".skin-sample[data-ink]")) ensureInkDefs();
-      if (skinShopZoom) {
-        document
-          .querySelector<HTMLElement>("[data-skin-shop-zoom-close]")
-          ?.focus({ preventScroll: true });
-      } else {
-        restoreSkinShopFocus(root, savedFocus);
-      }
-      return;
-    }
-    skinShopSelected = null;
-  }
-  root.innerHTML = renderSkinShopGallery(entries);
-  if (root.querySelector(".skin-sample[data-ink]")) ensureInkDefs();
-  applySkinShopFilter();
-  restoreSkinShopFocus(root, savedFocus);
-}
-
-function renderSkinShopGallery(entries: SkinShopEntry[]): string {
-  const refreshing = !skinIndexSettled() || skinIndexRefreshing();
-  const indexError = remoteIndexErrorClass();
-  const feedback = skinShopFeedback
-    ? `<p class="skin-shop-feedback" role="alert">${escapeHtml(skinShopFeedback)}</p>`
-    : "";
-  const savedId = normalizeSkin(config.skinId);
-  const savedMissing = savedId !== null && !entries.some((entry) => entry.id === savedId && entry.installed);
-  const missing = savedMissing
-    ? `<p class="skin-shop-note">${uiIcon("palette")}<span>${escapeHtml(t("skin.shopMissingNote"))}</span></p>`
-    : "";
-  const note = refreshing
-    ? `<p class="skin-shop-note is-loading">${uiIcon("circleNotch")}<span>${escapeHtml(t("skin.shopLoading"))}</span></p>`
-    : indexError
-      ? `<p class="skin-shop-note">${uiIcon("globe")}<span>${escapeHtml(t("skin.shopOffline"))} · ${escapeHtml(t(`skin.indexError.${indexError}`))}</span></p>`
-      : "";
-  const cards = entries.map((entry) => renderSkinShopCard(entry)).join("");
-  return `<div class="skin-shop-head">
-      <div class="skin-shop-intro"><h2>${escapeHtml(t("skin.market"))}<span class="skin-shop-beta">${escapeHtml(t("skin.experimentalBadge"))}</span></h2><p>${escapeHtml(t("skin.shopDesc"))}</p></div>
-    </div>
-    <p class="skin-shop-experimental" role="note">${uiIcon("info")}<span>${escapeHtml(t("skin.experimentalNote"))}</span></p>
-    <div class="skin-shop-tools">
-      <label class="skin-shop-search">${uiIcon("magnifyingGlass")}<input type="search" spellcheck="false" autocomplete="off" data-skin-shop-search value="${escapeHtml(skinShopSearch)}" placeholder="${escapeHtml(t("skin.shopSearch"))}" aria-label="${escapeHtml(t("skin.shopSearch"))}" /></label>
-      <span id="skin-shop-count" class="skin-shop-count">${escapeHtml(skinShopCountLabel(entries.length))}</span>
-      <button class="skin-shop-refresh" type="button" data-skin-shop-refresh ${refreshing ? "disabled" : ""}>${uiIcon("arrowsClockwise")}<span>${escapeHtml(refreshing ? t("skin.shopLoading") : t("skin.shopRefresh"))}</span></button>
-    </div>
-    ${feedback}${missing}${note}
-    <div class="skin-shop-gallery" id="skin-shop-gallery">${cards}</div>
-    <p class="skin-shop-empty" id="skin-shop-empty" hidden><strong>${escapeHtml(t("skin.shopNoResults", { q: skinShopSearch.trim() }))}</strong></p>`;
-}
-
-function renderSkinShopCard(entry: SkinShopEntry): string {
-  const status = skinShopStateLabel(entry);
-  const subtitle = skinShopSubtitle(entry);
-  const art = entry.installed
-    ? skinShopSample(entry.id, "spend", "light", "skin-card-shot")
-    : `<div class="skin-card-shot is-empty">${skinShopPlaceholder()}</div>`;
-  const badge = entry.applied
-    ? `<span class="skin-card-badge">${escapeHtml(t("skin.inUse"))}</span>`
-    : entry.selected
-      ? `<span class="skin-card-badge">${escapeHtml(t("skin.shopSelected"))}</span>`
-      : "";
-  const updateBadge = entry.updateAvailable
-    ? `<span class="skin-card-badge is-update">${escapeHtml(t("skin.shopUpdateBadge"))}</span>`
-    : "";
-  const chip = entry.applied
-    ? (entry.native ? t("skin.builtIn") : t("skin.installed"))
-    : status;
-  return `<div class="skin-card${entry.applied ? " is-applied" : ""}" role="button" tabindex="0" data-skin-card data-skin-shop-open="${escapeHtml(entry.id)}" data-skin-search="${escapeHtml(`${entry.name} ${entry.tagline} ${entry.id} ${entry.version ?? ""}`)}" aria-label="${escapeHtml(`${t("skin.shopOpen", { name: entry.name })} · ${status}`)}">
-      ${art}${badge}${updateBadge}
-      <div class="skin-card-body">
-        <span class="skin-card-name">${escapeHtml(entry.name)}</span>
-        <span class="skin-card-sub">${escapeHtml(subtitle)}</span>
-        <span class="skin-card-meta"><span class="skin-chip${entry.applied ? " is-applied" : ""}">${escapeHtml(chip)}</span>${entry.version ? `<span class="skin-card-version">v${escapeHtml(entry.version)}</span>` : ""}</span>
-      </div>
-    </div>`;
-}
-
-function renderSkinShopActions(entry: SkinShopEntry): string {
-  const busy = skinDownloading === entry.id;
-  let primary: string;
-  if (entry.native) {
-    primary = `<button class="mini-btn primary" type="button" data-skin-shop-reset ${entry.applied ? "disabled" : ""}>${uiIcon(entry.applied ? "checkCircle" : "arrowCounterClockwise")}<span>${escapeHtml(entry.applied ? t("skin.applied") : t("skin.useNative"))}</span></button>`;
-  } else if (!entry.installed) {
-    primary = `<button class="mini-btn primary" type="button" data-skin-shop-download="${escapeHtml(entry.id)}" ${busy || skinDownloading ? "disabled" : ""}>${busy ? escapeHtml(t("skin.downloading")) : escapeHtml(t("skin.download"))}</button>`;
-  } else {
-    primary = `<button class="mini-btn primary" type="button" data-skin-shop-select="${escapeHtml(entry.id)}" ${entry.applied ? "disabled" : ""}>${uiIcon(entry.applied ? "checkCircle" : "paintBrush")}<span>${escapeHtml(entry.applied ? t("skin.applied") : t("skin.use"))}</span></button>`;
-  }
-  const native = !entry.native && activeSkin()
-    ? `<button class="mini-btn" type="button" data-skin-shop-reset>${uiIcon("arrowCounterClockwise")}<span>${escapeHtml(t("skin.native"))}</span></button>`
-    : "";
-  const update = entry.installed && entry.updateAvailable
-    ? `<button class="mini-btn" type="button" data-skin-shop-download="${escapeHtml(entry.id)}" ${busy || skinDownloading ? "disabled" : ""}>${uiIcon("arrowsClockwise")}<span>${escapeHtml(busy ? t("skin.downloading") : t("skin.shopUpdateBadge"))}</span></button>`
-    : "";
-  const remove = entry.installed && !entry.native
-    ? `<button class="mini-btn" type="button" data-skin-shop-remove="${escapeHtml(entry.id)}" ${entry.applied ? "disabled" : ""}>${escapeHtml(t("skin.remove"))}</button>`
-    : "";
-  return `${primary}${update}${native}${remove}`;
-}
-
-function renderSkinShopMeta(entry: SkinShopEntry): string {
-  const inIndex = remotePackIndex().some((remote) => remote.id === entry.id);
-  const cells = [
-    [t("skin.shopVersion"), entry.version ? `v${entry.version}` : "—"],
-    [t("skin.shopStatus"), skinShopStateLabel(entry)],
-    [t("skin.shopSource"), entry.native ? "Pane" : inIndex ? t("skin.shopOfficial") : t("skin.shopLocal")],
-    ...(entry.size ? [[t("skin.shopSize"), skinShopPackSize(entry.size)]] : []),
-  ];
-  return `<div class="skin-shop-meta">${cells.map(([label, value]) => `<div class="skin-shop-meta-cell"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("")}</div>`;
-}
-
-function renderSkinShopShots(entry: SkinShopEntry): string {
-  if (!entry.installed) {
-    return `<p class="skin-shop-note">${uiIcon("palette")}<span>${escapeHtml(t("skin.previewAfterDownload"))}</span></p>`;
-  }
-  const pages: SkinPreviewPage[] = ["quota", "spend", "settings"];
-  const modes: Array<"light" | "dark"> = skinPreviewMode === "both" ? ["light", "dark"] : [skinPreviewMode];
-  const shots = pages.flatMap((page) => modes.map((mode) => {
-    const label = t("skin.shopShot", {
-      page: t(`skin.page.${page}`),
-      mode: t(mode === "light" ? "skin.light" : "skin.dark"),
-    });
-    return `<div class="skin-shot skin-detail-shot" role="button" tabindex="0" data-skin-shot-page="${page}" data-skin-shot-mode="${mode}" aria-label="${escapeHtml(label)}">
-        <div class="skin-shot-canvas" inert>${renderSkinSample(mode, entry.native ? null : entry.id, true, page)}</div>
-        <span class="skin-shot-caption">${escapeHtml(t(`skin.page.${page}`))} · ${escapeHtml(t(mode === "light" ? "skin.light" : "skin.dark"))}</span>
-      </div>`;
-  })).join("");
-  const modeButtons = (["light", "dark", "both"] as const).map((mode) => `<button class="skin-mode-btn" type="button" data-skin-shop-mode="${mode}" aria-pressed="${skinPreviewMode === mode}">${uiIcon(mode === "light" ? "sun" : mode === "dark" ? "moon" : "columns")}<span>${escapeHtml(t(mode === "light" ? "skin.light" : mode === "dark" ? "skin.dark" : "skin.both"))}</span></button>`).join("");
-  return `<div class="skin-shop-shots-head"><h3>${escapeHtml(t("skin.shopScreenshots"))}</h3><div class="skin-preview-toolbar" role="group" aria-label="${escapeHtml(t("skin.previewMode"))}">${modeButtons}</div></div>
-    <div class="skin-shop-rail">${shots}</div>`;
-}
-
-function renderSkinShopZoom(entry: SkinShopEntry): string {
-  if (!skinShopZoom || skinShopZoom.id !== entry.id) return "";
-  const label = t("skin.shopShot", {
-    page: t(`skin.page.${skinShopZoom.page}`),
-    mode: t(skinShopZoom.mode === "light" ? "skin.light" : "skin.dark"),
-  });
-  return `<div class="skin-zoom-overlay" data-skin-shop-zoom-overlay>
-      <div class="skin-zoom-panel" role="dialog" aria-modal="true" aria-label="${escapeHtml(label)}">
-        <div class="skin-zoom-stage" inert>${renderSkinSample(skinShopZoom.mode, entry.native ? null : entry.id, false, skinShopZoom.page)}</div>
-        <button class="skin-zoom-close" type="button" data-skin-shop-zoom-close aria-label="${escapeHtml(t("settings.close"))}">${uiIcon("x")}</button>
-      </div>
-    </div>`;
-}
-
-function renderSkinShopDetail(entry: SkinShopEntry): string {
-  const art = entry.installed
-    ? skinShopSample(entry.id, "spend", "light", "skin-hero-preview")
-    : `<div class="skin-hero-preview is-empty">${skinShopPlaceholder()}</div>`;
-  const feedback = skinShopFeedback
-    ? `<p class="skin-shop-feedback" role="alert">${escapeHtml(skinShopFeedback)}</p>`
-    : "";
-  return `<div class="skin-shop-detail">
-      <div class="skin-shop-crumbs">
-        <button class="mini-btn skin-back-btn" type="button" data-skin-shop-back>${uiIcon("arrowLeft")}<span>${escapeHtml(t("skin.back"))}</span></button>
-        <span class="skin-crumb-sep" aria-hidden="true">/</span><span>${escapeHtml(t("skin.market"))}</span><span class="skin-crumb-sep" aria-hidden="true">/</span><strong>${escapeHtml(entry.name)}</strong>
-      </div>
-      <div class="skin-shop-hero">
-        <div class="skin-shop-hero-copy">
-          <span class="skin-shop-hero-icon">${uiIcon("palette")}</span>
-          <h2>${escapeHtml(entry.name)}</h2>
-          <p>${escapeHtml(skinShopSubtitle(entry))}</p>
-          <div class="skin-shop-actions">${renderSkinShopActions(entry)}</div>
-          ${feedback}
-        </div>
-        ${art}
-      </div>
-      ${renderSkinShopMeta(entry)}
-      <section class="skin-shop-section">${renderSkinShopShots(entry)}</section>
-      <section class="skin-shop-section">
-        <h3>${escapeHtml(t("skin.shopAbout"))}</h3>
-        <p class="skin-shop-about">${escapeHtml(entry.tagline || `${entry.name} · ${t("skin.shopBundlePackage")}${entry.version ? ` v${entry.version}` : ""}`)}</p>
-      </section>
-      ${renderSkinShopZoom(entry)}
-    </div>`;
-}
-
-function applySkinShopFilter(): void {
-  const query = skinShopSearch.trim().toLowerCase();
-  let visible = 0;
-  document.querySelectorAll<HTMLElement>("[data-skin-card]").forEach((card) => {
-    const hit = !query || (card.dataset.skinSearch ?? "").toLowerCase().includes(query);
-    card.hidden = !hit;
-    if (hit) visible += 1;
-  });
-  const count = document.querySelector<HTMLElement>("#skin-shop-count");
-  if (count) count.textContent = skinShopCountLabel(visible);
-  const empty = document.querySelector<HTMLElement>("#skin-shop-empty");
-  if (empty) {
-    empty.hidden = visible > 0;
-    const label = empty.querySelector("strong");
-    if (label) label.textContent = t("skin.shopNoResults", { q: skinShopSearch.trim() });
-  }
-}
-
-function openSkinShopDetail(id: string): void {
-  const scroller = document.querySelector<HTMLElement>("#panel-scroll");
-  skinShopReturnScroll = scroller?.scrollTop ?? 0;
-  skinShopReturnId = id;
-  skinShopSelected = id;
-  skinShopFeedback = null;
-  skinShopZoom = null;
-  renderSkinShop();
-  scroller?.scrollTo({ top: 0 });
-  document.querySelector<HTMLElement>("[data-skin-shop-back]")?.focus({ preventScroll: true });
-}
-
-function closeSkinShopDetail(): void {
-  const id = skinShopReturnId;
-  const scroll = skinShopReturnScroll;
-  skinShopSelected = null;
-  skinShopZoom = null;
-  renderSkinShop();
-  requestAnimationFrame(() => {
-    const scroller = document.querySelector<HTMLElement>("#panel-scroll");
-    if (scroller) scroller.scrollTop = scroll;
-    if (id) {
-      document
-        .querySelector<HTMLElement>(`[data-skin-shop-open="${CSS.escape(id)}"]`)
-        ?.focus({ preventScroll: true });
-    }
-  });
-}
-
-function handleSkinShopEscape(): boolean {
-  if (!IS_PANEL_FORM) return false;
-  if (skinShopZoom) {
-    const target = `${skinShopZoom.page}:${skinShopZoom.mode}`;
-    skinShopZoom = null;
-    renderSkinShop();
-    focusSkinShopShot(target);
-    return true;
-  }
-  if (skinShopSelected) {
-    closeSkinShopDetail();
-    return true;
-  }
-  return false;
-}
-
-function focusSkinShopShot(target: string): void {
-  requestAnimationFrame(() => {
-    const [page, mode] = target.split(":");
-    document
-      .querySelector<HTMLElement>(`[data-skin-shot-page="${page}"][data-skin-shot-mode="${mode}"]`)
-      ?.focus({ preventScroll: true });
-  });
-}
-
-async function downloadSkinShopEntry(entry: SkinShopEntry): Promise<void> {
-  if (!entry.remote || skinDownloading) return;
-  skinDownloading = entry.id;
-  skinShopFeedback = null;
-  renderSkinShop();
-  try {
-    await invoke("skin_pack_download", { url: entry.remote.url, sha256: entry.remote.sha256 });
-    if (await refreshInstalledPacks()) {
-      if (normalizeSkin(config.skinId) === entry.id) applySkin();
-    } else {
-      skinShopFeedback = t("skin.shopRegistryFailed");
-    }
-    broadcastSkinPackChange();
-  } catch {
-    skinShopFeedback = t("skin.downloadFailed");
-  }
-  skinDownloading = null;
-  renderSkinShop();
-}
-
-async function removeSkinShopEntry(id: string): Promise<void> {
-  skinShopFeedback = null;
-  const wasSelected = normalizeSkin(config.skinId) === id || activeSkin()?.id === id;
-  if (wasSelected) {
-    await selectSkin(null);
-    if (normalizeSkin(config.skinId) === id) {
-      skinShopFeedback = t("skin.saveFailed");
-      renderSkinShop();
-      return;
-    }
-  }
-  try {
-    await invoke("skin_pack_remove", { id });
-    if (!(await refreshInstalledPacks())) skinShopFeedback = t("skin.shopRegistryFailed");
-    broadcastSkinPackChange();
-    if (skinShopSelected === id) skinShopSelected = null;
-  } catch {
-    skinShopFeedback = t("skin.removeFailed");
-  }
-  renderSkinShop();
-}
-
-async function refreshSkinShopIndex(): Promise<void> {
-  if (skinIndexRefreshing()) return;
-  const pending = refreshSkinIndex();
-  renderSkinShop();
-  await pending;
-  renderSkinShopIfVisible();
-}
-
-async function handleSkinShopClick(target: HTMLElement): Promise<void> {
-  const open = target.closest<HTMLElement>("[data-skin-shop-open]")?.dataset.skinShopOpen;
-  if (open) {
-    openSkinShopDetail(open);
-    return;
-  }
-  if (target.closest("[data-skin-shop-back]")) {
-    closeSkinShopDetail();
-    return;
-  }
-  const mode = target.closest<HTMLElement>("[data-skin-shop-mode]")?.dataset.skinShopMode;
-  if (mode === "light" || mode === "dark" || mode === "both") {
-    skinPreviewMode = mode;
-    renderSkinShop();
-    document.querySelector<HTMLElement>(`[data-skin-shop-mode="${mode}"]`)?.focus({ preventScroll: true });
-    return;
-  }
-  const shot = target.closest<HTMLElement>("[data-skin-shot-page]");
-  if (shot && skinShopSelected) {
-    const page = shot.dataset.skinShotPage as SkinPreviewPage;
-    const shotMode = shot.dataset.skinShotMode === "dark" ? "dark" : "light";
-    skinShopZoom = { id: skinShopSelected, page, mode: shotMode };
-    renderSkinShop();
-    return;
-  }
-  if (target.closest("[data-skin-shop-zoom-close]")) {
-    const zoom = skinShopZoom;
-    skinShopZoom = null;
-    renderSkinShop();
-    if (zoom) focusSkinShopShot(`${zoom.page}:${zoom.mode}`);
-    return;
-  }
-  if (target.matches("[data-skin-shop-zoom-overlay]")) {
-    const zoom = skinShopZoom;
-    skinShopZoom = null;
-    renderSkinShop();
-    if (zoom) focusSkinShopShot(`${zoom.page}:${zoom.mode}`);
-    return;
-  }
-  if (target.closest("[data-skin-shop-refresh]")) {
-    void refreshSkinShopIndex();
-    return;
-  }
-  const select = target.closest<HTMLElement>("[data-skin-shop-select]")?.dataset.skinShopSelect;
-  if (select) {
-    await selectSkin(select);
-    return;
-  }
-  if (target.closest("[data-skin-shop-reset]")) {
-    await selectSkin(null);
-    return;
-  }
-  const download = target.closest<HTMLElement>("[data-skin-shop-download]")?.dataset.skinShopDownload;
-  if (download) {
-    const entry = skinShopEntry(download);
-    if (entry) await downloadSkinShopEntry(entry);
-    return;
-  }
-  const remove = target.closest<HTMLElement>("[data-skin-shop-remove]")?.dataset.skinShopRemove;
-  if (remove) {
-    await removeSkinShopEntry(remove);
-  }
-}
-
-function handleSkinShopInput(target: HTMLInputElement): boolean {
-  if (!target.matches("[data-skin-shop-search]")) return false;
-  skinShopSearch = target.value;
-  applySkinShopFilter();
-  return true;
-}
-
-function handleSkinShopKeydown(event: KeyboardEvent): boolean {
-  if (!IS_PANEL_FORM) return false;
-  if (skinShopZoom && event.key === "Tab") {
-    event.preventDefault();
-    document.querySelector<HTMLElement>("[data-skin-shop-zoom-close]")?.focus();
-    return true;
-  }
-  if (event.key !== "Enter" && event.key !== " ") return false;
-  const card = (event.target as HTMLElement).closest<HTMLElement>("[data-skin-shop-open]");
-  if (card) {
-    event.preventDefault();
-    openSkinShopDetail(card.dataset.skinShopOpen!);
-    return true;
-  }
-  const shot = (event.target as HTMLElement).closest<HTMLElement>("[data-skin-shot-page]");
-  if (shot && skinShopSelected) {
-    event.preventDefault();
-    const page = shot.dataset.skinShotPage as SkinPreviewPage;
-    skinShopZoom = { id: skinShopSelected, page, mode: shot.dataset.skinShotMode === "dark" ? "dark" : "light" };
-    renderSkinShop();
-    return true;
-  }
-  return false;
-}
-
 /// Footer registry of providers deleted from Customize — the one-line way
 /// back that keeps a mis-click from being permanent.
 function removedProvidersHtml(): string {
@@ -14402,8 +13600,8 @@ function renderGroupedCards(): string {
     ? `<div class="setup-banner"><span>${escapeHtml(t("board.setupBanner"))}</span><button class="mini-btn" type="button" data-board-setup-cta>${escapeHtml(t("board.setupCta"))}</button></div>`
     : "";
   const fold = unconfigured.length
-    ? `<div class="card-group-head unconfigured-fold-head" data-unconfigured-toggle role="button" tabindex="0">
-        <span class="card-group-chevron">${unconfiguredFoldOpen ? "⌄" : "›"}</span>
+    ? `<div class="card-group-head unconfigured-fold-head" data-unconfigured-toggle role="button" tabindex="0" aria-expanded="${unconfiguredFoldOpen}">
+        <span class="card-group-chevron" aria-hidden="true"></span>
         <span class="card-group-name">${escapeHtml(t("board.unconfigured"))}</span>
         <span class="card-group-count">${unconfigured.length}</span>
       </div>` +
@@ -14487,10 +13685,9 @@ function renderCategoryCards(snaps: Snapshot[], groups: CardGroup[]): string {
   for (const g of groups) {
     const members = byGroup.get(g.id) ?? [];
     if (members.length === 0) continue;
-    const chevron = g.collapsed ? "›" : "⌄";
     sections.push(
-      `<div class="card-group-head" data-group-toggle="${escapeHtml(g.id)}" role="button" tabindex="0">
-        <span class="card-group-chevron">${chevron}</span>
+      `<div class="card-group-head" data-group-toggle="${escapeHtml(g.id)}" role="button" tabindex="0" aria-expanded="${!g.collapsed}">
+        <span class="card-group-chevron" aria-hidden="true"></span>
         <span class="card-group-name">${escapeHtml(g.name)}</span>
         <span class="card-group-count">${members.length}</span>
         <button class="card-group-remove" data-group-remove="${escapeHtml(g.id)}" title="${escapeHtml(t("customize.groupDeleteTip"))}" aria-label="${escapeHtml(t("customize.groupDelete"))}">${uiIcon("x")}</button>
@@ -14514,6 +13711,9 @@ function renderDashboard(): void {
   // top — a violent jump when switching an account near the bottom. Keep the
   // scroll and the focused tab across the rebuild.
   const scrollTop = el.scrollTop;
+  const groupBarScroll = el.querySelector<HTMLElement>(".overview-group-tabs")?.scrollLeft ?? 0;
+  const focusedGroup = document.activeElement instanceof HTMLElement &&
+    document.activeElement.matches("[data-overview-group], [data-overview-group-all]");
   const focusedTab =
     document.activeElement instanceof HTMLElement && document.activeElement.dataset.cardAccount
       ? document.activeElement.dataset.cardAccount
@@ -14525,8 +13725,12 @@ function renderDashboard(): void {
     renderQuotaOverview() +
     renderGroupedCards() +
     (rtkSetupOpen ? renderRtkSetup() : "");
-  decorateInkSkin(el as HTMLElement);
   el.scrollTop = scrollTop;
+  const groupBar = el.querySelector<HTMLElement>(".overview-group-tabs");
+  if (groupBar) {
+    groupBar.scrollLeft = groupBarScroll;
+    if (focusedGroup) groupBar.querySelector<HTMLElement>(".tab.active")?.focus({ preventScroll: true });
+  }
   if (focusedTab) {
     el.querySelector<HTMLElement>(`[data-card-account="${CSS.escape(focusedTab)}"]`)?.focus({ preventScroll: true });
   }
@@ -20093,17 +19297,19 @@ function applyLocale(): void {
   // switch retranslates them (static [data-i18n] is already handled above).
   if (IS_PANEL_FORM && authViewActive) renderAuthCenter();
   if (IS_PANEL_FORM) renderStatsPage();
-  if (IS_PANEL_FORM) renderSkinShopIfVisible();
   populatePinnedOptions();
   renderBuildInfo();
+  renderUpdateProgress();
+  aboutUpdateSync?.();
 }
 
 async function loadStartupPreferences(): Promise<Config> {
   const [settings, sys] = await Promise.all([
-    invoke<Config>("get_config"),
+    invoke<Config & { fixedWakeShortcut?: string }>("get_config"),
     invoke<string>("system_ui_locale").catch(() => null),
   ]);
   if (sys != null) setSystemLocale(sys === "zh" || sys === "ru" ? sys : "en");
+  fixedWakeShortcut = settings.fixedWakeShortcut;
   return settings;
 }
 
@@ -20113,16 +19319,8 @@ async function initSettings(): Promise<void> {
     config.configVersion = CONFIG_VERSION;
     void patchConfig({ configVersion: CONFIG_VERSION }).catch(() => {});
   }
-  if (config.skinId === undefined) {
-    const legacy = readSkin(window.localStorage);
-    try { await patchConfig({ skinId: legacy }); } catch { config.skinId = legacy; }
-  } else config.skinId = normalizeSkin(config.skinId);
-  // Keep the first-paint and intro gate behind local pack CSS (fonts!), never
-  // the network index: a saved pack skin must be styled before it is shown.
-  if (config.skinId) await installedSkinLoad;
   applyAppearance();
   applyReduceMotion();
-  applySkin();
   config.localShortcuts = config.localShortcuts ?? {};
   ensureShortcutBindings();
   config.locale = normalizeLocalePref(config.locale);
@@ -20265,7 +19463,6 @@ async function initSettings(): Promise<void> {
     });
   }
 
-  applySkin();
 
   const catFull = document.querySelector<HTMLInputElement>("#overview-cat-full")!;
   catFull.checked = config.overviewCatFull === true;
@@ -20317,7 +19514,6 @@ async function initSettings(): Promise<void> {
       },
       families: key === "uiFont" ? latinFontFamilies : settingsFontFamilies,
       label: t,
-      chevron: uiIcon("caretDown"),
       position: (menu, anchor) => {
         const rect = anchor.getBoundingClientRect();
         menu.style.width = `${Math.max(scaledUiRect(rect).width, 220)}px`;
@@ -20540,10 +19736,12 @@ async function resetAllSettings(): Promise<void> {
   } catch {
     // Dev builds skip autostart; the preference is still saved below.
   }
-  try {
-    await invoke("set_shortcut", { shortcut: "" });
-  } catch {
-    // Invalid leftover shortcut shouldn't block the rest of the reset.
+  if (!fixedWakeShortcut) {
+    try {
+      await invoke("set_shortcut", { shortcut: "" });
+    } catch {
+      // Invalid leftover shortcut shouldn't block the rest of the reset.
+    }
   }
   await patchConfig({
     refreshMinutes: 5,
@@ -20567,9 +19765,10 @@ async function resetAllSettings(): Promise<void> {
     timeFormat: "auto",
     layout: null,
     appearance: "dark",
+    colorPalette: "default",
     density: "compact",
     glassEffects: true,
-    shortcut: "",
+    ...(fixedWakeShortcut ? {} : { shortcut: "" }),
     categoryShortcut: "Shift+1",
     localShortcuts: {},
     shortcutBindings: {},
@@ -21046,22 +20245,19 @@ async function panelCheckForUpdate(btn: HTMLButtonElement): Promise<void> {
   btn.disabled = true;
   setText(t("update.check"));
   try {
-    // Same command the footer's update entry uses; a hit goes through the
-    // existing prompt + install_update chain.
     const v = await invoke<string | null>("check_update");
     if (v) {
       updateVersion = v;
       syncPanelNavBadge();
       aboutUpdateSync?.();
-      maybePromptUpdate(v, true);
-      setText(t("update.to", { version: v }));
+      renderBuildInfo();
     } else {
       setText(t("settings.updateLatest"));
     }
   } catch (err) {
     setText(t("footer.updateFailed", { err: String(err) }));
   } finally {
-    btn.disabled = false;
+    btn.disabled = updateBusy();
     window.setTimeout(() => {
       if (!updateVersion) setText(t("settings.checkUpdate"));
     }, 2600);
@@ -21073,7 +20269,6 @@ async function panelCheckForUpdate(btn: HTMLButtonElement): Promise<void> {
 /// icon, label for the hover tip, and one-line description for the header.
 const PANEL_PAGES: ReadonlyArray<readonly [string, string, string, string, UiIconName]> = [
   ["general", "st-general", "settings.tabGeneral", "panel.desc.general", "gear"],
-  ["skins", "st-skins", "settings.tabSkins", "panel.desc.skins", "palette"],
   ["usage", "st-keyvault", "settings.tabUsage", "panel.desc.usage", "key"],
   ["stats", "st-stats", "settings.tabStats", "panel.desc.stats", "chart"],
   ["shortcuts", "st-shortcuts", "settings.tabShortcuts", "panel.desc.shortcuts", "keyboard"],
@@ -21106,7 +20301,7 @@ const panelPageMeta = (id: string) =>
 /// Owner-approved 4 groups (#58-07): General / Data / Network & privacy /
 /// About. The rail keeps one group open by default; expansion is remembered.
 const PANEL_GROUPS: ReadonlyArray<readonly [string, string, readonly string[]]> = [
-  ["general", "settings.group.general", ["general", "skins", "shortcuts", "notifications"]],
+  ["general", "settings.group.general", ["general", "shortcuts", "notifications"]],
   ["data", "settings.group.data", ["usage", "stats"]],
   ["network", "settings.group.network", ["network", "privacy"]],
   ["about", "settings.group.about", ["about"]],
@@ -21179,13 +20374,6 @@ function makePanelNavButton(
   buttonLabel.dataset.i18n = labelKey;
   buttonLabel.textContent = t(labelKey);
   button.append(buttonLabel);
-  if (id === "skins") {
-    const beta = document.createElement("span");
-    beta.className = "panel-nav-badge";
-    beta.dataset.i18n = "skin.experimentalBadge";
-    beta.textContent = t("skin.experimentalBadge");
-    button.append(beta);
-  }
   if (id === "about") {
     const dot = document.createElement("span");
     dot.id = "panel-update-dot";
@@ -21220,12 +20408,7 @@ function makePanelNavButton(
 /// Page switching only hides blocks — every control stays mounted so its
 /// wiring never re-runs. Also keeps the rail's active pill in sync.
 function activatePanelPage(pageId: string): void {
-  const previousPage = activePanelPage;
   activePanelPage = pageId;
-  if (pageId === "skins" && previousPage !== "skins") {
-    skinShopSelected = null;
-    skinShopZoom = null;
-  }
   for (const [id, blockId] of PANEL_PAGES) {
     const block = document.querySelector<HTMLElement>(`#${blockId}`);
     if (block) block.hidden = id !== pageId;
@@ -21243,7 +20426,6 @@ function activatePanelPage(pageId: string): void {
     if (!statsLoaded && !statsLoading) void loadStatsData();
     else renderStatsPage();
   }
-  if (pageId === "skins") renderSkinShop();
   if (pageId === "usage") syncSkeyAz();
   document.querySelectorAll<HTMLElement>("#panel-nav [data-nav-section]").forEach((section) => {
     section
@@ -21548,7 +20730,8 @@ function buildPanelShell(): void {
   const scroll = document.createElement("div");
   scroll.id = "panel-scroll";
   scroll.className = "set-shell__scroll";
-  main.append(head, scroll);
+  main.append(head, mountUpdateProgress(), scroll);
+  renderUpdateProgress();
 
   // Two switchable views share the scroll area (M3): settings and the auth
   // center. setPanelView toggles them and retitles the header.
@@ -21589,20 +20772,6 @@ function buildPanelShell(): void {
   const toolsSettings = panelBlock("st-general-tools", "settings.groupSetupTools");
   const backupSettings = panelBlock("st-general-backup", "settings.backup");
   const generalCard = appearance.body;
-  const skinsSection = document.createElement("section");
-  skinsSection.id = "st-skins";
-  skinsSection.className = "st-block skin-shop";
-  skinsSection.hidden = true;
-  skinsSection.innerHTML = `<div id="skin-shop-root"></div>`;
-  skinsSection.addEventListener("click", (event) => {
-    void handleSkinShopClick(event.target as HTMLElement);
-  });
-  skinsSection.addEventListener("input", (event) => {
-    handleSkinShopInput(event.target as HTMLInputElement);
-  });
-  skinsSection.addEventListener("keydown", (event) => {
-    handleSkinShopKeydown(event);
-  });
   const adoptControl = (
     controlId: string,
     labelKey: string,
@@ -21641,13 +20810,41 @@ function buildPanelShell(): void {
   };
   adoptControl("locale", "settings.language", "settings.desc.language");
   adoptControl("appearance", "settings.appearance", "settings.desc.appearance");
-  const skinsEntry = document.createElement("button");
-  skinsEntry.type = "button";
-  skinsEntry.className = "mini-btn";
-  skinsEntry.dataset.i18n = "settings.openSkins";
-  skinsEntry.textContent = t("settings.openSkins");
-  skinsEntry.addEventListener("click", () => activatePanelPage("skins"));
-  const skinsRow = panelRowDesc("settings.backgroundSkins", "settings.desc.backgroundSkins", skinsEntry);
+  const colorPalette = document.createElement("select");
+  colorPalette.id = "color-palette";
+  colorPalette.dataset.i18nAria = "settings.colorPalette";
+  colorPalette.setAttribute("aria-describedby", "color-palette-hint");
+  for (const [value, label] of COLOR_PALETTES) {
+    const option = document.createElement("option");
+    option.value = value;
+    const swatches = document.createElement("span");
+    swatches.className = "palette-option-swatches";
+    swatches.dataset.paletteSample = value;
+    swatches.setAttribute("aria-hidden", "true");
+    for (const role of ["paper", "rail", "control", "seal"]) {
+      const dot = document.createElement("span");
+      dot.className = "palette-option-dot";
+      dot.style.setProperty("--sw", `var(--palette-${role})`);
+      swatches.append(dot);
+    }
+    const name = document.createElement("span");
+    name.dataset.i18n = label;
+    name.textContent = t(label);
+    option.append(swatches, name);
+    colorPalette.append(option);
+  }
+  colorPalette.value = normalizeColorPalette(config.colorPalette);
+  colorPalette.addEventListener("change", () => {
+    const palette = normalizeColorPalette(colorPalette.value);
+    const save = patchConfig({ colorPalette: palette });
+    applyColorPalette();
+    void save.then(() => {
+      if (config.colorPalette === palette) return emit("color-palette-changed", palette);
+    }).catch(() => {});
+  });
+  const paletteRow = panelRowDesc("settings.colorPalette", "settings.colorPaletteHint", colorPalette);
+  const paletteHint = paletteRow.querySelector<HTMLElement>(".set-row__desc");
+  if (paletteHint) paletteHint.id = "color-palette-hint";
   const wallpaperActions = document.createElement("div");
   wallpaperActions.className = "wallpaper-actions";
   const chooseImage = document.createElement("button");
@@ -21681,8 +20878,8 @@ function buildPanelShell(): void {
   wallpaperActions.append(chooseImage, removeImage);
   const wallpaperRow = panelRowDesc("settings.wallpaper", "settings.wallpaperHint", wallpaperActions);
   const appearanceRow = document.querySelector<HTMLElement>("#appearance")?.closest(".set-row");
-  if (appearanceRow) appearanceRow.after(wallpaperRow, skinsRow);
-  else generalCard.append(wallpaperRow, skinsRow);
+  if (appearanceRow) appearanceRow.after(paletteRow, wallpaperRow);
+  else generalCard.append(paletteRow, wallpaperRow);
   const accentRow = panelRowDesc(
     "settings.accent",
     "settings.desc.accent",
@@ -21693,7 +20890,7 @@ function buildPanelShell(): void {
       void patchConfig({ accentColor: config.accentColor }).catch(() => {});
     }),
   );
-  skinsRow.after(accentRow);
+  wallpaperRow.after(accentRow);
   const sidebarMode = document.createElement("select");
   sidebarMode.id = "panel-sidebar-mode";
   sidebarMode.setAttribute("aria-label", t("settings.sidebarMode"));
@@ -22143,7 +21340,7 @@ function buildPanelShell(): void {
     appearance.section, typography.section, accessibility.section, windowSettings.section,
     usageSettings.section, toolsSettings.section, backupSettings.section,
   );
-  settingsView.append(generalPage, skinsSection);
+  settingsView.append(generalPage);
 
   // --- Keys page: provider credentials + the MCP/search vault ------------
   // Two cards under one page id so the tab toggle keeps working: the
@@ -22311,12 +21508,10 @@ function buildPanelShell(): void {
   const syncAboutUpdate = (): void => {
     const ready = Boolean(updateVersion);
     checkBtn.classList.toggle("update-ready", ready);
-    checkBtn.disabled = updatePushing;
-    checkText.textContent = updatePushing
-      ? t("update.installing")
-      : ready
-        ? t("settings.updateTo", { version: updateVersion ?? "" })
-        : t("settings.checkUpdate");
+    checkBtn.disabled = updateBusy();
+    checkText.textContent = ready
+      ? t("settings.updateTo", { version: updateVersion ?? "" })
+      : t("settings.checkUpdate");
     checkText.dataset.i18n = "";
     updateLine.hidden = !ready;
     if (ready) {
@@ -22329,7 +21524,7 @@ function buildPanelShell(): void {
   };
   checkBtn.addEventListener("click", () => {
     if (updateVersion) {
-      maybePromptUpdate(updateVersion, true);
+      startUpdate();
       return;
     }
     void panelCheckForUpdate(checkBtn);
@@ -22512,7 +21707,13 @@ function rebuildSettingsSearchIndex(): void {
         ?? row.querySelector<HTMLElement>("label")?.textContent?.trim()
         ?? "";
       const anchor = row.dataset.settingAnchor;
-      if (page && anchor && label) entries.push({ anchor, label, section: sectionTitle, page });
+      if (page && anchor && label) {
+        const details = Array.from(
+          row.querySelectorAll(".set-row__desc, select option"),
+          (element) => element.textContent?.trim() ?? "",
+        ).filter(Boolean);
+        entries.push({ anchor, label, section: sectionTitle, page, details });
+      }
     });
   });
   settingsSearchIndex = entries;
@@ -22589,6 +21790,7 @@ function setupPanelSearch(): void {
   };
   input.addEventListener("input", filter);
   input.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
       input.value = "";
@@ -22846,14 +22048,6 @@ function applyPanelIntent(): void {
     if (intent.login) openAuthLoginDialog(intent.family);
   } else {
     setPanelView("settings");
-    if (intent.page === "skins") {
-      skinShopSelected = null;
-      skinShopZoom = null;
-      skinShopSearch = "";
-      skinShopFeedback = null;
-      activatePanelPage("skins");
-      return;
-    }
     document.querySelector<HTMLButtonElement>('#panel-nav [data-settings-tab="usage"]')?.click();
     const revision = panelNavigationRevision;
     if (!intent.family) return;
@@ -24045,15 +23239,12 @@ let splashTimer: number | undefined;
 /// True between playSplash() and hideSplash() — the first-run tour gate.
 let splashOn = false;
 let splashTl: ReturnType<typeof gsap.timeline> | undefined;
-let stopThemeStartup: (() => void) | undefined;
 let markConfigLoaded: () => void = () => {};
 const configLoaded = new Promise<void>((resolve) => {
   markConfigLoaded = resolve;
 });
 
 function hideSplash(): void {
-  stopThemeStartup?.();
-  stopThemeStartup = undefined;
   window.clearTimeout(splashTimer);
   splashTl?.pause();
   splashOn = false;
@@ -24069,23 +23260,6 @@ function splashPlaying(): boolean {
 }
 
 function playSplash(): void {
-  const skin = activeSkin();
-  if (skin) {
-    // Build the pack intro before dismissing the native splash: when a pack's
-    // sequence cannot start, playThemeStartup returns undefined and the
-    // existing splash stays on screen — startup never stalls on the skin.
-    const stop = playThemeStartup(skin.id, reduceMotion(), {
-      name: skin.name,
-      tagline: `v${skin.version}`,
-      skip: t("splash.skipHint"),
-      aria: t("theme.introAria", { theme: skin.name }),
-    });
-    if (stop) {
-      hideSplash();
-      stopThemeStartup = stop;
-      return;
-    }
-  }
   const splash = document.querySelector<HTMLElement>("#splash");
   if (!splash) return;
   splashOn = true;
@@ -24196,25 +23370,6 @@ window.addEventListener("DOMContentLoaded", () => {
   const appLogo = document.querySelector<HTMLElement>("#app-logo")!;
   appLogo.innerHTML = `<img src="${paneLogo}" alt="Pane" />`;
   document.querySelector("#splash")?.addEventListener("click", hideSplash);
-  document.querySelector<HTMLElement>("#skin-btn")!.innerHTML = uiIcon("palette", t("skin.market"));
-  activeSkin();
-  applySkin();
-  // Installed resource-pack skins arrive async (Rust reads + inlines their
-  // CSS); re-apply once the registry settles so a saved pack skin lights up
-  // after first paint, and the workshop lists them.
-  installedSkinLoad = refreshInstalledPacks().then((ok) => {
-    if (ok) {
-      applySkin();
-      requestRender();
-    } else {
-      skinShopFeedback = t("skin.shopRegistryFailed");
-    }
-    renderSkinShopIfVisible();
-  });
-  void Promise.all([installedSkinLoad, refreshSkinIndex()]).then(() => {
-    migrateSkinFromIndex();
-    renderSkinShopIfVisible();
-  });
   // WorkBuddy's web-session block renders inside the Customize drawer.
   void refreshWorkbuddyWebStatus().then(() => {
     if (customizeOpen) renderDrawerBody();
@@ -24337,7 +23492,6 @@ window.addEventListener("DOMContentLoaded", () => {
       // must not double as "close the panel" / "hide the window".
       if (e.isComposing || e.keyCode === 229) return;
       if (document.querySelector("[data-provider-help-host]")) return;
-      if (handleSkinShopEscape()) return;
       // The RTK panel is a modal rendered inside the board markup; its Escape
       // used to work only while focus sat inside the provider rail, so a user
       // who tabbed to the dialog's own button could not close it.
@@ -24424,27 +23578,10 @@ async function openSettingsPanel(): Promise<void> {
   }
 }
 
-/// Open the standalone panel on the skin workshop. The intent doubles as the
-/// cross-window message when the panel is already open on another page.
-async function openSkinShopPanel(): Promise<void> {
-  await patchConfig(
-    { panelIntent: { view: "settings", page: "skins", at: Date.now() } },
-  ).catch(() => {});
-  try {
-    await invoke("open_panel_window");
-  } catch (err) {
-    settingsToast(t("settings.panelOpenFailed", { err: String(err) }), true);
-  }
-}
-document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
-  playSkinTransition(activeSkin()?.id ?? null, event.currentTarget as HTMLElement, {
-    reduced: reduceMotion(),
-    apply: () => {
-      setDrawer(false);
-      void openSettingsPanel();
-    },
+  document.querySelector("#settings-btn")!.addEventListener("click", () => {
+    setDrawer(false);
+    void openSettingsPanel();
   });
-});
   document.addEventListener("click", (event) => {
     const target = event.target as HTMLElement;
     const serviceToggle = target.closest<HTMLButtonElement>("[data-provider-settings-toggle]");
@@ -24468,15 +23605,6 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
   });
   document.querySelector("#customize-btn")!.addEventListener("click", () => {
     setDrawer(!customizeOpen);
-  });
-  document.querySelector("#skin-btn")!.addEventListener("click", (event) => {
-    playSkinTransition(activeSkin()?.id ?? null, event.currentTarget as HTMLElement, {
-      reduced: reduceMotion(),
-      apply: () => {
-        setDrawer(false);
-        void openSkinShopPanel();
-      },
-    });
   });
   const drawerBody = document.querySelector<HTMLElement>("#drawer-body")!;
   drawerBody.addEventListener("click", (e) => {
@@ -24595,11 +23723,9 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
       requestRender();
       return;
     }
-    // Open the update confirmation; installation starts from its action.
     const pushBtn = (e.target as Element).closest<HTMLElement>("[data-update-push]");
     if (pushBtn) {
-      if (updatePushing) return;
-      if (updateVersion) maybePromptUpdate(updateVersion, true);
+      if (updateVersion) startUpdate();
       return;
     }
   });
@@ -24963,9 +24089,13 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
       if (next === "5h" || next === "week" || next === "month") switchOverviewTab(next);
       return;
     }
-    const ovCatMore = target.closest<HTMLElement>("[data-overview-cat-more]");
-    if (ovCatMore) {
-      openGroupManagementPanel();
+    const groupFilter = target.closest<HTMLElement>("[data-overview-group], [data-overview-group-all]");
+    if (groupFilter) {
+      const groupId = groupFilter.dataset.overviewGroup ?? null;
+      if (overviewGroup !== groupId) {
+        overviewGroup = groupId;
+        requestRender();
+      }
       return;
     }
     const ovStyle = target.closest<HTMLElement>("[data-overview-style]");
@@ -25240,16 +24370,13 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
     renderBuildInfo();
   });
 
-  // Byte progress for the push indicator: the green ring fills as chunks
-  // arrive; a card re-render reads the same module state.
-  void listen<{ chunk: number; total: number | null }>("update-progress", (e) => {
-    if (!updatePushing) return;
-    updateSeen += e.payload.chunk;
-    updatePct = e.payload.total
-      ? Math.min(100, Math.round((updateSeen / e.payload.total) * 100))
-      : null;
-    syncPushProgress();
-  });
+  if (!IS_PANEL_FORM) document.querySelector(".main-col")?.prepend(mountUpdateProgress());
+  void listen<UpdateProgress>("update-progress", (event) => {
+    applyUpdateProgress(event.payload);
+  }).then(async () => {
+    const progress = await invoke<UpdateProgress | null>("update_progress");
+    if (progress && updateProgress === null) applyUpdateProgress(progress);
+  }).catch(console.error);
 
   // Replay requested from the settings panel window: the backend surfaced
   // the popover and routed the request here.
@@ -25274,6 +24401,12 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
   // and re-apply (self-writes are filtered inside).
   void listen("config-updated", () => {
     void reloadConfigFromBackend();
+  });
+  void listen<ColorPalette>("color-palette-changed", (event) => {
+    if (!IS_PANEL_FORM) {
+      config.colorPalette = normalizeColorPalette(event.payload);
+      applyColorPalette();
+    }
   });
 
   // Account lists are backend state, not config: a rename/add/archive in the

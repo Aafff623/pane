@@ -19,75 +19,6 @@ function mainFns(...names) {
   return ts.transpile(code, { target: ts.ScriptTarget.ES2020 });
 }
 
-const SAMPLE_FNS = [
-  "renderSpendSkinSampleBody",
-  "renderQuotaSkinSampleBody",
-  "renderSettingsSkinSampleBody",
-  "renderSkinSample",
-];
-
-function sampleContext() {
-  const context = vm.createContext({
-    t: (key) => key,
-    escapeHtml: (value) => String(value),
-    uiIcon: () => '<svg class="ui-icon"></svg>',
-    renderMetric: (metric) =>
-      `<div class="metric" data-used="${metric.used_percent}"><div class="bar"><div class="fill${metric.used_percent >= 90 ? " low" : ""}"></div></div><span class="left-val">${metric.used_percent}%</span></div>`,
-    TAU: Math.PI * 2,
-    sectorPath: () => "M0 0",
-    spendColor: () => "#123456",
-    Date,
-    Math,
-  });
-  vm.runInContext(mainFns(...SAMPLE_FNS), context);
-  return context;
-}
-
-test("workshop samples render quota, spend and settings for any pack under its own data-skin", () => {
-  const ctx = sampleContext();
-
-  const quota = ctx.renderSkinSample("light", "comic-pixel");
-  assert.match(quota, /class="skin-sample" data-skin="comic-pixel"/);
-  assert.match(quota, /card-account-tabs/);
-  assert.match(quota, /card-account-tab/);
-  // The low-quota warning state comes from a real 93% reading, not a class.
-  assert.match(quota, /data-used="32"/);
-  assert.match(quota, /data-used="93"/);
-  assert.match(quota, /class="fill low"/);
-
-  const settings = ctx.renderSkinSample("dark", "comic-pixel", false, "settings");
-  assert.match(settings, /data-skin="comic-pixel"/);
-  assert.match(settings, /<select /);
-  assert.equal((settings.match(/class="toggle"/g) ?? []).length, 2, "both self-drawn switches must be shown");
-  assert.equal((settings.match(/type="checkbox"/g) ?? []).length, 2);
-  assert.match(settings, /data-theme="dark"/);
-
-  const spend = ctx.renderSkinSample("light", "comic-pixel", false, "spend");
-  assert.match(spend, /total-spend/);
-  assert.match(spend, /data-skin="comic-pixel"/);
-
-  // The same renderer serves every pack: the sample carries the requested id
-  // and never leaks another skin's scope into it.
-  const other = ctx.renderSkinSample("light", "signal");
-  const scopes = [...other.matchAll(/class="skin-sample" data-skin="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(scopes, ["signal"]);
-  assert.ok(!other.includes('data-skin="comic-pixel"'));
-
-  // Compact gallery thumbnails stay on the spend card.
-  const thumb = ctx.renderSkinSample("light", "comic-pixel", true);
-  assert.match(thumb, /total-spend/);
-  assert.ok(!thumb.includes("card-account-tabs"), "thumbnails are not the quota page");
-});
-
-test("workshop samples only use fixed demo data, never live stores", () => {
-  const source = mainFns(...SAMPLE_FNS);
-  const live = ["lastSnapshots", "accountsCache", "lastSpend", "lastSpendHistory", "lastSpendDaily", "spendHistory", "invoke("];
-  const leaks = live.filter((name) => source.includes(name));
-  assert.deepEqual(leaks, [], "a sample must not read live usage/account data");
-  // The only literal provider rows are in the quota page; they are fixed.
-  assert.match(source, /used: 93/);
-});
-
 test("low quota sample value really maps to the warning tier", () => {
   const context = vm.createContext({});
   vm.runInContext(mainFns("usageHeatTone"), context);
@@ -294,14 +225,4 @@ test("playThemeStartup routes comic-pixel through the pack sequence and can fall
   const themeSource = readFileSync(new URL("../src/themeStartup.ts", import.meta.url), "utf8");
   assert.match(themeSource, /if \(hasComicStartup\(skin\)\)/);
   assert.match(themeSource, /return undefined;/, "a failed override must let the native splash stay");
-});
-
-// ---------------------------------------------------------------------------
-// Share PNG: the export already runs after fonts settle and carries the pack.
-// ---------------------------------------------------------------------------
-
-test("share export waits for fonts and embeds only the applied pack", () => {
-  assert.match(mainSource, /await document\.fonts\.ready;/);
-  assert.match(mainSource, /owner\.dataset\.skinPack !== snapshotPack\) continue;/);
-  assert.match(mainSource, /data-skin="\$\{root\.dataset\.skin/);
 });

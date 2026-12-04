@@ -13,7 +13,7 @@ const names = ['cardMetricRows', 'isCoreQuotaMetric', 'isDerivedCeilingDetail', 
 const functions = ast.statements.filter((node) => ts.isFunctionDeclaration(node) && names.includes(node.name?.text));
 assert.equal(functions.length, names.length);
 const context = vm.createContext({
-  TREND_KEY: '__trend__', MAXED_PCT: 99.5, METRIC_POOLS: {},
+  TREND_KEY: '__trend__', WORKSPACE_SPENDING_LIMIT: 'Workspace spending limit', MAXED_PCT: 99.5, METRIC_POOLS: {},
   OVERVIEW_PRIMARY_LABEL: {}, OVERVIEW_KEEP_BINDING: new Set(), overviewTab: 'week',
   providerFamily: (id) => id.split('@')[0],
   is5hPeriod: () => false, is5hLabel: () => false,
@@ -42,6 +42,21 @@ test('empty-layout fallback respects explicitly hidden metrics', () => {
   assert.deepEqual(plain(context.cardMetricRows(layout({ hidden: metrics.map((m) => m.label) }), metrics)), {
     always: [], onDemand: [],
   });
+});
+
+test('existing Enterprise cards show the spending limit above the trend', () => {
+  const limit = 'Workspace spending limit';
+  const trend = '__trend__';
+  const saved = layout({ metricOrder: [trend, limit, 'Extra credits'] });
+  const rows = [{ label: limit }, { label: 'Extra credits' }];
+  assert.deepEqual(plain(context.cardMetricRows(saved, rows)).always, [limit, trend, 'Extra credits']);
+  assert.deepEqual(saved.metricOrder, [trend, limit, 'Extra credits']);
+  assert.deepEqual(plain(context.cardMetricRows(saved, [{ label: 'Extra credits' }])).always, [trend, 'Extra credits']);
+  assert.deepEqual(plain(context.cardMetricRows({ ...saved, hidden: [limit] }, rows)).always, [trend, 'Extra credits']);
+  assert.deepEqual(
+    plain(context.cardMetricRows(layout({ metricOrder: [trend, limit], onDemand: [limit] }), [{ label: limit }])),
+    { always: [limit], onDemand: [trend] },
+  );
 });
 
 test('historical derived ceiling stays visible in overview without exhausting live provider', () => {

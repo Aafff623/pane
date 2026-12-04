@@ -127,6 +127,8 @@ html.i18n-boot #boot-fallback {
      badges, progress bars and switches — that is what makes them read as
      status rather than as something you press. */
   --radius-btn: 9px;
+  --chevron-icon: url("./assets/icons/caret-down-bold.svg");
+  --chevron-size: 13px;
   /* One easing for page changes, folds and control feedback (magpie). */
   --ease: cubic-bezier(.2,.8,.2,1);
 
@@ -824,7 +826,7 @@ body.refreshing #refresh .refresh-glyph {
   height: 18px;
 }
 
-/* v3 setup wizard — same liquid-glass modal family as #update-overlay. */
+/* v3 setup wizard uses the liquid-glass modal surface. */
 #vault-setup-overlay,
 #vault-unlock-overlay,
 #vault-reset-overlay {
@@ -1483,7 +1485,6 @@ body.refreshing #refresh .refresh-glyph {
 .kv-vault-options { position: relative; }
 .kv-vault-options summary { list-style: none; cursor: pointer; }
 .kv-vault-options summary::-webkit-details-marker { display: none; }
-.kv-vault-options summary::after { content: "▾"; color: var(--muted-foreground); }
 .kv-vault-options-list {
   position: absolute;
   inset-block-start: calc(100% + 5px);
@@ -1666,8 +1667,6 @@ select:focus-visible {
   color: var(--foreground);
   background: var(--control-hover);
 }
-
-.font-field-arrow .ui-icon { width: 13px; height: 13px; }
 
 .font-option {
   position: relative;
@@ -3423,11 +3422,6 @@ body.ui-scaled .popover {
   width: 14px;
   height: 14px;
 }
-.spend-update-btn.busy {
-  cursor: default;
-  background: conic-gradient(#22c55e calc(var(--pct, 0) * 1%),
-              color-mix(in srgb, var(--foreground) 8%, var(--card)) 0);
-}
 /* Light theme keeps the same rule: neutral surface, green glyph only. */
 :root[data-theme="light"] .spend-update-btn {
   color: #16a34a;
@@ -3437,8 +3431,9 @@ body.ui-scaled .popover {
 :root[data-theme="light"] .spend-update-btn:hover {
   background: var(--control-hover);
 }
-:root[data-theme="light"] .spend-update-btn.busy {
-  background: conic-gradient(#16a34a calc(var(--pct, 0) * 1%), rgb(22 163 74 / 0.12) 0);
+.spend-update-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 /* ---- Usage statistics page (#64-04/05) -------------------------------- */
@@ -3454,6 +3449,7 @@ body.ui-scaled .popover {
    follows the accent, so the charts pick up a theme change without collapsing
    into a single hue. */
 .stats-root {
+  container: stats-content / inline-size;
   --stats-c1: var(--primary);
   --stats-c2: #7c3aed;
   --stats-c3: #059669;
@@ -3471,43 +3467,44 @@ body.ui-scaled .popover {
 }
 .stats-page { display: flex; flex-direction: column; min-width: 0; }
 
-.stats-kpi {
+.stats-overview .stats-share-head {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.stats-overview .stats-share-total {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.stats-overview-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
-  border-bottom: 1px solid var(--border);
+  gap: 0 28px;
+  margin: 0;
 }
-.stats-kpi-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  padding: 14px 16px;
-  box-shadow: -1px 0 0 var(--border);
+.stats-overview-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(58%);
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 6px 0;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
 }
-.stats-kpi-cell:first-child { box-shadow: none; }
-.stats-kpi-label {
-  overflow: hidden;
+.stats-overview-row dt span {
+  display: block;
   color: var(--muted-foreground);
   font-size: 10.5px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.stats-kpi-value {
-  overflow: hidden;
-  font-size: 18px;
-  font-weight: 650;
+.stats-overview-row dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.01em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-align: end;
 }
-.stats-kpi-sub {
-  overflow: hidden;
-  color: var(--muted-foreground);
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+@container stats-content (min-width: 540px) {
+  .stats-overview-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .stats-block { padding: 18px 20px 20px; min-width: 0; }
@@ -3803,7 +3800,6 @@ body.ui-scaled .popover {
 
 @media (max-width: 560px) {
   .stats-block { padding: 14px; }
-  .stats-kpi-cell { padding: 11px 12px; }
   .stats-heat-grid, .stats-heat-months { gap: 2px; }
   .stats-share-list { grid-template-columns: 1fr; }
   .stats-block-head { flex-direction: column; }
@@ -4720,8 +4716,8 @@ body.ui-scaled .popover {
   list-style: none;
 }
 .rtk-about > summary::-webkit-details-marker { display: none; }
-.rtk-about > summary::before { content: "▸ "; }
-.rtk-about[open] > summary::before { content: "▾ "; }
+.rtk-about > summary::before { margin-inline-end: 4px; vertical-align: middle; rotate: -90deg; }
+.rtk-about[open] > summary::before { rotate: 0deg; }
 .rtk-about[open] > summary { margin-bottom: 6px; }
 .rtk-about .rtk-hint,
 .rtk-about .rtk-scope-note { margin: 0 0 6px; }
@@ -5376,12 +5372,6 @@ body.ui-scaled .popover {
   gap: 8px;
   text-align: left;
   cursor: pointer;
-}
-
-.cust-group-trigger .cust-group-chev {
-  color: var(--muted-foreground);
-  font-size: 11px;
-  line-height: 1;
 }
 
 .cust-form .form-help {
@@ -7510,6 +7500,43 @@ body.party .trail-tick.active {
   cursor: wait;
 }
 
+.app-update-progress {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.app-update-progress[hidden],
+.app-update-progress [hidden] {
+  display: none;
+}
+#panel-main > .app-update-progress {
+  padding-inline: 18px;
+}
+.app-update-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.app-update-progress progress {
+  flex: 1 1 88px;
+  min-width: min(80px, 100%);
+  max-width: 220px;
+  height: 8px;
+  accent-color: var(--primary);
+}
+.app-update-progress[data-phase="failed"] .app-update-text {
+  flex: 1 1 160px;
+  color: var(--destructive);
+}
+
 /* ---------------------------------------------------------------------------
    Reduced effects ("Liquid glass effects" off): flat, opaque surfaces and no
    displacement/blur filters. !important beats the inline backdrop-filter
@@ -8030,8 +8057,7 @@ body.no-glass .cust-dock {
 --------------------------------------------------------------------------- */
 
 #confirm-overlay,
-#import-overlay,
-#update-overlay {
+#import-overlay {
   position: fixed;
   inset: 0;
   z-index: 90;
@@ -8046,8 +8072,7 @@ body.no-glass .cust-dock {
 
 /* Same liquid-glass material as the What's-new dialog. */
 #confirm-box:not(.provider-help),
-.import-box,
-#update-box {
+.import-box {
   width: min(88%, 300px);
   background:
     linear-gradient(180deg, var(--glass-sheen), transparent 38%),
@@ -8068,16 +8093,39 @@ body.no-glass .cust-dock {
 }
 
 #confirm-box:not(.provider-help) h3,
-.import-box h3,
-#update-box h3 {
+.import-box h3 {
   font-size: 14px;
   font-weight: 650;
   margin: 0 0 6px;
 }
 
+#prompt-input {
+  width: 100%;
+  min-height: 34px;
+  margin-block-start: 4px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-btn);
+  background: var(--field-surface);
+  color: var(--foreground);
+  caret-color: var(--primary);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+#prompt-input::placeholder {
+  color: var(--muted-foreground);
+  opacity: 1;
+}
+
+#prompt-input:focus {
+  border-color: var(--primary);
+  outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent);
+  outline-offset: 1px;
+}
+
 #confirm-box:not(.provider-help) p,
-.import-box p,
-#update-box p {
+.import-box p {
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--muted-foreground);
@@ -8107,7 +8155,6 @@ body.no-glass .cust-dock {
    matches the quota-state card actions so a dialog never reads as an
    imported browser control. */
 #confirm-actions,
-#update-actions,
 .import-actions {
   display: flex;
   justify-content: flex-end;
@@ -8116,7 +8163,6 @@ body.no-glass .cust-dock {
 }
 
 #confirm-actions .mini-btn,
-#update-actions .mini-btn,
 .import-actions .mini-btn {
   height: 32px;
   padding: 0 14px;
@@ -8536,9 +8582,7 @@ body.no-glass .cust-dock {
   #confirm-overlay,
   #import-overlay,
   #confirm-box,
-  .import-box,
-  #update-overlay,
-  #update-box {
+  .import-box {
     animation: none;
   }
 }
@@ -8936,7 +8980,6 @@ body.no-glass .cust-dock {
 body.no-glass #whatsnew-box,
 body.no-glass #confirm-box:not(.provider-help),
 body.no-glass .import-box,
-body.no-glass #update-box,
 body.no-glass #vault-setup-box,
 body.no-glass #vault-reset-box,
 body.no-glass .group-menu {
@@ -9133,9 +9176,6 @@ body.no-glass .group-menu {
   border-radius: 6px;
 }
 
-/* Switch row under the overview head: one line — category segments left
-   (scrolling when tight), window capsules pinned right. The old wrap put
-   the capsules on their own line and left both halves of the bar blank. */
 .quota-overview .overview-switch-row {
   display: flex;
   align-items: center;
@@ -9146,26 +9186,23 @@ body.no-glass .group-menu {
   flex-wrap: nowrap;
 }
 
-.quota-overview .overview-cat-tabs {
+.quota-overview .overview-group-tabs {
   display: inline-flex;
   flex: 1 1 0;
   min-width: 0;
   max-width: 100%;
   overflow-x: auto;
+  scrollbar-width: thin;
   gap: 2px;
   margin: 0;
   padding: 2px;
   border-radius: 8px;
 }
 
-.quota-overview .overview-cat-tabs .tab {
-  /* Content-driven width: a chip is as wide as its label and only shrinks
-     (with the ellipsis) once the row genuinely runs out of room. The old
-     fixed `max-width: 72px` ellipsised labels like "Coding Agent" while the
-     bar still had space to spare. */
-  flex: 0 1 auto;
+.quota-overview .overview-group-tabs .tab {
+  flex: 0 0 auto;
   min-width: 0;
-  max-width: none;
+  max-width: min(13em, 100%);
   white-space: nowrap;
   padding: 2px 6px;
   font-size: 10px;
@@ -9174,21 +9211,15 @@ body.no-glass .group-menu {
   text-overflow: ellipsis;
 }
 
-/* Full mode (Settings → 完全显示分类): two-row grid, 3 chips per row, the
-   window capsules stay vertically centered across both rows. */
-.quota-overview .overview-switch-row:has(.overview-cat-tabs.full) {
-  align-items: center;
+.quota-overview .overview-group-tabs .tab:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
 }
-.quota-overview .overview-cat-tabs.full {
+
+.quota-overview .overview-group-tabs.wrap {
   flex-wrap: wrap;
-  overflow: hidden;
-  /* two rows of 20px chips + gap + padding, no third row peeks out */
   max-height: 46px;
-}
-.quota-overview .overview-cat-tabs.full .tab {
-  flex: 0 0 calc(33.33% - 2px);
-  max-width: none;
-  text-align: center;
+  overflow-y: auto;
 }
 
 .quota-overview .overview-switch-row .overview-tabs {
@@ -9960,10 +9991,7 @@ body.no-glass .group-menu {
   color: var(--foreground);
 }
 
-.card-group-chevron {
-  font-size: 12px;
-  line-height: 1;
-}
+.card-group-head[aria-expanded="false"] .card-group-chevron { rotate: -90deg; }
 
 .card-group-count {
   margin-left: auto;
@@ -10145,12 +10173,7 @@ body.no-glass .group-menu {
   display: none;
 }
 
-.card-menu-chevron {
-  flex: none;
-  line-height: 1;
-  font-size: 15px;
-  color: var(--muted-foreground);
-}
+.card-menu-chevron { rotate: -90deg; }
 
 .provider-context-menu [aria-expanded="true"] {
   background: color-mix(in oklab, var(--primary) 12%, transparent);
@@ -10193,6 +10216,11 @@ body.no-glass .group-menu {
 .provider-context-menu .group-menu-check .ui-icon {
   width: 13px;
   height: 13px;
+}
+
+.provider-context-menu [data-card-menu-action="back"] .ui-icon {
+  width: var(--chevron-size);
+  height: var(--chevron-size);
 }
 
 .provider-context-menu .group-menu-sep {
@@ -13107,6 +13135,12 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
 }
 
+#panel-nav.set-shell__nav:not(.is-compact) .panel-nav-children:not(.open) .panel-nav-children-inner {
+  margin-block: 0;
+  padding-block: 0;
+  border-block-width: 0;
+}
+
 #panel-nav.set-shell__nav .panel-nav-item {
   position: relative;
   z-index: 1;
@@ -13684,28 +13718,6 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
   }
 }
 
-#panel-shell .stats-kpi {
-  background: color-mix(in srgb, var(--card) 92%, var(--background));
-}
-
-@container (max-width: 760px) {
-  #panel-shell .stats-kpi {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  #panel-shell .stats-kpi-cell:nth-child(3n + 1) {
-    box-shadow: none;
-  }
-
-  #panel-shell .stats-kpi-cell:nth-child(n + 4) {
-    border-top: 1px solid var(--border);
-  }
-}
-
-#panel-shell .stats-kpi-cell {
-  padding: 15px 16px;
-}
-
 #panel-shell .stats-heat-cell,
 #panel-shell .stats-heat-swatch {
   border-radius: 3px;
@@ -13728,4 +13740,122 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
 
 #panel-shell .stats-heat-cell:hover {
   transform: scale(1.18);
+}
+
+.font-field-arrow::after,
+.cust-group-trigger::after,
+.kv-vault-options summary::after,
+.rtk-about > summary::before,
+.card-group-chevron,
+.card-menu-chevron {
+  content: "";
+  display: inline-block;
+  flex: none;
+  inline-size: var(--chevron-size);
+  block-size: var(--chevron-size);
+  color: var(--muted-foreground);
+  background: currentColor;
+  mask: var(--chevron-icon) center / contain no-repeat;
+}
+
+@supports (appearance: base-select) and selector(::picker(select)) {
+  select:not([multiple], [size]),
+  select:not([multiple], [size])::picker(select) {
+    appearance: base-select;
+  }
+
+  select:not([multiple], [size]) {
+    align-items: center;
+    gap: 8px;
+  }
+
+  select:not([multiple], [size])::picker-icon {
+    content: "";
+    display: block;
+    flex: none;
+    inline-size: var(--chevron-size);
+    block-size: var(--chevron-size);
+    color: var(--muted-foreground);
+    background: currentColor;
+    mask: var(--chevron-icon) center / contain no-repeat;
+  }
+
+  select:not([multiple], [size])::picker(select) {
+    margin-block: 5px;
+    max-block-size: min(20rem, 55vh);
+    max-inline-size: calc(100vw - 24px);
+    padding: 4px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-btn);
+    background: var(--floating-surface);
+    color: var(--foreground);
+    box-shadow: 0 8px 22px var(--floating-shadow);
+    font: inherit;
+  }
+
+  select:not([multiple], [size]) option {
+    min-block-size: 30px;
+    padding: 5px 9px;
+    gap: 12px;
+    border-radius: calc(var(--radius-btn) - 3px);
+    color: var(--foreground);
+    white-space: normal;
+  }
+
+  select:not([multiple], [size]) option:checked {
+    background: color-mix(in srgb, var(--primary) 13%, var(--floating-surface));
+    font-weight: 600;
+  }
+
+  select:not([multiple], [size]) option:is(:hover, :focus-visible) {
+    background: var(--control-hover);
+  }
+
+  select:not([multiple], [size]) option:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+  }
+
+  select:not([multiple], [size]) option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+    color: var(--primary);
+  }
+
+  select:not([multiple], [size]) option:disabled {
+    color: var(--muted-foreground);
+  }
+
+  #color-palette::picker(select) {
+    inline-size: min(18rem, calc(100vw - 24px));
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    justify-self: end;
+  }
+
+  #color-palette option {
+    min-block-size: 33px;
+  }
+
+  #color-palette .palette-option-swatches {
+    display: inline-flex;
+    flex: none;
+    gap: 4px;
+  }
+
+  #color-palette .palette-option-dot {
+    inline-size: 12px;
+    block-size: 12px;
+    border-radius: 50%;
+    background: var(--sw);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 22%, transparent);
+  }
+
+  #color-palette [data-palette-sample="default"] {
+    --palette-paper: light-dark(#f3f3f3, #1e1e1e);
+    --palette-rail: light-dark(#e8e8e8, #252526);
+    --palette-control: light-dark(#0066b8, #007acc);
+    --palette-seal: light-dark(#333333, #d4d4d4);
+  }
 }

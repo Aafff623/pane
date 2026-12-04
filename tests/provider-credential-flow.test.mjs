@@ -41,6 +41,8 @@ test('network, credentials, permissions and exhaustion-like rate limits are dist
 test('a completed query with no quota data is its own state', () => {
   assert.equal(credentialFailure('Step Plan returned no quota data'), 'empty');
   assert.equal(credentialFailure('usage endpoint returned no windows'), 'empty');
+  assert.equal(credentialFailure('usage response had no recognizable rate limits'), 'empty');
+  assert.equal(credentialFailure('rate limit exceeded'), 'rateLimit');
   assert.equal(credentialFailure('API discontinued'), 'unsupported');
   assert.equal(credentialFailure('session expired'), 'credential');
 });

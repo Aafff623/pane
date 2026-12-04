@@ -36,16 +36,19 @@ happens when the network path fails. Release *content* rules live in
 
 1. **Check** — `check_update` (lib.rs) runs on every popover open, from the
    Settings button, and from the 4-hourly background loop
-   (`spawn_update_checker`, emits `update-available`). A hit raises the
-   footer button and the once-per-version popup (`maybePromptUpdate`).
-   A failed check stays silent — offline is a normal state, not an error.
+   (`spawn_update_checker`, emits `update-available`). When a version is
+   available, the footer, Total Spend header, and About page offer an update
+   action. An unsuccessful background check leaves the current build stamp.
 2. **Install** — `install_update` re-runs the check first (the promised
    version may have been yanked; `None` becomes an explicit error so the
-   button never sticks), then `download_and_install` streams byte progress
-   as `update-progress` (the spend-header ring), verifies the minisign
-   signature, runs the NSIS installer and restarts the app.
-3. **Failure UX** — the invoking button re-enables and the reason appears
-   where the prompt happened (popup body / footer status line). Raw reqwest
+   button never sticks). The update action starts the download immediately.
+   Both windows display the progress percentage when the server supplies
+   the installer size. A newly opened window reads the current phase from
+   `update_progress`. After verifying the minisign signature, Tauri launches
+   the Windows NSIS installer in passive mode. The installer shows its own
+   progress and restarts Pane after installation.
+3. **Failure UX** — the update action re-enables and the reason and a retry
+   button appear in the progress row. Raw reqwest
    transport errors ("error sending request for url …") are translated to
    the localized network hint (`update.networkHint`) with the original
    string kept for diagnosis; a retry clears the previous error from the

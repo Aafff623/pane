@@ -1,25 +1,23 @@
-// Release gate for the skin unbundle.
+// Check the archived packs and the empty catalogue served to older Pane builds.
 //
 //   node site/scripts/check-skin-packs.mjs          # local index vs local zips
 //   node site/scripts/check-skin-packs.mjs --live   # ... and vs the deployed index
 //
-// The unbundled app ships without built-in signal/ink, so the deployed zips
-// must match the built index before a release. This script makes that state
-// checkable instead of a memory exercise.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const dir = join(here, "..", "public", "skins");
+const dir = join(here, "..", "..", "skins", "archive");
+const publicIndex = JSON.parse(await readFile(join(here, "..", "public", "skins", "index.json"), "utf8"));
 const LIVE_INDEX = "https://pane.threetwoa.live/skins/index.json";
 const wantLive = process.argv.includes("--live");
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const index = JSON.parse(await readFile(join(dir, "index.json"), "utf8"));
 
-let failed = false;
+let failed = !Array.isArray(publicIndex.packs) || publicIndex.packs.length !== 0;
 const local = new Map();
 for (const pack of index.packs ?? []) {
   const file = pack.url.split("/").pop();
@@ -43,21 +41,9 @@ if (wantLive) {
     const res = await fetch(LIVE_INDEX, { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const deployed = await res.json();
-    const byId = new Map((deployed.packs ?? []).map((p) => [p.id, p]));
-    for (const [id, pack] of local) {
-      const remote = byId.get(id);
-      if (!remote) {
-        console.log(`${id.padEnd(8)} NOT DEPLOYED`);
-        failed = true;
-      } else if (remote.size !== pack.size || remote.sha256 !== pack.sha256) {
-        console.log(`${id.padEnd(8)} DEPLOYED COPY IS STALE (${remote.size} bytes, ${remote.sha256.slice(0, 12)}…)`);
-        failed = true;
-      } else {
-        console.log(`${id.padEnd(8)} deployed copy matches`);
-      }
-    }
-    for (const id of byId.keys()) {
-      if (!local.has(id)) console.log(`${id.padEnd(8)} deployed but not in the local index`);
+    if (!Array.isArray(deployed.packs) || deployed.packs.length) {
+      console.error("The deployed skin catalogue is not empty");
+      failed = true;
     }
   } catch (error) {
     console.error(`live check failed: ${String(error)}`);
@@ -67,7 +53,7 @@ if (wantLive) {
 
 console.log(
   failed
-    ? "\nFAIL: fix the packs above before shipping an app that has no built-in skins."
-    : "\nOK: local packs are consistent; deploy index.json + the zips together before releasing the unbundled app.",
+    ? "\nFAIL: skin archive or published catalogue check failed."
+    : "\nOK: archived packs are intact and the checked catalogue is empty.",
 );
 process.exit(failed ? 1 : 0);

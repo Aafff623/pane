@@ -146,7 +146,11 @@ pub(crate) async fn ensure_panel_window(app: &tauri::AppHandle) -> Result<(), St
     #[allow(unused_mut)]
     let mut builder =
         tauri::WebviewWindowBuilder::new(app, "panel", tauri::WebviewUrl::App("index.html".into()))
-            .title("Pane")
+            .title(if cfg!(all(windows, debug_assertions)) {
+                "Pane (Dev)"
+            } else {
+                "Pane"
+            })
             .inner_size(PANEL_DEFAULT_SIZE.0, PANEL_DEFAULT_SIZE.1)
             .min_inner_size(PANEL_MIN_SIZE.0, PANEL_MIN_SIZE.1)
             .center()

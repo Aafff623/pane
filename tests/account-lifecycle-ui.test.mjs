@@ -458,7 +458,8 @@ function overviewFixture(family, snapshots, accounts, providers = {}, realQuota 
     isOverviewCollapsed: () => false,
     accountAvailabilitySummary: () => ({ total: snapshots.length, available: 1, unavailable: 0 }),
     overviewAccountCount: () => snapshots.length, overviewFoldCount: count => count,
-    usedCardGroups: () => [], cardGroupId: () => null, isProviderInPeak: () => false,
+    cardGroups: () => config.layout.groups ?? [], usedCardGroups: () => config.layout.groups ?? [],
+    cardGroupId: id => config.layout.providers[id.split('@')[0]]?.group ?? "", isProviderInPeak: () => false,
     providerVisual: () => null, keyAvailabilitySummary: () => null,
     keyAvailabilityCounts: () => ({ total: 0 }), keyAvailabilityRows: () => [],
     overviewTextReading: () => null, overviewCardHint: () => ({ text: '', resetAt: null }),
@@ -470,7 +471,7 @@ function overviewFixture(family, snapshots, accounts, providers = {}, realQuota 
     formatHoverMetric: metric => metric.used_percent + '%', metricWindow: () => null,
     overviewWindowLabel: quota => quota.window,
     usageHeatTone: () => '', showsUsed: () => true, quotaPctLabel: pct => pct + '%', escapeHtml: String,
-    overviewTab: '5h', overviewExpiringOpen: false, uiIcon: () => '', t: key => key,
+    overviewTab: '5h', overviewGroup: null, overviewExpiringOpen: false, uiIcon: () => '', t: key => key,
     fmtDuration: ms => Math.round(ms / 60_000) + 'min',
     overviewResetAt: value => value, windowLabelKey: { '5h': '5h', week: '7d', month: 'month', generic: 'generic' },
   });
@@ -480,6 +481,32 @@ function quotaSnapshot(id, name, used, minutes = 60) {
   return { id, name, status: 'ok', metrics: [{ kind: 'progress', label: 'Session',
     used_percent: used, resets_at: Date.now() + minutes * 60_000 }] };
 }
+
+test('overview groups update from the live layout and filter independently of the quota period', () => {
+  const codex = quotaSnapshot('codex', 'ChatGPT', 25);
+  const cursor = quotaSnapshot('cursor', 'Cursor', 60);
+  const context = overviewFixture('codex', [codex, cursor], [{ id: 'codex' }]);
+  const { layout } = context.config;
+  assert.doesNotMatch(context.renderQuotaOverview(), /overview-group-tabs/);
+  layout.groups = [{ id: 'agent', name: 'agent' }, { id: 'empty', name: 'Empty' }];
+  layout.providers.codex = { group: 'agent' };
+  assert.match(context.renderQuotaOverview(), /overview-group-tabs[\s\S]*data-overview-group="agent"[\s\S]*data-overview-tab="5h"/);
+  context.overviewGroup = 'agent';
+  context.overviewTab = 'week';
+  const filtered = context.renderQuotaOverview();
+  assert.match(filtered, /aria-pressed="true"\s+data-overview-group="agent"/);
+  assert.match(filtered, /class="tab active" data-overview-tab="week"/);
+  assert.match(filtered, /data-jump-provider="codex"/);
+  assert.doesNotMatch(filtered, /data-jump-provider="cursor"/);
+  context.overviewGroup = 'empty';
+  assert.match(context.renderQuotaOverview(), /overview.groupNoCards/);
+  context.overviewGroup = '';
+  assert.match(context.renderQuotaOverview(), /data-jump-provider="cursor"/);
+  assert.doesNotMatch(context.renderQuotaOverview(), /data-jump-provider="codex"/);
+  context.overviewGroup = 'agent';
+  layout.groups.shift();
+  assert.match(context.renderQuotaOverview(), /aria-pressed="true"\s+data-overview-group-all/);
+});
 
 test('all overview views keep one vendor title and use the selected Cursor account for quota and navigation', () => {
   const a = quotaSnapshot('cursor@a', 'Cursor — first@example.test', 100, 20);
