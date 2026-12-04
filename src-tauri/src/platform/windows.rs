@@ -7,6 +7,14 @@ use std::path::Path;
 use super::{run_hidden, ProcessInfo};
 
 /// Reads a generic credential's blob from Windows Credential Manager.
+#[cfg(debug_assertions)]
+pub(super) fn set_taskbar_app_id(id: &str) -> Result<(), String> {
+    use windows::{core::HSTRING, Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID};
+
+    unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(id)) }
+        .map_err(|error| error.to_string())
+}
+
 pub fn secret_blob(target: &str) -> Option<Vec<u8>> {
     use windows::core::PCWSTR;
     use windows::Win32::Security::Credentials::{

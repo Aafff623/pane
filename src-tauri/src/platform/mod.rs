@@ -23,6 +23,11 @@ use std::path::Path;
 #[cfg(all(windows, test))]
 pub(crate) use imp::{current_user_sid, dacl_sddl, set_protected_dacl};
 
+#[cfg(all(windows, debug_assertions))]
+pub fn set_taskbar_app_id(id: &str) -> Result<(), String> {
+    imp::set_taskbar_app_id(id)
+}
+
 /// One running process, with the full command line callers parse flags out
 /// of (Antigravity's language server publishes its port and CSRF token
 /// there).

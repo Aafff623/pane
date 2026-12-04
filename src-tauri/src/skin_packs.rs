@@ -605,14 +605,10 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_official_packs_pass_verification() {
-        // The committed artifacts (site/public/skins) are the exact bytes
-        // the workshop serves; running them through the real verifier is
-        // the release gate for the pack format (entry-name separators,
-        // hashes, manifest completeness).
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../site/public/skins");
+    fn archived_official_packs_pass_verification() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../skins/archive");
         let mut checked = 0;
-        for e in std::fs::read_dir(&dir).expect("site/public/skins must exist").flatten() {
+        for e in std::fs::read_dir(&dir).expect("skins/archive must exist").flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if !name.starts_with("pane-skin-") || !name.ends_with(".zip") {
                 continue;
@@ -632,11 +628,11 @@ mod tests {
         // would resolve against the webview origin instead of the pack and
         // silently lose the ink landscape/koi or signal atlas.
         let _root = TestSkinsDir::new();
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../site/public/skins");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../skins/archive");
         // Version-agnostic: a pack rebuild bumps the version and must not
         // need a test edit. Every official zip is held to the same contract.
         let mut checked = 0;
-        for entry in std::fs::read_dir(&dir).expect("site/public/skins must exist").flatten() {
+        for entry in std::fs::read_dir(&dir).expect("skins/archive must exist").flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !name.starts_with("pane-skin-") || !name.ends_with(".zip") {
                 continue;

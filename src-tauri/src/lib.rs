@@ -5057,13 +5057,8 @@ pub(crate) fn now_ms() -> u64 {
 pub fn run() {
     let context = tauri::generate_context!();
     #[cfg(all(windows, debug_assertions))]
-    {
-        use windows::{core::HSTRING, Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID};
-
-        let app_id = HSTRING::from(context.config().identifier.as_str());
-        if let Err(error) = unsafe { SetCurrentProcessExplicitAppUserModelID(&app_id) } {
-            eprintln!("[pane] debug taskbar identity: {error}");
-        }
+    if let Err(error) = platform::set_taskbar_app_id(&context.config().identifier) {
+        eprintln!("[pane] debug taskbar identity: {error}");
     }
     tauri::Builder::default()
         // Second launches just poke the existing instance's popover open
