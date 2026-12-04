@@ -125,6 +125,9 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     obj.entry("layout").or_insert(Value::Null);
     obj.entry("appearance").or_insert(json!("dark"));
     obj.entry("density").or_insert(json!("compact"));
+    obj.entry("highContrast").or_insert(json!(false));
+    obj.entry("accentColor").or_insert(json!(""));
+    obj.entry("sidebarMode").or_insert(json!("auto"));
     // Empty = stock UI font stack; a family name replaces only the head of it.
     obj.entry("uiFont").or_insert(json!(""));
     obj.entry("uiFontCjk").or_insert(json!(""));
@@ -205,7 +208,6 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     obj.entry("overviewExpanded").or_insert(json!([]));
     // Experimental features gate (skin market lives here): off means the
     // entry points don't even render.
-    obj.entry("experimentalFeatures").or_insert(json!(false));
     // Spend-card lightning tiers: null = built-in (100M/250M/500M per day);
     // an object {medium, high, max} overrides the daily thresholds.
     obj.entry("spendIconTiers").or_insert(Value::Null);
@@ -214,9 +216,6 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     // Dashboard memory: where the card list was scrolled to when the
     // popover was last dismissed (0 = top).
     obj.entry("mainScrollTop").or_insert(json!(0));
-    // Qoder CN daily benefit check-in: OFF by default — it performs a write
-    // (claim) on the user's account, so it only runs when explicitly asked.
-    obj.entry("qoderCheckin").or_insert(json!(false));
     // Providers the user deleted from Customize: filtered out of the
     // drawer's list entirely (never offered as re-enable rows). Removal
     // also disables them, so they vanish from dashboards/tray; the drawer
@@ -269,6 +268,9 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     "layout",
     "appearance",
     "density",
+    "highContrast",
+    "accentColor",
+    "sidebarMode",
     "uiFont",
     "uiFontCjk",
     "uiFontPromptVersion",
@@ -309,12 +311,10 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     "startupAnimation",
     "lastStartupBootId",
     "overviewExpanded",
-    "experimentalFeatures",
     "skinId",
     "spendIconTiers",
     "overviewCatFull",
     "mainScrollTop",
-    "qoderCheckin",
     "updateCheckHours",
     "removedProviders",
     // Frontend-owned: the popover's one-shot "open the panel here" request
@@ -353,6 +353,24 @@ fn apply_config_patch(cfg: &mut Value, patch: &Value) {
                     let name = v.as_str().map(str::trim).unwrap_or("");
                     let ok = name.chars().count() <= 100;
                     target.insert(k.clone(), json!(if ok { name } else { "" }));
+                } else if k == "accentColor" {
+                    let color = v.as_str().map(str::trim).unwrap_or("").to_lowercase();
+                    let ok = color.is_empty()
+                        || (color.len() == 7
+                            && color.starts_with('#')
+                            && color[1..].chars().all(|c| c.is_ascii_hexdigit()));
+                    target.insert(
+                        k.clone(),
+                        Value::String(if ok { color } else { String::new() }),
+                    );
+                } else if k == "sidebarMode" {
+                    let mode = match v.as_str() {
+                        Some("expanded" | "compact") => v.clone(),
+                        _ => json!("auto"),
+                    };
+                    target.insert(k.clone(), mode);
+                } else if k == "highContrast" {
+                    target.insert(k.clone(), json!(v.as_bool().unwrap_or(false)));
                 } else {
                     target.insert(k.clone(), v.clone());
                 }
@@ -418,5 +436,33 @@ mod tests {
         .unwrap();
         assert_eq!(load_primary_config_from(&dir)["proxy"]["enabled"], false);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn appearance_preferences_are_validated() {
+        let mut cfg = json!({});
+        apply_config_patch(
+            &mut cfg,
+            &json!({
+                "accentColor": "#2563EB",
+                "highContrast": true,
+                "sidebarMode": "compact"
+            }),
+        );
+        assert_eq!(cfg["accentColor"], "#2563eb");
+        assert_eq!(cfg["highContrast"], true);
+        assert_eq!(cfg["sidebarMode"], "compact");
+
+        apply_config_patch(
+            &mut cfg,
+            &json!({
+                "accentColor": "red",
+                "highContrast": "yes",
+                "sidebarMode": "wide"
+            }),
+        );
+        assert_eq!(cfg["accentColor"], "");
+        assert_eq!(cfg["highContrast"], false);
+        assert_eq!(cfg["sidebarMode"], "auto");
     }
 }

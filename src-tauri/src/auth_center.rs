@@ -16,9 +16,9 @@ use crate::{antigravity_accounts, cursor_accounts};
 
 /// The families the auth center groups, in display order. "grok" is the
 /// xAI family id (its device-code flow lives in oauth.rs under that name).
-pub const AUTH_FAMILIES: [&str; 17] = [
+pub const AUTH_FAMILIES: [&str; 18] = [
     "antigravity", "codebuddy", "codebuddycn", "codex", "copilot", "cursor", "grok", "kiro", "qoder",
-    "trae", "windsurf", "workbuddy", "workbuddyai", "zed", "tokenrhythm", "xfyun", "xfyun-speech",
+    "trae", "windsurf", "workbuddy", "workbuddyai", "zed", "tokenrhythm", "xfyun", "xfyun-speech", "opendesign",
 ];
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -222,8 +222,7 @@ fn rows_for_family_from(base: &Path, family: &str) -> Vec<AuthAccountRow> {    m
                 avatar_url: token_avatar(&login.id_token),
             })
             .collect(),
-        "codebuddy" | "codebuddycn" | "workbuddy" | "workbuddyai" | "copilot" | "grok" | "kiro"
-        | "qoder" | "trae" | "windsurf" | "zed" | "tokenrhythm" | "xfyun" | "xfyun-speech" => {
+        _ if crate::login_accounts::takes_login_accounts(family) => {
             crate::login_accounts::load_for_auth_from(base, family)
                 .iter()
                 .map(|login| {

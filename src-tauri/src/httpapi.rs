@@ -199,7 +199,7 @@ fn metric_lines(metrics: &[crate::providers::Metric]) -> Vec<Value> {
                     "type": "text",
                     "label": m.label,
                     "value": m.value,
-                    "subtitle": m.detail,
+                    "subtitle": if m.kind == "action" { None } else { m.detail.as_ref() },
                     "resetsAt": resets_at.map(iso8601),
                     "color": Value::Null,
                 })

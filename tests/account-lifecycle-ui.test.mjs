@@ -25,8 +25,8 @@ test('service menu configuration lands on the owning service surface', () => {
     CORE_MCP_SERVICES: [{ id: 'firecrawl' }], ONA_FAMILY: 'onenewapi',
   });
   for (const [surface, families] of Object.entries({
-    auth: ['codex', 'copilot', 'cursor', 'antigravity', 'tokenrhythm'],
-    keys: ['minimax', 'opendesign', 'firecrawl'],
+    auth: ['codex', 'copilot', 'cursor', 'antigravity', 'tokenrhythm', 'opendesign'],
+    keys: ['minimax', 'firecrawl'],
     local: ['shandianshuo', 'qodercn'],
     relay: ['onenewapi'],
   })) {

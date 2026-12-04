@@ -1,0 +1,88 @@
+/*
+ * Custom wallpaper, shared by the floating dashboard and settings panel.
+ * wallpaper.ts marks <html data-pane-wallpaper="on"> only after a validated
+ * data URL is available. A skin pack always wins: every rule that reveals the
+ * wallpaper is gated by :not([data-skin]).
+ */
+
+:root {
+  --pane-wallpaper-image: none;
+  --pane-wallpaper-veil: linear-gradient(to bottom, rgb(9 9 11 / 0.58), rgb(9 9 11 / 0.76));
+}
+
+html[data-pane-wallpaper="on"]:not([data-skin]),
+html[data-pane-wallpaper="on"]:not([data-skin]) body {
+  background: transparent;
+}
+
+html[data-pane-wallpaper="on"]:not([data-skin]) body {
+  isolation: isolate;
+}
+
+html[data-pane-wallpaper="on"]:not([data-skin]) body::before,
+html[data-pane-wallpaper="on"]:not([data-skin]) body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+html[data-pane-wallpaper="on"]:not([data-skin]) body::before {
+  background-image: var(--pane-wallpaper-image);
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+html[data-pane-wallpaper="on"]:not([data-skin]) body::after {
+  background: var(--pane-wallpaper-veil);
+}
+
+html[data-pane-wallpaper="on"]:not([data-skin])[data-theme="light"] {
+  --pane-wallpaper-veil: linear-gradient(to bottom, rgb(248 248 250 / 0.68), rgb(248 248 250 / 0.82));
+}
+
+html[data-pane-wallpaper="on"]:not([data-skin])[data-theme="dark"][data-contrast="more"] {
+  --pane-wallpaper-veil: linear-gradient(to bottom, rgb(9 9 11 / 0.78), rgb(9 9 11 / 0.9));
+}
+
+html[data-pane-wallpaper="on"]:not([data-skin])[data-theme="light"][data-contrast="more"] {
+  --pane-wallpaper-veil: linear-gradient(to bottom, rgb(248 248 250 / 0.82), rgb(248 248 250 / 0.92));
+}
+
+/* Floating window: keep the native cards and rails, but let the shared
+   background read through the gaps and glass surfaces. */
+html[data-pane-wallpaper="on"]:not([data-skin]) body:not(.panel-form) .popover {
+  background: color-mix(in srgb, var(--background) 20%, transparent);
+}
+
+html[data-pane-wallpaper="on"]:not([data-skin]) body:not(.panel-form, .no-glass) .card-panel {
+  background-color: color-mix(in srgb, var(--card) 84%, transparent);
+  backdrop-filter: blur(14px) saturate(1.08);
+  -webkit-backdrop-filter: blur(14px) saturate(1.08);
+}
+html[data-pane-wallpaper="on"]:not([data-skin]) body:not(.panel-form, .no-glass) .sidebar {
+  background-color: color-mix(in srgb, var(--card) 84%, transparent);
+}
+
+/* Settings window: the shell and reading frame are normally opaque. Clear
+   those full-window paints while keeping cards and the navigation rail
+   slightly translucent so the veil still protects text contrast. */
+html[data-pane-wallpaper="on"]:not([data-skin]) body.panel-form #panel-shell,
+html[data-pane-wallpaper="on"]:not([data-skin]) body.panel-form #panel-shell.set-shell,
+html[data-pane-wallpaper="on"]:not([data-skin]) body.panel-form .set-shell__frame {
+  background: transparent;
+}
+
+html[data-pane-wallpaper="on"]:not([data-skin]) body.panel-form #panel-nav.set-shell__nav {
+  background: color-mix(in srgb, var(--background) 72%, transparent);
+  backdrop-filter: blur(18px) saturate(1.12);
+  -webkit-backdrop-filter: blur(18px) saturate(1.12);
+}
+
+html[data-pane-wallpaper="on"]:not([data-skin]) body.panel-form #panel-shell .set-section__card {
+  background-color: color-mix(in srgb, var(--card) 86%, transparent);
+  backdrop-filter: blur(14px) saturate(1.08);
+  -webkit-backdrop-filter: blur(14px) saturate(1.08);
+}

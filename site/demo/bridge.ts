@@ -234,48 +234,25 @@ const maskDemo = (key: unknown) => {
   return s.length > 6 ? `${s.slice(0, 4)}…${s.slice(-4)}` : 'sk-…demo';
 };
 
-const rtkProjects = [
-  { name: 'pane', savedTokens: 1_200_000, commands: 508 },
-  { name: 'site', savedTokens: 42_000, commands: 18 },
-  { name: 'notes', savedTokens: 8_400, commands: 12 },
-];
-const rtkChannels = [
-  { name: 'grep', savedTokens: 38_400_000, commands: 502 },
-  { name: 'read', savedTokens: 4_800_000, commands: 64 },
-  { name: 'git', savedTokens: 1_600_000, commands: 86 },
-];
-const rtkWindow = (savedTokens: number, commands: number) => ({
-  savedTokens,
-  commands,
-  compressionPct: 99.4,
-  channels: rtkChannels,
-  otherChannelsSaved: 720_000,
-  otherChannelsCommands: 121,
-  unattributedChannelSaved: Math.max(0, savedTokens - rtkChannels.reduce((n, c) => n + c.savedTokens, 0) - 720_000),
-  unattributedChannelCommands: Math.max(0, commands - rtkChannels.reduce((n, c) => n + c.commands, 0) - 121),
-  projects: rtkProjects,
-  otherSaved: 6_600,
-  otherCommands: 9,
-  unattributedSaved: Math.max(0, savedTokens - rtkProjects.reduce((n, p) => n + p.savedTokens, 0) - 6_600),
-  unattributedCommands: Math.max(0, commands - rtkProjects.reduce((n, p) => n + p.commands, 0) - 9),
+const demoRtkDaily = Array.from({ length: 48 }, (_, index) => {
+  const day = new Date();
+  day.setDate(day.getDate() - (47 - index));
+  const date = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+  const commands = index % 6 === 0 ? 0 : 15 + (index * 29 % 120);
+  return { date, commands, savedTokens: commands * 170, outputTokens: commands * 230, compressionPct: commands ? 42.5 : null };
 });
+const demoRtkSummary = demoRtkDaily.reduce((sum, day) => ({
+  savedTokens: sum.savedTokens + day.savedTokens,
+  outputTokens: sum.outputTokens + day.outputTokens,
+  commands: sum.commands + day.commands,
+  compressionPct: 42.5,
+}), { savedTokens: 0, outputTokens: 0, commands: 0, compressionPct: 42.5 });
 const demoRtkSavings = {
   status: 'ok',
   error: null,
   capturedAt: Date.now(),
-  windows: {
-    today: rtkWindow(46_200_000, 818),
-    d7: rtkWindow(52_800_000, 942),
-    d30: rtkWindow(61_400_000, 1_120),
-    all: rtkWindow(74_900_000, 1_388),
-  },
-  daily: Array.from({ length: 30 }, (_, i) => ({
-    date: new Date(Date.now() - (29 - i) * 86_400_000).toISOString().slice(0, 10),
-    savedTokens: i < 24 ? 0 : (i - 23) * 6_200_000,
-    commands: i < 24 ? 0 : (i - 23) * 100,
-    compressionPct: i < 24 ? null : 99.4,
-  })),
-  projectsError: null,
+  summary: demoRtkSummary,
+  daily: demoRtkDaily,
 };
 const demoRtkTargets = [
   ['codex', 'Codex', 'codex', true, 'exact'],
@@ -327,6 +304,7 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
     }
     case 'fetch_spend_daily': result = daily; break;
     case 'fetch_rtk_savings': result = demoRtkSavings; break;
+    case 'rtk_update_status': result = { installed: '1.3.0', latest: '1.3.0', canUpdate: false, channel: null, error: null }; break;
     case 'rtk_integration_targets': result = demoRtkTargets; break;
     case 'install_rtk': case 'install_rtk_integration': result = null; break;
     case 'fetch_credit_history': result = Object.fromEntries(['qodercn', 'traecn'].map((id, i) => [id, Array.from({length:30}, (_,day) => day < 3 ? null : (day * 31 + i * 17) % 300)])); break;

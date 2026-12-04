@@ -1,29 +1,21 @@
 //! RTK command-output savings: the third Total Spend metric.
 //!
-//! Global windows come from `rtk gain --all --format json` (60 s cache);
-//! project attribution comes from a copied `%LOCALAPPDATA%\rtk\history.db`
-//! (plus WAL/SHM). Pane also keeps a small daily snapshot so its 30-day
-//! sparkline survives RTK's own history retention.
+//! The canonical source is `rtk gain --daily --format json` (60 s cache).
+//! Pane no longer reads RTK's history DB or keeps a savings history of its own;
+//! the CLI owns command attribution and retention.
 //!
 //! `saved_tokens` is RTK's byte/4 *estimate*, never a vendor bill and never
 //! a quota. Nothing here feeds `spend.rs`, the donut, or `usage_history`.
 
-use chrono::{DateTime, Local, NaiveDate};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CACHE_TTL: Duration = Duration::from_secs(60);
-const CLI_TIMEOUT: Duration = Duration::from_secs(10);
+const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(240);
 const INTEGRATION_TIMEOUT: Duration = Duration::from_secs(120);
-const TOP_PROJECTS: usize = 5;
-const KEEP_DAYS: i64 = 400;
-const HISTORY_VERSION: u32 = 1;
-static COPY_SEQ: AtomicU64 = AtomicU64::new(0);
 static CACHE: tokio::sync::Mutex<Option<(Instant, RtkSavings)>> =
     tokio::sync::Mutex::const_new(None);
 
@@ -177,55 +169,17 @@ pub struct RtkSavings {
     pub status: String,
     pub error: Option<String>,
     pub captured_at: i64,
-    pub windows: RtkWindows,
+    pub summary: RtkSummary,
     pub daily: Vec<RtkDay>,
-    /// Project-only failure; the global card can still be `ok`.
-    pub projects_error: Option<String>,
 }
 
 #[derive(Serialize, Clone, Default, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct RtkWindows {
-    pub today: RtkWindow,
-    pub d7: RtkWindow,
-    pub d30: RtkWindow,
-    pub all: RtkWindow,
-}
-
-#[derive(Serialize, Clone, Default, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct RtkWindow {
+pub struct RtkSummary {
     pub saved_tokens: f64,
+    pub output_tokens: f64,
     pub commands: u64,
-    pub compression_pct: Option<f64>,
-    pub channels: Vec<RtkChannel>,
-    pub other_channels_saved: f64,
-    pub other_channels_commands: u64,
-    pub unattributed_channel_saved: f64,
-    pub unattributed_channel_commands: u64,
-    pub projects: Vec<RtkProject>,
-    /// Identifiable projects below the Top-N cut; kept separate from the
-    /// unattributed bucket so the rows still add up to the window total.
-    pub other_saved: f64,
-    pub other_commands: u64,
-    pub unattributed_saved: f64,
-    pub unattributed_commands: u64,
-}
-
-#[derive(Serialize, Clone, Default, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct RtkChannel {
-    pub name: String,
-    pub saved_tokens: f64,
-    pub commands: u64,
-}
-
-#[derive(Serialize, Clone, Default, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct RtkProject {
-    pub name: String,
-    pub saved_tokens: f64,
-    pub commands: u64,
+    pub compression_pct: f64,
 }
 
 #[derive(Serialize, Clone, Default, Debug)]
@@ -233,47 +187,15 @@ pub struct RtkProject {
 pub struct RtkDay {
     pub date: String,
     pub saved_tokens: f64,
+    pub output_tokens: f64,
     pub commands: u64,
-    pub compression_pct: Option<f64>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Default, Debug)]
-struct HistoryFile {
-    version: u32,
-    days: BTreeMap<String, HistoryDay>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Default, Debug)]
-struct HistoryDay {
-    saved_tokens: f64,
-    commands: u64,
-    #[serde(default)]
-    input_tokens: f64,
-    #[serde(default)]
-    output_tokens: f64,
-    #[serde(default)]
-    savings_pct: Option<f64>,
-    #[serde(default)]
-    captured_at: i64,
-}
-
-#[derive(Clone, Default, Debug)]
-struct CliDay {
-    date: String,
-    saved_tokens: f64,
-    commands: u64,
-    input_tokens: f64,
-    output_tokens: f64,
-    savings_pct: Option<f64>,
+    pub compression_pct: f64,
 }
 
 #[derive(Clone, Default, Debug)]
 struct GainDoc {
-    total_saved: f64,
-    total_commands: u64,
-    total_input: f64,
-    savings_pct: Option<f64>,
-    daily: Vec<CliDay>,
+    summary: RtkSummary,
+    daily: Vec<RtkDay>,
 }
 
 /// Read the card with a 60 s memory cache. The lock is intentionally held
@@ -551,19 +473,8 @@ pub fn integration_targets() -> Vec<RtkIntegrationTarget> {
 pub fn integration_scope(id: &str) -> Option<&'static str> {
     match id {
         "cline" | "kilocode" | "antigravity" | "kimi" => Some("project"),
-        "codex"
-        | "claude"
-        | "cursor"
-        | "trae"
-        | "windsurf"
-        | "copilot"
-        | "gemini"
-        | "opencode"
-        | "droid"
-        | "vibe"
-        | "hermes"
-        | "pi"
-        | "omp" => Some("global"),
+        "codex" | "claude" | "cursor" | "trae" | "windsurf" | "copilot" | "gemini" | "opencode"
+        | "droid" | "vibe" | "hermes" | "pi" | "omp" => Some("global"),
         _ => None,
     }
 }
@@ -636,7 +547,8 @@ pub async fn install_rtk() -> Result<(), String> {
 }
 
 pub async fn install_integration(id: &str, project_dir: Option<&Path>) -> Result<(), String> {
-    let scope = integration_scope(id).ok_or_else(|| "unknown RTK integration target".to_string())?;
+    let scope =
+        integration_scope(id).ok_or_else(|| "unknown RTK integration target".to_string())?;
     let args = integration_args(id).ok_or_else(|| "unknown RTK integration target".to_string())?;
     let binary = rtk_binary().ok_or_else(|| "RTK is not installed".to_string())?;
     let mut command = crate::platform::hidden_command(&binary.to_string_lossy());
@@ -693,16 +605,12 @@ async fn collect() -> RtkSavings {
             ..RtkSavings::default()
         };
     };
-    // Read the project DB before the CLI summary. Commands can land between
-    // the two reads, and that ordering makes the CLI total the newer side:
-    // the breakdown may lag by a few commands, but it cannot exceed it.
-    let project = scan_projects(project_db());
     let output = tokio::time::timeout(CLI_TIMEOUT, async {
         // Console child: go through the platform seam so release builds
         // never flash a terminal window (platform::hidden_command).
         let mut command = crate::platform::hidden_command(&bin.to_string_lossy());
         command
-            .args(["gain", "--all", "--format", "json"])
+            .args(["gain", "--daily", "--format", "json"])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true)
@@ -724,61 +632,38 @@ async fn collect() -> RtkSavings {
                 }
             }
         }
-        Ok(Ok(_)) => {
+        Ok(Ok(out)) => {
             return RtkSavings {
                 status: "unreadable".into(),
-                error: Some("rtk gain exited with an error".into()),
+                error: Some(command_error(&out, "rtk gain failed")),
                 captured_at,
                 ..RtkSavings::default()
             }
         }
-        Ok(Err(_)) | Err(_) => {
+        Ok(Err(error)) => {
             return RtkSavings {
                 status: "unreadable".into(),
-                error: Some("rtk gain timed out or could not be started".into()),
+                error: Some(format!("rtk gain could not be started: {error}")),
+                captured_at,
+                ..RtkSavings::default()
+            }
+        }
+        Err(_) => {
+            return RtkSavings {
+                status: "unreadable".into(),
+                error: Some("rtk gain timed out".into()),
                 captured_at,
                 ..RtkSavings::default()
             }
         }
     };
 
-    let mut history = HistoryFile::default();
-    let mut history_error = None;
-    match load_history() {
-        Ok(file) => history = file,
-        Err(error) => {
-            // Keep the unreadable file for diagnosis instead of silently
-            // replacing it with today's rows on the next merge.
-            let _ = std::fs::rename(history_path(), history_path().with_extension("json.bad"));
-            history_error = Some(error);
-        }
-    }
-    if history_error.is_none() {
-        history_error = merge_history(&mut history, &doc.daily, captured_at).err();
-    }
-    let merged = merged_daily(&history, &doc.daily);
-    let today = Local::now().date_naive();
-    let daily = last_days(&merged, today, 30);
-    let project = project.map(|rows| build_windows(&doc, &merged, today, rows));
-    let (windows, projects_error) = match project {
-        Ok(windows) => (windows, None),
-        Err(message) => {
-            let windows = RtkWindows {
-                today: window_from_daily(&doc, &merged, today, 1),
-                d7: window_from_daily(&doc, &merged, today, 7),
-                d30: window_from_daily(&doc, &merged, today, 30),
-                all: window_from_daily(&doc, &merged, today, 0),
-            };
-            (windows, Some(message))
-        }
-    };
     RtkSavings {
         status: "ok".into(),
-        error: history_error,
+        error: None,
         captured_at,
-        windows,
-        daily,
-        projects_error,
+        summary: doc.summary,
+        daily: doc.daily,
     }
 }
 
@@ -789,7 +674,7 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn rtk_binary() -> Option<PathBuf> {
+pub(crate) fn rtk_binary() -> Option<PathBuf> {
     // An explicit override is authoritative: a typo must read as "missing"
     // instead of silently probing PATH and showing some other install.
     if let Ok(path) = std::env::var("RTK_BIN") {
@@ -833,44 +718,64 @@ fn rtk_binary() -> Option<PathBuf> {
 }
 
 fn parse_gain(raw: &str) -> Result<GainDoc, String> {
-    let value: Value = serde_json::from_str(raw.trim())
+    // RTK writes only JSON to stdout, but tolerate a diagnostic line around
+    // the object the way Magpie's reader does.
+    let start = raw
+        .find('{')
+        .ok_or_else(|| "rtk gain returned invalid JSON".to_string())?;
+    let end = raw
+        .rfind('}')
+        .filter(|end| *end >= start)
+        .ok_or_else(|| "rtk gain returned invalid JSON".to_string())?;
+    let value: Value = serde_json::from_str(&raw[start..=end])
         .map_err(|_| "rtk gain returned invalid JSON".to_string())?;
     let summary = value
         .get("summary")
+        .and_then(Value::as_object)
         .ok_or_else(|| "rtk gain JSON has no summary".to_string())?;
-    let total_saved =
-        num(summary.get("total_saved")).ok_or_else(|| "summary.total_saved missing".to_string())?;
-    let total_commands = num(summary.get("total_commands"))
-        .map(|v| v.max(0.0) as u64)
-        .unwrap_or(0);
-    let total_input = num(summary.get("total_input")).unwrap_or(0.0);
-    let savings_pct = num(summary.get("avg_savings_pct"));
-    let daily = value
+    let input_tokens = amount(summary.get("total_input")).unwrap_or(0.0);
+    let saved_tokens = amount(summary.get("total_saved")).unwrap_or(0.0);
+    let output_tokens = amount(summary.get("total_output"))
+        .unwrap_or_else(|| (input_tokens - saved_tokens).max(0.0));
+    let commands = count(summary.get("total_commands"));
+    let compression_pct = percent(
+        summary
+            .get("avg_savings_pct")
+            .or_else(|| summary.get("savings_pct")),
+        saved_tokens,
+        input_tokens,
+    );
+    let mut daily: Vec<RtkDay> = value
         .get("daily")
         .and_then(Value::as_array)
         .map(|rows| rows.iter().filter_map(parse_cli_day).collect())
         .unwrap_or_default();
+    daily.sort_by(|a, b| a.date.cmp(&b.date));
     Ok(GainDoc {
-        total_saved,
-        total_commands,
-        total_input,
-        savings_pct,
+        summary: RtkSummary {
+            saved_tokens,
+            output_tokens,
+            commands,
+            compression_pct,
+        },
         daily,
     })
 }
 
-fn parse_cli_day(row: &Value) -> Option<CliDay> {
-    let date = row.get("date")?.as_str()?.trim().to_string();
-    if date.len() != 10 || parse_date(&date).is_none() {
+fn parse_cli_day(row: &Value) -> Option<RtkDay> {
+    let date = row.get("date")?.as_str()?.trim();
+    if date.is_empty() {
         return None;
     }
-    Some(CliDay {
-        date,
-        saved_tokens: num(row.get("saved_tokens")).unwrap_or(0.0),
-        commands: num(row.get("commands")).unwrap_or(0.0).max(0.0) as u64,
-        input_tokens: num(row.get("input_tokens")).unwrap_or(0.0),
-        output_tokens: num(row.get("output_tokens")).unwrap_or(0.0),
-        savings_pct: num(row.get("savings_pct")),
+    let input_tokens = amount(row.get("input_tokens")).unwrap_or(0.0);
+    let saved_tokens = amount(row.get("saved_tokens")).unwrap_or(0.0);
+    Some(RtkDay {
+        date: date.to_string(),
+        saved_tokens,
+        output_tokens: amount(row.get("output_tokens"))
+            .unwrap_or_else(|| (input_tokens - saved_tokens).max(0.0)),
+        commands: count(row.get("commands")),
+        compression_pct: percent(row.get("savings_pct"), saved_tokens, input_tokens),
     })
 }
 
@@ -882,494 +787,26 @@ fn num(value: Option<&Value>) -> Option<f64> {
     }
 }
 
-impl GainDoc {
-    fn today_saved(&self, merged: &BTreeMap<String, CliDay>, today: NaiveDate) -> f64 {
-        merged
-            .get(&today.format("%Y-%m-%d").to_string())
-            .map(|d| d.saved_tokens)
-            .unwrap_or(0.0)
-    }
-
-    fn window_saved(&self, merged: &BTreeMap<String, CliDay>, today: NaiveDate, days: i64) -> f64 {
-        if days <= 0 {
-            return self.total_saved;
-        }
-        let start = today - chrono::Duration::days(days - 1);
-        merged
-            .values()
-            .filter(|d| parse_date(&d.date).is_some_and(|date| date >= start && date <= today))
-            .map(|d| d.saved_tokens)
-            .sum()
-    }
+fn amount(value: Option<&Value>) -> Option<f64> {
+    num(value)
+        .filter(|value| value.is_finite())
+        .map(|value| value.max(0.0))
 }
 
-fn parse_date(text: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()
+fn count(value: Option<&Value>) -> u64 {
+    amount(value).unwrap_or(0.0) as u64
 }
 
-fn merged_daily(history: &HistoryFile, cli: &[CliDay]) -> BTreeMap<String, CliDay> {
-    let mut merged: BTreeMap<String, CliDay> = history
-        .days
-        .iter()
-        .map(|(date, day)| {
-            (
-                date.clone(),
-                CliDay {
-                    date: date.clone(),
-                    saved_tokens: day.saved_tokens,
-                    commands: day.commands,
-                    input_tokens: day.input_tokens,
-                    output_tokens: day.output_tokens,
-                    savings_pct: day.savings_pct,
-                },
-            )
-        })
-        .collect();
-    for day in cli {
-        merged.insert(day.date.clone(), day.clone());
-    }
-    merged
-}
-
-fn last_days(merged: &BTreeMap<String, CliDay>, today: NaiveDate, days: i64) -> Vec<RtkDay> {
-    (0..days)
-        .map(|offset| today - chrono::Duration::days(days - 1 - offset))
-        .map(|date| {
-            let key = date.format("%Y-%m-%d").to_string();
-            let day = merged.get(&key);
-            RtkDay {
-                date: key,
-                saved_tokens: day.map(|d| d.saved_tokens).unwrap_or(0.0),
-                commands: day.map(|d| d.commands).unwrap_or(0),
-                compression_pct: day.and_then(|d| d.savings_pct),
-            }
-        })
-        .collect()
-}
-
-fn history_path() -> PathBuf {
-    crate::providers::config_dir().join("rtk_savings_history.json")
-}
-
-fn load_history() -> Result<HistoryFile, String> {
-    let raw = match std::fs::read_to_string(history_path()) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(HistoryFile {
-                version: HISTORY_VERSION,
-                ..HistoryFile::default()
-            })
-        }
-        Err(err) => return Err(format!("read rtk history: {err}")),
-    };
-    let mut file: HistoryFile = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
-        .map_err(|err| format!("parse rtk history: {err}"))?;
-    file.version = HISTORY_VERSION;
-    Ok(file)
-}
-
-fn merge_history(file: &mut HistoryFile, daily: &[CliDay], captured_at: i64) -> Result<(), String> {
-    merge_into(file, daily, captured_at);
-    if let Some(today) = file.days.keys().filter_map(|d| parse_date(d)).max() {
-        let cutoff = today - chrono::Duration::days(KEEP_DAYS - 1);
-        file.days
-            .retain(|date, _| parse_date(date).is_some_and(|d| d >= cutoff));
-    }
-    file.version = HISTORY_VERSION;
-    let path = history_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| format!("create rtk history dir: {err}"))?;
-    }
-    let bytes =
-        serde_json::to_vec_pretty(file).map_err(|err| format!("encode rtk history: {err}"))?;
-    crate::state_file::write_bytes_atomic(&path, &bytes)
-        .map_err(|err| format!("replace rtk history: {err}"))?;
-    Ok(())
-}
-
-/// Same-day rows are replaced, never added — RTK's daily row already covers
-/// the whole day, so a second refresh must not double the snapshot.
-fn merge_into(file: &mut HistoryFile, daily: &[CliDay], captured_at: i64) {
-    for day in daily {
-        file.days.insert(
-            day.date.clone(),
-            HistoryDay {
-                saved_tokens: day.saved_tokens,
-                commands: day.commands,
-                input_tokens: day.input_tokens,
-                output_tokens: day.output_tokens,
-                savings_pct: day.savings_pct,
-                captured_at,
-            },
-        );
-    }
-}
-
-fn project_db() -> PathBuf {
-    let local = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::data_local_dir().unwrap_or_default());
-    local.join("rtk").join("history.db")
-}
-
-#[derive(Clone, Default)]
-struct DbRow {
-    date: NaiveDate,
-    channel: Option<String>,
-    name: Option<String>,
-    saved: f64,
-    commands: u64,
-}
-
-fn scan_projects(db: PathBuf) -> Result<Vec<DbRow>, String> {
-    if !db.is_file() {
-        return Ok(Vec::new());
-    }
-    let dir = std::env::temp_dir().join(format!(
-        "pane-rtk-{}-{}",
-        std::process::id(),
-        COPY_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir)
-        .map_err(|_| "copy RTK history: create temp dir failed".to_string())?;
-    let local = dir.join("history.db");
-    let copied = std::fs::copy(&db, &local).map_err(|_| "copy RTK history failed".to_string())?;
-    if copied == 0 {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err("RTK history is empty".into());
-    }
-    for suffix in ["-wal", "-shm"] {
-        let sidecar = PathBuf::from(format!("{}{}", db.display(), suffix));
-        if sidecar.is_file() {
-            let _ = std::fs::copy(&sidecar, dir.join(format!("history.db{suffix}")));
-        }
-    }
-    let result = read_commands(&local);
-    let _ = std::fs::remove_dir_all(&dir);
-    result
-}
-
-fn read_commands(db: &Path) -> Result<Vec<DbRow>, String> {
-    let conn =
-        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|_| "open RTK history copy failed".to_string())?;
-    let _ = conn.pragma_update(None, "query_only", 1);
-    let mut stmt = conn
-        .prepare("SELECT timestamp, project_path, COALESCE(saved_tokens, 0), rtk_cmd FROM commands")
-        .map_err(|_| "RTK commands table is unavailable".to_string())?;
-    let rows = stmt
-        .query_map([], |row| {
-            let ts: String = row.get(0)?;
-            let path: String = row.get(1)?;
-            let saved: f64 = row.get::<_, f64>(2).unwrap_or(0.0);
-            let rtk_cmd: String = row.get(3).unwrap_or_default();
-            Ok((ts, path, saved, rtk_cmd))
-        })
-        .map_err(|_| "read RTK commands failed".to_string())?;
-    let mut out = Vec::new();
-    for row in rows.flatten() {
-        let (ts, path, saved, rtk_cmd) = row;
-        let Ok(parsed) = DateTime::parse_from_rfc3339(&ts) else {
-            continue;
-        };
-        let date = parsed.with_timezone(&Local).date_naive();
-        out.push(DbRow {
-            date,
-            channel: clean_channel(&rtk_cmd),
-            name: clean_project(&path),
-            saved: saved.max(0.0),
-            commands: 1,
-        });
-    }
-    Ok(out)
-}
-
-fn clean_channel(raw: &str) -> Option<String> {
-    let mut parts = raw.split_whitespace();
-    let first = parts.next()?;
-    let channel = if first.rsplit(['\\', '/']).next().is_some_and(|name| {
-        name.eq_ignore_ascii_case("rtk") || name.eq_ignore_ascii_case("rtk.exe")
-    }) {
-        parts.next()?
-    } else {
-        first
-    };
-    let channel = channel.trim().to_ascii_lowercase();
-    (!channel.is_empty() && !channel.starts_with('-')).then_some(channel)
-}
-
-fn clean_project(raw: &str) -> Option<String> {
-    clean_project_with_home(raw, dirs::home_dir().as_deref())
-}
-
-fn clean_project_with_home(raw: &str, home: Option<&Path>) -> Option<String> {
-    let path = raw.trim().strip_prefix(r"\\?\").unwrap_or(raw.trim());
-    if path.is_empty() {
-        return None;
-    }
-    let lower = path.replace('/', "\\").to_ascii_lowercase();
-    let normalized = lower.trim_end_matches('\\');
-    let is_home = home.is_some_and(|home| {
-        let home = home.to_string_lossy();
-        let home = home.strip_prefix(r"\\?\").unwrap_or(&home);
-        normalized
-            == home
-                .replace('/', "\\")
-                .to_ascii_lowercase()
-                .trim_end_matches('\\')
-    });
-    let is_drive_root = normalized.len() == 2
-        && normalized.as_bytes()[0].is_ascii_alphabetic()
-        && normalized.as_bytes()[1] == b':';
-    if lower.contains("\\appdata\\")
-        || lower.contains("\\temp\\")
-        || lower.contains("\\.qoder-cn")
-        || lower.ends_with("\\resources\\app")
-        || lower.contains("\\resources\\app\\")
-        || is_home
-        || is_drive_root
-    {
-        return None;
-    }
-    let name = path.rsplit(['\\', '/']).find(|part| !part.is_empty())?;
-    if name.ends_with(':') || name == "." || name == ".." || name.len() > 80 {
-        return None;
-    }
-    if looks_like_date(name) || looks_like_hash(name) {
-        return None;
-    }
-    Some(name.to_string())
-}
-
-fn looks_like_date(text: &str) -> bool {
-    text.len() == 10
-        && text.as_bytes()[4] == b'-'
-        && text.as_bytes()[7] == b'-'
-        && text
-            .bytes()
-            .enumerate()
-            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
-}
-
-fn looks_like_hash(text: &str) -> bool {
-    text.len() >= 8 && text.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-}
-
-fn build_windows(
-    doc: &GainDoc,
-    merged: &BTreeMap<String, CliDay>,
-    today: NaiveDate,
-    rows: Vec<DbRow>,
-) -> RtkWindows {
-    let mut today_win = WindowAgg::default();
-    let mut d7 = WindowAgg::default();
-    let mut d30 = WindowAgg::default();
-    let mut all = WindowAgg::default();
-    let d7_start = today - chrono::Duration::days(6);
-    let d30_start = today - chrono::Duration::days(29);
-    for row in rows {
-        let windows = [
-            (row.date == today, &mut today_win),
-            (row.date >= d7_start && row.date <= today, &mut d7),
-            (row.date >= d30_start && row.date <= today, &mut d30),
-            (true, &mut all),
-        ];
-        for (include, win) in windows {
-            if !include {
-                continue;
-            }
-            win.commands += row.commands;
-            if let Some(channel) = &row.channel {
-                let entry = win.channels.entry(channel.clone()).or_default();
-                entry.0 += row.saved;
-                entry.1 += row.commands;
-            }
-            if let Some(name) = &row.name {
-                let entry = win.projects.entry(name.clone()).or_default();
-                entry.0 += row.saved;
-                entry.1 += row.commands;
-                win.clean_saved += row.saved;
+fn percent(value: Option<&Value>, saved: f64, input: f64) -> f64 {
+    num(value)
+        .filter(|value| value.is_finite())
+        .unwrap_or_else(|| {
+            if input > 0.0 {
+                saved / input * 100.0
             } else {
-                win.noise_saved += row.saved;
-                win.noise_commands += row.commands;
+                0.0
             }
-        }
-    }
-    RtkWindows {
-        today: today_win.finish(
-            doc.today_saved(merged, today),
-            doc.today_commands(merged, today),
-            doc.window_compression(merged, today, 1),
-        ),
-        d7: d7.finish(
-            doc.window_saved(merged, today, 7),
-            doc.window_commands(merged, today, 7),
-            doc.window_compression(merged, today, 7),
-        ),
-        d30: d30.finish(
-            doc.window_saved(merged, today, 30),
-            doc.window_commands(merged, today, 30),
-            doc.window_compression(merged, today, 30),
-        ),
-        all: all.finish(doc.total_saved, doc.total_commands, doc.compression()),
-    }
-}
-
-impl GainDoc {
-    fn compression(&self) -> Option<f64> {
-        if self.total_input > 0.0 {
-            Some(self.total_saved / self.total_input * 100.0)
-        } else {
-            self.savings_pct
-        }
-    }
-
-    fn window_compression(
-        &self,
-        merged: &BTreeMap<String, CliDay>,
-        today: NaiveDate,
-        days: i64,
-    ) -> Option<f64> {
-        if days <= 0 {
-            return self.compression();
-        }
-        let start = today - chrono::Duration::days(days - 1);
-        let mut input = 0.0;
-        let mut saved = 0.0;
-        for day in merged.values() {
-            if parse_date(&day.date).is_some_and(|date| date >= start && date <= today) {
-                input += day.input_tokens;
-                saved += day.saved_tokens;
-            }
-        }
-        (input > 0.0).then_some(saved / input * 100.0)
-    }
-
-    fn today_commands(&self, merged: &BTreeMap<String, CliDay>, today: NaiveDate) -> u64 {
-        merged
-            .get(&today.format("%Y-%m-%d").to_string())
-            .map(|d| d.commands)
-            .unwrap_or(0)
-    }
-
-    fn window_commands(
-        &self,
-        merged: &BTreeMap<String, CliDay>,
-        today: NaiveDate,
-        days: i64,
-    ) -> u64 {
-        if days <= 0 {
-            return self.total_commands;
-        }
-        let start = today - chrono::Duration::days(days - 1);
-        merged
-            .values()
-            .filter(|d| parse_date(&d.date).is_some_and(|date| date >= start && date <= today))
-            .map(|d| d.commands)
-            .sum()
-    }
-}
-
-#[derive(Default)]
-struct WindowAgg {
-    commands: u64,
-    clean_saved: f64,
-    noise_saved: f64,
-    noise_commands: u64,
-    channels: BTreeMap<String, (f64, u64)>,
-    projects: BTreeMap<String, (f64, u64)>,
-}
-
-impl WindowAgg {
-    fn finish(self, saved: f64, commands: u64, compression: Option<f64>) -> RtkWindow {
-        // The RTK CLI summary owns the window total. Its history DB can briefly
-        // lead the summary by a few hundred bytes when a command is landing, so
-        // scale the attribution to the CLI budget instead of hiding all rows.
-        let db_saved = self.clean_saved + self.noise_saved;
-        let scale = if db_saved > saved && db_saved > 0.0 {
-            saved.max(0.0) / db_saved
-        } else {
-            1.0
-        };
-        let clean_saved = self.clean_saved * scale;
-        let channel_commands: u64 = self.channels.values().map(|(_, commands)| commands).sum();
-        let mut channels: Vec<RtkChannel> = self
-            .channels
-            .into_iter()
-            .map(|(name, (saved, commands))| RtkChannel {
-                name,
-                saved_tokens: saved * scale,
-                commands,
-            })
-            .collect();
-        channels.sort_by(|a, b| {
-            b.saved_tokens
-                .partial_cmp(&a.saved_tokens)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        let total_channel_saved: f64 = channels.iter().map(|channel| channel.saved_tokens).sum();
-        channels.truncate(TOP_PROJECTS);
-        let shown_channel_saved: f64 = channels.iter().map(|channel| channel.saved_tokens).sum();
-        let shown_channel_commands: u64 = channels.iter().map(|channel| channel.commands).sum();
-        let attributed_commands: u64 = self.projects.values().map(|(_, commands)| commands).sum();
-        let mut projects: Vec<RtkProject> = self
-            .projects
-            .into_iter()
-            .map(|(name, (saved, commands))| RtkProject {
-                name,
-                saved_tokens: saved * scale,
-                commands,
-            })
-            .collect();
-        projects.sort_by(|a, b| {
-            b.saved_tokens
-                .partial_cmp(&a.saved_tokens)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        let total_attributed: f64 = projects.iter().map(|p| p.saved_tokens).sum();
-        let total_attributed_commands: u64 = projects.iter().map(|p| p.commands).sum();
-        projects.truncate(TOP_PROJECTS);
-        let shown: f64 = projects.iter().map(|p| p.saved_tokens).sum();
-        let shown_commands: u64 = projects.iter().map(|p| p.commands).sum();
-        RtkWindow {
-            saved_tokens: saved,
-            commands,
-            compression_pct: compression,
-            channels,
-            other_channels_saved: (total_channel_saved - shown_channel_saved).max(0.0),
-            other_channels_commands: channel_commands.saturating_sub(shown_channel_commands),
-            unattributed_channel_saved: (saved - total_channel_saved).max(0.0),
-            unattributed_channel_commands: commands.saturating_sub(channel_commands),
-            projects,
-            other_saved: (total_attributed - shown).max(0.0),
-            other_commands: total_attributed_commands.saturating_sub(shown_commands),
-            unattributed_saved: (saved - clean_saved).max(0.0),
-            unattributed_commands: commands.saturating_sub(attributed_commands),
-        }
-    }
-}
-
-fn window_from_daily(
-    doc: &GainDoc,
-    merged: &BTreeMap<String, CliDay>,
-    today: NaiveDate,
-    days: i64,
-) -> RtkWindow {
-    let saved = doc.window_saved(merged, today, days);
-    let commands = doc.window_commands(merged, today, days);
-    let compression = doc.window_compression(merged, today, days);
-    RtkWindow {
-        saved_tokens: saved,
-        commands,
-        compression_pct: compression,
-        unattributed_saved: saved,
-        unattributed_commands: commands,
-        unattributed_channel_saved: saved,
-        unattributed_channel_commands: commands,
-        ..RtkWindow::default()
-    }
+        })
 }
 
 #[cfg(test)]
@@ -1377,115 +814,136 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = r#"{
-      "summary":{"total_commands":10,"total_input":1000,"total_saved":900,"avg_savings_pct":90},
+      "summary":{
+        "total_commands":10,
+        "total_input":1000,
+        "total_output":100,
+        "total_saved":900,
+        "avg_savings_pct":90
+      },
       "daily":[
-        {"date":"2026-10-24","commands":7,"input_tokens":700,"output_tokens":70,"saved_tokens":630,"savings_pct":90},
-        {"date":"2026-10-23","commands":3,"input_tokens":300,"output_tokens":30,"saved_tokens":270,"savings_pct":90}
+        {"date":"2026-10-23","commands":3,"input_tokens":300,"output_tokens":30,"saved_tokens":270,"savings_pct":90},
+        {"date":"2026-10-24","commands":7,"input_tokens":700,"output_tokens":70,"saved_tokens":630,"savings_pct":90}
       ]
     }"#;
 
     #[test]
-    fn parses_gain_and_builds_windows() {
+    fn parses_canonical_gain_summary_and_daily() {
         let doc = parse_gain(SAMPLE).expect("parse");
-        assert_eq!(doc.total_saved, 900.0);
-        assert_eq!(doc.total_commands, 10);
+        assert_eq!(doc.summary.saved_tokens, 900.0);
+        assert_eq!(doc.summary.output_tokens, 100.0);
+        assert_eq!(doc.summary.commands, 10);
+        assert_eq!(doc.summary.compression_pct, 90.0);
         assert_eq!(doc.daily.len(), 2);
-        let today = parse_date("2026-10-24").unwrap();
-        let merged = merged_daily(&HistoryFile::default(), &doc.daily);
-        assert_eq!(doc.window_saved(&merged, today, 1), 630.0);
-        assert_eq!(doc.window_saved(&merged, today, 7), 900.0);
-        assert_eq!(doc.window_commands(&merged, today, 7), 10);
+        assert_eq!(doc.daily[0].date, "2026-10-23");
+        assert_eq!(doc.daily[1].date, "2026-10-24");
+        assert_eq!(doc.daily[1].saved_tokens, 630.0);
+        assert_eq!(doc.daily[1].output_tokens, 70.0);
+        assert_eq!(doc.daily[1].commands, 7);
+        assert_eq!(doc.daily[1].compression_pct, 90.0);
     }
 
     #[test]
-    fn rejects_invalid_or_old_json() {
+    fn zero_usage_is_a_successful_empty_summary() {
+        let doc = parse_gain(
+            r#"{
+              "summary":{
+                "total_commands":0,
+                "total_input":0,
+                "total_output":0,
+                "total_saved":0,
+                "avg_savings_pct":0
+              },
+              "daily":[]
+            }"#,
+        )
+        .expect("parse");
+        assert_eq!(doc.summary.saved_tokens, 0.0);
+        assert_eq!(doc.summary.output_tokens, 0.0);
+        assert_eq!(doc.summary.commands, 0);
+        assert_eq!(doc.summary.compression_pct, 0.0);
+        assert!(doc.daily.is_empty());
+    }
+
+    #[test]
+    fn legacy_missing_output_and_percent_are_derived() {
+        let doc = parse_gain(
+            r#"{
+              "summary":{"total_commands":2,"total_input":100,"total_saved":40},
+              "daily":[
+                {"date":"2026-10-24","commands":2,"input_tokens":100,"saved_tokens":40}
+              ]
+            }"#,
+        )
+        .expect("parse");
+        assert_eq!(doc.summary.output_tokens, 60.0);
+        assert_eq!(doc.summary.compression_pct, 40.0);
+        assert_eq!(doc.daily[0].output_tokens, 60.0);
+        assert_eq!(doc.daily[0].compression_pct, 40.0);
+    }
+
+    #[test]
+    fn rejects_invalid_or_summaryless_json() {
         assert!(parse_gain("not json").is_err());
         assert!(parse_gain(r#"{"daily":[]}"#).is_err());
+        assert!(parse_gain("{}").is_err());
     }
 
     #[test]
-    fn project_names_filter_noise_and_show_basename() {
-        assert_eq!(clean_project(r"\\?\D:\code\pane").as_deref(), Some("pane"));
-        assert_eq!(
-            clean_project(r"D:\code\Firefly").as_deref(),
-            Some("Firefly")
-        );
-        assert_eq!(
-            clean_project(r"C:\Users\Lenovo\AppData\Local\Temp\2026-10-24\f628eddd"),
-            None
-        );
-        assert_eq!(clean_project(r"C:\Users\Lenovo\.qoder-cn"), None);
-        assert_eq!(
-            clean_project(r"C:\Users\Lenovo\.qoder-cn\resources\app"),
-            None
-        );
-        assert_eq!(clean_project(r"D:\tools\resources\app\project"), None);
-        assert_eq!(clean_project(r"D:\code\2026-10-24"), None);
-        for home in [r"C:\Users\alice", r"D:\Users\bob", "/home/tester"] {
-            assert_eq!(clean_project_with_home(home, Some(Path::new(home))), None);
-            assert_eq!(
-                clean_project_with_home(&format!("{home}/"), Some(Path::new(home))),
-                None
-            );
-        }
-        assert_eq!(
-            clean_project_with_home(r"\\?\D:\Users\BOB", Some(Path::new("d:/Users/bob/"))),
-            None
-        );
-        for root in ["C:\\", "D:/", "z:\\", "/"] {
-            assert_eq!(clean_project_with_home(root, None), None);
-        }
-        assert_eq!(
-            clean_project_with_home(r"D:\projects\bob", Some(Path::new(r"D:\Users\bob")))
-                .as_deref(),
-            Some("bob")
-        );
+    fn tolerates_lines_around_the_json_object() {
+        let doc =
+            parse_gain(&format!("console warning\n{SAMPLE}\nend")).expect("parse surrounded JSON");
+        assert_eq!(doc.summary.saved_tokens, 900.0);
+    }
+
+    #[test]
+    fn response_serializes_with_camel_case_fields() {
+        let doc = parse_gain(SAMPLE).expect("parse");
+        let value = serde_json::to_value(RtkSavings {
+            status: "ok".into(),
+            captured_at: 1,
+            summary: doc.summary,
+            daily: doc.daily,
+            ..RtkSavings::default()
+        })
+        .expect("serialize");
+        assert!(value.get("capturedAt").is_some());
+        assert!(value
+            .get("summary")
+            .and_then(|v| v.get("savedTokens"))
+            .is_some());
+        assert!(value
+            .get("summary")
+            .and_then(|v| v.get("outputTokens"))
+            .is_some());
+        assert!(value
+            .get("summary")
+            .and_then(|v| v.get("compressionPct"))
+            .is_some());
+        let day = value
+            .get("daily")
+            .and_then(Value::as_array)
+            .and_then(|days| days.first())
+            .expect("daily row");
+        assert!(day.get("savedTokens").is_some());
+        assert!(day.get("outputTokens").is_some());
+        assert!(day.get("compressionPct").is_some());
     }
 
     #[tokio::test]
-    #[ignore = "real-machine RTK probe; reads the local rtk CLI and history.db"]
+    #[ignore = "real-machine RTK probe; reads the local rtk CLI"]
     async fn real_machine_rtk_savings_is_readable() {
         let data = collect().await;
         eprintln!(
-            "rtk status={} windows={{today:{},d7:{},d30:{},all:{}}} projects={} unattributed={} projects_error={:?}",
+            "rtk status={} saved={} output={} commands={} pct={} days={}",
             data.status,
-            data.windows.today.saved_tokens,
-            data.windows.d7.saved_tokens,
-            data.windows.d30.saved_tokens,
-            data.windows.all.saved_tokens,
-            data.windows.d30.projects.len(),
-            data.windows.d30.unattributed_saved,
-            data.projects_error,
+            data.summary.saved_tokens,
+            data.summary.output_tokens,
+            data.summary.commands,
+            data.summary.compression_pct,
+            data.daily.len(),
         );
         assert!(data.status == "ok" || data.status == "missing");
-    }
-
-    #[test]
-    fn database_overshoot_is_scaled_into_the_cli_budget() {
-        let mut agg = WindowAgg::default();
-        agg.clean_saved = 700.0;
-        agg.commands = 8;
-        agg.projects.insert("project".into(), (700.0, 8));
-        let win = agg.finish(630.0, 7, None);
-        assert_eq!(win.projects[0].saved_tokens, 630.0);
-        assert_eq!(win.other_saved, 0.0);
-        assert_eq!(win.unattributed_saved, 0.0);
-        assert_eq!(
-            win.projects[0].saved_tokens + win.other_saved + win.unattributed_saved,
-            win.saved_tokens,
-        );
-    }
-
-    #[test]
-    fn command_channel_is_the_rtk_subcommand_family() {
-        assert_eq!(clean_channel("rtk git status"), Some("git".into()));
-        assert_eq!(
-            clean_channel(r"C:\tools\rtk.exe cargo test"),
-            Some("cargo".into())
-        );
-        assert_eq!(clean_channel("rtk rg pattern"), Some("rg".into()));
-        assert_eq!(clean_channel(""), None);
-        assert_eq!(clean_channel("rtk"), None);
     }
 
     #[test]
@@ -1556,138 +1014,5 @@ mod tests {
         let empty = integration_probe("claude", &root.join("empty"), None);
         assert_eq!(detect_probe(&empty), ("none", false));
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn history_merge_replaces_same_day() {
-        let mut file = HistoryFile::default();
-        let day = CliDay {
-            date: "2026-10-24".into(),
-            saved_tokens: 100.0,
-            commands: 1,
-            input_tokens: 120.0,
-            output_tokens: 20.0,
-            savings_pct: Some(83.3),
-        };
-        merge_into(&mut file, &[day.clone()], 1);
-        merge_into(
-            &mut file,
-            &[CliDay {
-                saved_tokens: 140.0,
-                ..day
-            }],
-            2,
-        );
-        assert_eq!(file.days["2026-10-24"].saved_tokens, 140.0);
-        assert_eq!(file.days.len(), 1);
-    }
-
-    #[test]
-    fn history_fills_days_the_cli_no_longer_returns() {
-        let mut file = HistoryFile::default();
-        merge_into(
-            &mut file,
-            &[CliDay {
-                date: "2026-10-01".into(),
-                saved_tokens: 42.0,
-                commands: 2,
-                input_tokens: 50.0,
-                output_tokens: 5.0,
-                savings_pct: Some(84.0),
-            }],
-            1,
-        );
-        let merged = merged_daily(&file, &[]);
-        let today = parse_date("2026-10-03").unwrap();
-        let daily = last_days(&merged, today, 7);
-        let old = daily
-            .iter()
-            .find(|d| d.date == "2026-10-01")
-            .expect("snapshot day");
-        assert_eq!(old.saved_tokens, 42.0);
-        assert_eq!(old.commands, 2);
-    }
-
-    #[test]
-    fn missing_or_corrupt_project_db_degrades_without_panicking() {
-        let dir = std::env::temp_dir().join(format!("pane-rtk-probe-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(scan_projects(dir.join("absent.db")).unwrap().is_empty());
-        let bad = dir.join("history.db");
-        std::fs::write(&bad, b"this is not sqlite").unwrap();
-        assert!(scan_projects(bad).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn projects_and_unattributed_add_up_to_the_window_total() {
-        let doc = parse_gain(SAMPLE).expect("parse");
-        let today = parse_date("2026-10-24").unwrap();
-        let merged = merged_daily(&HistoryFile::default(), &doc.daily);
-        let rows = vec![
-            DbRow {
-                date: today,
-                channel: Some("rg".into()),
-                name: Some("pane".into()),
-                saved: 400.0,
-                commands: 2,
-            },
-            DbRow {
-                date: today,
-                channel: Some("read".into()),
-                name: None,
-                saved: 100.0,
-                commands: 1,
-            },
-        ];
-        let windows = build_windows(&doc, &merged, today, rows);
-        let today_win = &windows.today;
-        assert_eq!(today_win.saved_tokens, 630.0);
-        assert_eq!(today_win.commands, 7);
-        assert_eq!(today_win.projects.len(), 1);
-        assert_eq!(today_win.projects[0].name, "pane");
-        // 630 total − 400 attributed = 230; the hidden path never leaks.
-        assert_eq!(today_win.unattributed_saved, 230.0);
-        assert_eq!(today_win.unattributed_commands, 5);
-        assert_eq!(today_win.compression_pct, Some(90.0));
-        assert_eq!(today_win.channels.len(), 2);
-        assert_eq!(today_win.channels[0].name, "rg");
-        assert_eq!(today_win.unattributed_channel_saved, 130.0);
-        let channel_total: f64 = today_win.channels.iter().map(|c| c.saved_tokens).sum();
-        assert_eq!(
-            channel_total + today_win.other_channels_saved + today_win.unattributed_channel_saved,
-            today_win.saved_tokens,
-        );
-    }
-
-    #[test]
-    fn project_breakdown_never_exceeds_the_global_total() {
-        let doc = parse_gain(SAMPLE).expect("parse");
-        let today = parse_date("2026-10-24").unwrap();
-        let merged = merged_daily(&HistoryFile::default(), &doc.daily);
-        let rows = (0..7)
-            .map(|i| DbRow {
-                date: today,
-                channel: Some(if i % 2 == 0 {
-                    "rg".into()
-                } else {
-                    "git".into()
-                }),
-                name: Some(format!("project-{i}")),
-                saved: if i < TOP_PROJECTS { 60.0 } else { 50.0 },
-                commands: 1,
-            })
-            .collect();
-        let win = &build_windows(&doc, &merged, today, rows).today;
-        assert_eq!(win.projects.len(), TOP_PROJECTS);
-        let top: f64 = win.projects.iter().map(|p| p.saved_tokens).sum();
-        assert_eq!(top, 300.0);
-        assert_eq!(win.other_saved, 100.0);
-        assert_eq!(win.unattributed_saved, 230.0);
-        // Top + other + unattributed always reconstructs the CLI window.
-        assert_eq!(
-            top + win.other_saved + win.unattributed_saved,
-            win.saved_tokens
-        );
     }
 }

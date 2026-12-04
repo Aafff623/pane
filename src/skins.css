@@ -113,6 +113,33 @@ body.reduce-anim .skin-sample { animation:none; }
 .skin-shop-head { display:flex; align-items:flex-start; justify-content:space-between; gap:20px; }
 .skin-shop-intro h2 { margin:0; font-size:20px; font-weight:600; line-height:1.25; }
 .skin-shop-intro p { margin:5px 0 0; max-width:62ch; font-size:13px; line-height:1.55; color:var(--muted-foreground); }
+.skin-shop-beta {
+  display:inline-block;
+  margin-left:8px;
+  padding:1px 7px;
+  border:1px solid color-mix(in oklab, var(--primary) 38%, var(--border));
+  border-radius:999px;
+  background:color-mix(in oklab, var(--primary) 12%, transparent);
+  color:var(--primary);
+  font-size:10.5px;
+  font-weight:600;
+  letter-spacing:.03em;
+  vertical-align:middle;
+}
+.skin-shop-experimental {
+  display:flex;
+  align-items:flex-start;
+  gap:8px;
+  margin:14px 0 0;
+  padding:10px 12px;
+  border:1px solid color-mix(in oklab, var(--primary) 26%, var(--border));
+  border-radius:10px;
+  background:color-mix(in oklab, var(--primary) 7%, var(--card));
+  color:var(--muted-foreground);
+  font-size:12.5px;
+  line-height:1.55;
+}
+.skin-shop-experimental .ui-icon { width:15px; height:15px; flex:none; margin-top:1px; color:var(--primary); }
 .skin-shop-viewbar { flex:none; margin:0; }
 .skin-shop-tools { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:16px 0 14px; }
 .skin-shop-search { display:flex; align-items:center; gap:8px; flex:1 1 220px; max-width:320px; height:36px; padding:0 10px; border:1px solid var(--border); border-radius:10px; background:var(--card); color:var(--muted-foreground); }

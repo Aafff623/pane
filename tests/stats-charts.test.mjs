@@ -131,16 +131,18 @@ test("a day with no row breaks the line instead of drawing zero", () => {
   assert.match(sparseHtml, /stats-line-dot is-only/, "one measured day is a dot");
 });
 
-test("the donut leaves a real gap between slices and labels each share", () => {
+test("the share bar sizes every segment by its real tokens and labels each share", () => {
   const ctx = harness();
   const { models } = sampleData();
   const totals = models.map((model) => ({ model: model.model, tokens: model.tokens, cost: 0 }));
   const html = ctx.statsDonutHtml(totals);
-  const slices = html.match(/stroke-dasharray="[\d.]+ ([\d.]+)"/g) ?? [];
-  assert.ok(slices.length >= 2, "each slice is its own arc");
-  // The old 0.8-unit gap on a 23px band read as one continuous ring.
-  const gaps = slices.map((s) => Number(s.match(/ ([\d.]+)"/)[1]));
-  assert.ok(gaps.every((gap) => gap >= 3), `slices must be visibly separated, got ${gaps}`);
-  assert.match(html, /class="stats-donut-bar"/, "every row carries a share bar");
-  assert.match(html, /class="stats-donut-total"/, "the ring keeps its centre total");
+  const segments = html.match(/class="stats-share-seg"[^>]*style="flex:(\d+)/g) ?? [];
+  assert.equal(segments.length, totals.length, "every model gets one segment");
+  assert.ok(
+    segments.some((segment) => segment.includes("flex:3000")),
+    "a segment grows by its token count, not an arbitrary weight",
+  );
+  assert.match(html, /class="stats-share-total"/, "the composition keeps its total");
+  assert.match(html, /class="stats-share-pct"/, "each row states its share");
+  assert.doesNotMatch(html, /<svg/, "the old ring is gone");
 });

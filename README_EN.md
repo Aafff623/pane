@@ -176,7 +176,7 @@ Per-CLI metering is documented in [Token spend coverage](docs/token-spend-covera
 
 ### Skin workshop
 
-Light / dark themes switch in one keystroke (`Ctrl + L`); **the skin market is experimental and hidden by default** — enable it with a second confirmation in settings. Two skins ship built in: **Cloud Post Office** (hand-drawn stamps, a cat courier) and **Ink & Paper** (ink-wash mountains, red koi, paper grain); both follow light and dark. The workshop is a gallery layout: the selected skin's full preview (a total-spend panel sample) on top, thumbnails below, and "use this skin / restore native" pinned in the action bar; day / night / side-by-side preview modes retain scroll position and keyboard focus across switches.
+Light / dark themes switch in one keystroke (`Ctrl + L`); **the skin workshop is in beta** — the first skin switch shows a compatibility notice, because these skins predate the current UI and are no longer maintained. Two skins ship built in: **Cloud Post Office** (hand-drawn stamps, a cat courier) and **Ink & Paper** (ink-wash mountains, red koi, paper grain); both follow light and dark. The workshop is a gallery layout: the selected skin's full preview (a total-spend panel sample) on top, thumbnails below, and "use this skin / restore native" pinned in the action bar; day / night / side-by-side preview modes retain scroll position and keyboard focus across switches.
 
 <table>
   <tr>

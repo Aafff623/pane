@@ -88,13 +88,7 @@ export const SETTINGS_CONTROLS_HTML = `<div class="acc-group open">
             <input id="spend-tier-max" type="number" min="1" max="100000" step="10" />
           </div>
           <div class="setting-row">
-            <label class="toggle" title="Unfinished features under active development. Skins are available independently of this switch." data-i18n-title="settings.experimentalTip"><input id="experimental-features" type="checkbox" /> <span data-i18n="settings.experimental">Experimental features</span></label>
-          </div>
-          <div class="setting-row">
             <label class="toggle" title="Category chips wrap into a two-row grid (3 per row, 6 max) instead of one compact scrollable row; extra categories hide behind …" data-i18n-title="settings.overviewCatFullTip"><input id="overview-cat-full" type="checkbox" /> <span data-i18n="settings.overviewCatFull">Show all overview categories</span></label>
-          </div>
-          <div class="setting-row">
-            <label class="toggle" title="Automatically claim Qoder CN's daily 100-credit benefit once per claim window. Off by default: it performs a write on your account." data-i18n-title="settings.qoderCheckinTip"><input id="qoder-checkin" type="checkbox" /> <span data-i18n="settings.qoderCheckin">Qoder CN daily check-in</span></label>
           </div>
           <div class="setting-row">
             <label data-i18n-title="settings.agentSkillTip" title="Copies a small skill folder into ~/.agents/skills/pane so your coding agent (Claude Code, Codex, Cursor, ZCode…) can diagnose Pane problems itself through the local read-only API. Shows a plan first; existing files are backed up once." data-i18n="settings.agentSkill">AI agent troubleshooting skill</label>

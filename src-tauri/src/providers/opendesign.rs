@@ -30,9 +30,14 @@
 //! - A real `"0.0000"` balance is a fact, not a missing value.
 
 use super::{json_body, send_with_direct_fallback, Metric, Snapshot};
+use crate::login_accounts::{self, LoginAccount};
 use serde_json::Value;
 
-const ID: &str = "opendesign";
+#[path = "opendesign_reset.rs"]
+mod reset;
+pub use reset::redeem_card;
+
+pub(crate) const ID: &str = "opendesign";
 const NAME: &str = "OpenDesign";
 const API_BASE: &str = "https://amr-api.open-design.ai/api/v1";
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -41,25 +46,58 @@ const WINDOW_5H_SECS: i64 = 18_000;
 const WINDOW_7D_SECS: i64 = 604_800;
 
 pub fn local_credential_hint() -> Option<String> {
-    matches!(
+    (!login_accounts::load(ID).is_empty() || matches!(
         crate::secretstore::get(TOKEN_TARGET),
         crate::secretstore::Secret::Found(_)
-    )
+    ))
     .then(|| "Pane OpenDesign 登录会话".to_string())
 }
 
 pub async fn snapshot() -> Snapshot {
-    let crate::secretstore::Secret::Found(key) = crate::secretstore::get(TOKEN_TARGET) else {
-        return Snapshot::no_credentials(
-            ID,
-            NAME,
-            "请先在 Pane 里登录 OpenDesign（浏览器批准一次即可）。",
-        );
-    };
-    match fetch(&key).await {
-        Ok(snap) => snap,
+    if let Some(login) = login_accounts::load(ID).into_iter().next() {
+        return snapshot_with_login_as(login, ID).await;
+    }
+    match migrate_legacy_session().await {
+        Ok(()) => match login_accounts::load(ID).into_iter().next() {
+            Some(login) => snapshot_with_login_as(login, ID).await,
+            None => Snapshot::no_credentials(ID, NAME, SIGN_IN_HINT.into()),
+        },
         Err(error) => Snapshot::error(ID, NAME, error),
     }
+}
+
+const SIGN_IN_HINT: &str = "请在 Pane 里登录 OpenDesign（在浏览器批准设备授权）。";
+
+pub fn login_card_name(login: &LoginAccount) -> String {
+    let label = if login.label.is_empty() { &login.email } else { &login.label };
+    let workspace = login.extra["workspaceName"].as_str().unwrap_or_default();
+    let label = if label.is_empty() { workspace } else { label };
+    if label.is_empty() { NAME.into() } else { format!("{NAME} — {label}") }
+}
+
+pub async fn snapshot_with_login(login: LoginAccount) -> Snapshot {
+    let id = login_accounts::card_id_for_account(ID, &login);
+    snapshot_with_login_as(login, &id).await
+}
+
+async fn snapshot_with_login_as(login: LoginAccount, id: &str) -> Snapshot {
+    let name = if id == ID { NAME.into() } else { login_card_name(&login) };
+    let result = match read_workspace(&login.access_token).await {
+        Ok(Some(workspace)) if workspace_user(&workspace) == Some(login.account_id.as_str()) => {
+            match fetch(&login, &workspace).await {
+                Ok(mut snap) => {
+                    snap.id = id.to_string();
+                    snap.name = name;
+                    snap
+                }
+                Err(error) => Snapshot::error(id, &name, error),
+            }
+        }
+        Ok(_) => Snapshot::no_credentials(id, &name, SIGN_IN_HINT.into()),
+        Err(error) => Snapshot::error(id, &name, error),
+    };
+    login_accounts::observe_web_session(ID, &login, &result.status);
+    result
 }
 
 /// The control key is the only credential this provider accepts. The runtime
@@ -72,7 +110,7 @@ fn reject_runtime_key(key: &str) -> Option<String> {
 
 async fn get_json(path: &str, key: &str, workspace_id: Option<&str>) -> Result<(u16, Value), String> {
     let url = format!("{API_BASE}{path}");
-    let mut request = send_with_direct_fallback(|client| {
+    let request = send_with_direct_fallback(|client| {
         let builder = client
             .get(&url)
             .bearer_auth(key)
@@ -93,7 +131,7 @@ async fn get_json(path: &str, key: &str, workspace_id: Option<&str>) -> Result<(
     Ok((status, doc))
 }
 
-async fn fetch(key: &str) -> Result<Snapshot, String> {
+async fn read_workspace(key: &str) -> Result<Option<Value>, String> {
     let key = key.trim();
     if let Some(message) = reject_runtime_key(key) {
         return Err(message);
@@ -101,34 +139,51 @@ async fn fetch(key: &str) -> Result<Snapshot, String> {
 
     let (status, workspace) = get_json("/workspaces/current", key, None).await?;
     if status == 401 || status == 403 {
-        return Err("OpenDesign 拒绝了当前登录态，请在 Pane 里重新登录。".into());
+        return Ok(None);
     }
     if !(200..300).contains(&status) {
         return Err(format!("OpenDesign 工作区：HTTP {status}"));
     }
-    let workspace_id = workspace
-        .get("workspaceId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or("OpenDesign 工作区响应缺少 workspaceId")?
-        .to_string();
+    Ok(Some(workspace))
+}
 
+fn workspace_user(workspace: &Value) -> Option<&str> {
+    workspace.get("userId").and_then(Value::as_str).map(str::trim).filter(|id| !id.is_empty())
+}
+
+fn workspace_id(workspace: &Value) -> Result<&str, String> {
+    workspace.get("workspaceId").and_then(Value::as_str).filter(|id| reset::valid_id(id))
+        .ok_or_else(|| "OpenDesign 工作区响应缺少有效的 workspaceId".into())
+}
+
+async fn fetch(login: &LoginAccount, workspace: &Value) -> Result<Snapshot, String> {
+    let workspace_id = workspace_id(workspace)?;
+    let key = &login.access_token;
     // Independent reads: one may fail while the other still renders.
-    let preflight = get_json(
-        &format!("/workspaces/{workspace_id}/billing/preflight"),
-        key,
-        Some(&workspace_id),
-    )
-    .await;
-    let wallet = get_json(
-        &format!("/workspaces/{workspace_id}/wallet/balance"),
-        key,
-        Some(&workspace_id),
-    )
-    .await;
+    let preflight_path = format!("/workspaces/{workspace_id}/billing/preflight");
+    let wallet_path = format!("/workspaces/{workspace_id}/wallet/balance");
+    let (preflight, wallet) = tokio::join!(
+        get_json(&preflight_path, key, Some(workspace_id)),
+        get_json(&wallet_path, key, Some(workspace_id)),
+    );
 
-    build_snapshot(&workspace, preflight, wallet)
+    if wallet.as_ref().ok().and_then(|(_, doc)| doc.get("workspaceId"))
+        .and_then(Value::as_str).is_some_and(|id| id != workspace_id)
+    {
+        return Err("OpenDesign 返回了其他工作区的钱包，已拒绝显示。".into());
+    }
+    let can_use = reset::workspace_owner(workspace)
+        && workspace.get("billingState").and_then(Value::as_str).is_none_or(|state| state == "active")
+        && preflight.as_ref().is_ok_and(|(status, doc)| *status == 200
+            && doc.pointer("/codingPlan/eligible").and_then(Value::as_bool) == Some(true));
+    let mut snap = build_snapshot(workspace, preflight, wallet)?;
+    if can_use {
+        let account_id = login_accounts::card_id_for_account(ID, login);
+        let workspace_name = workspace["workspaceName"].as_str().map(str::trim)
+            .filter(|name| !name.is_empty()).unwrap_or(workspace_id);
+        snap.metrics.extend(reset::metrics(key, &account_id, workspace_id, workspace_name).await);
+    }
+    Ok(snap)
 }
 
 /// Decimal string or number → f64. The vendor sends credits and balances as
@@ -207,16 +262,16 @@ fn build_snapshot(
         .and_then(Value::as_str)
         .unwrap_or_default();
 
-    let (preflight_status, preflight_doc, preflight_error) = match preflight {
-        Ok((status, doc)) if (200..300).contains(&status) => (status, doc, None),
-        Ok((status, _)) => (status, Value::Null, Some(format!("preflight HTTP {status}"))),
-        Err(error) => (0, Value::Null, Some(error)),
+    let (preflight_doc, preflight_error) = match preflight {
+        Ok((status, doc)) if (200..300).contains(&status) => (doc, None),
+        Ok((status, _)) => (Value::Null, Some(format!("preflight HTTP {status}"))),
+        Err(error) => (Value::Null, Some(error)),
     };
     let preflight_ok = preflight_error.is_none();
 
     let (wallet_status, wallet_doc) = match wallet {
         Ok(read) => read,
-        Err(error) => (0, Value::Null),
+        Err(_) => (0, Value::Null),
     };
     let wallet_ok = (200..300).contains(&wallet_status);
 
@@ -314,23 +369,69 @@ const TOKEN_TARGET: &str = "Pane:opendesign:control-key";
 
 // ---------------------------------------------------------------- login
 
-/// Device-code start. The body shape is load-bearing: an empty body answers
-/// 500, so `cliVersion`/`host`/`profile` always go out.
-pub async fn start_login() -> Result<crate::providers::opendesign_login::DeviceCode, String> {
-    crate::providers::opendesign_login::start().await
+fn account_from_workspace(workspace: &Value, key: String) -> Result<LoginAccount, String> {
+    let account_id = workspace_user(workspace).ok_or("OpenDesign 工作区响应缺少账号身份")?;
+    workspace_id(workspace)?;
+    let email = workspace.get("email").and_then(Value::as_str).unwrap_or_default();
+    Ok(LoginAccount {
+        account_id: account_id.into(),
+        email: email.into(),
+        label: String::new(),
+        access_token: key,
+        refresh_token: String::new(),
+        id_token: String::new(),
+        expires_at: String::new(),
+        added_at: chrono::Utc::now().timestamp(),
+        extra: serde_json::json!({
+            "workspaceName": workspace["workspaceName"].as_str().unwrap_or_default(),
+        }),
+    })
+}
+
+async fn verified_account(workspace: &Value, key: String) -> Result<LoginAccount, String> {
+    let mut account = account_from_workspace(workspace, key)?;
+    if account.email.is_empty() {
+        if let Ok((200, profile)) = get_json("/me", &account.access_token, None).await {
+            let profile_id = profile["id"].as_str();
+            let workspace_app_user = workspace["appUserId"].as_str();
+            if profile_id.is_some() && (profile_id == workspace_app_user || profile_id == Some(account.account_id.as_str())) {
+                account.email = profile["email"].as_str().unwrap_or_default().trim().to_owned();
+            }
+        }
+    }
+    Ok(account)
 }
 
 pub async fn login(app: &tauri::AppHandle) -> Result<(), String> {
-    let device = start_login().await?;
-    crate::providers::opendesign_login::run_approval_window(app, device).await
+    let key = super::opendesign_login::authorize(app).await?;
+    let workspace = read_workspace(&key).await?.ok_or(SIGN_IN_HINT)?;
+    let account = verified_account(&workspace, key).await?;
+    // If the user adds a second account before the first background refresh,
+    // give the old single-account session a chance to become the first row.
+    let _ = migrate_legacy_session().await;
+    login_accounts::record_login(ID, account)
+}
+
+pub async fn migrate_legacy_session() -> Result<(), String> {
+    static MIGRATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = MIGRATION.lock().await;
+    let crate::secretstore::Secret::Found(key) = crate::secretstore::get(TOKEN_TARGET) else {
+        return Ok(());
+    };
+    let Some(workspace) = read_workspace(&key).await? else {
+        return clear();
+    };
+    let account = verified_account(&workspace, key).await?;
+    let _mutation = crate::account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if !login_accounts::load(ID).iter().any(|saved| saved.account_id == account.account_id) {
+        login_accounts::record_login_from(&super::config_dir(), ID, account)?;
+    }
+    clear()
 }
 
 pub fn status() -> crate::providers::tokenrhythm::LoginStatus {
     crate::providers::tokenrhythm::LoginStatus {
-        signed_in: matches!(
-            crate::secretstore::get(TOKEN_TARGET),
-            crate::secretstore::Secret::Found(_)
-        ),
+        signed_in: local_credential_hint().is_some(),
         saved_at: None,
     }
 }
@@ -352,6 +453,18 @@ mod tests {
             "billingState": "active", "role": "owner",
             "activeWorkspaceId": "ws_1"
         })
+    }
+
+    #[test]
+    fn managed_accounts_follow_user_identity_across_keys_and_workspaces() {
+        let mut context = workspace();
+        let first = account_from_workspace(&context, "test-first".into()).unwrap();
+        context["workspaceId"] = serde_json::json!("another_workspace");
+        let next = account_from_workspace(&context, "test-next".into()).unwrap();
+        assert_eq!(login_accounts::card_id_for_account(ID, &first), login_accounts::card_id_for_account(ID, &next));
+        context["userId"] = serde_json::json!("a_second_user");
+        let other = account_from_workspace(&context, "test-other".into()).unwrap();
+        assert_ne!(login_accounts::card_id_for_account(ID, &first), login_accounts::card_id_for_account(ID, &other));
     }
 
     fn preflight(eligible: bool, tier: &str, windows: Value) -> Value {

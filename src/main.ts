@@ -69,6 +69,8 @@ if (IS_PANEL_FORM) document.body.classList.add("panel-form");
 // The bare ring suits the sidebar; the footer uses the full rounded
 // app icon, which stays legible at tiny sizes.
 import { gsap } from "gsap";
+import { RTK_RANGES, rtkDailySeries, type RtkRange, type RtkDay, type RtkTotals } from "./rtkDaily";
+import { chooseWallpaper, initWallpaper, removeWallpaper, wallpaperState } from "./wallpaper";
 import paneLogo from "./assets/pane-logo.png?inline";
 import paneIcon from "./assets/pane-icon.png?inline";
 import authAvatarFallback from "./assets/auth-avatar-robot.webp";
@@ -77,6 +79,14 @@ import { playSkinTransition } from "./skinTransition";
 import { playThemeStartup } from "./themeStartup";
 import { initialTourPending } from "./onboardingState";
 import { fingerprintIdentity, reconcileDiscovery, type DiscoveryBaseline } from "./accountDiscovery";
+import {
+  ACCENT_PRESETS,
+  accentCssVars,
+  normalizeAccentColor,
+  normalizeSidebarMode,
+  sidebarModeIsCompact,
+  type SidebarMode,
+} from "./appearancePreferences";
 import {
   SHORTCUT_COMMANDS,
   canonicalBinding,
@@ -279,48 +289,20 @@ interface DailySpendRow {
 
 /// RTK command-output savings. Independent of the spend ledger: estimated
 /// tokens, never billable cost or quota.
-interface RtkDay {
-  date: string;
-  savedTokens: number;
-  commands: number;
-  compressionPct: number | null;
-}
-
-interface RtkProject {
-  name: string;
-  savedTokens: number;
-  commands: number;
-}
-
-interface RtkChannel {
-  name: string;
-  savedTokens: number;
-  commands: number;
-}
-
-interface RtkWindow {
-  savedTokens: number;
-  commands: number;
-  compressionPct: number | null;
-  channels: RtkChannel[];
-  otherChannelsSaved: number;
-  otherChannelsCommands: number;
-  unattributedChannelSaved: number;
-  unattributedChannelCommands: number;
-  projects: RtkProject[];
-  otherSaved: number;
-  otherCommands: number;
-  unattributedSaved: number;
-  unattributedCommands: number;
-}
-
 interface RtkSavings {
   status: "ok" | "missing" | "unreadable";
   error: string | null;
   capturedAt: number;
-  windows: { today: RtkWindow; d7: RtkWindow; d30: RtkWindow; all: RtkWindow };
+  summary: RtkTotals;
   daily: RtkDay[];
-  projectsError: string | null;
+}
+
+interface RtkUpdateStatus {
+  installed: string | null;
+  latest: string | null;
+  canUpdate: boolean;
+  channel: string | null;
+  error: string | null;
 }
 
 interface RtkIntegrationTarget {
@@ -662,6 +644,9 @@ interface Config {
   layout: Layout | null;
   appearance: "system" | "light" | "dark";
   density: "regular" | "compact";
+  highContrast: boolean;
+  accentColor: string;
+  sidebarMode: SidebarMode;
   uiFont: string;
   uiFontCjk: string;
   uiFontPromptVersion: string;
@@ -703,12 +688,10 @@ interface Config {
   startupAnimation: boolean;
   lastStartupBootId: number | null;
   overviewExpanded: string[];
-  experimentalFeatures: boolean;
   skinId?: SkinId | null;
   spendIconTiers: { medium: number; high: number; max: number } | null;
   overviewCatFull: boolean;
   mainScrollTop: number;
-  qoderCheckin: boolean;
   updateCheckHours: number;
   removedProviders: string[];
   panelIntent: PanelIntent | null;
@@ -749,6 +732,9 @@ const FRONTEND_CONFIG_KEYS = [
   "layout",
   "appearance",
   "density",
+  "highContrast",
+  "accentColor",
+  "sidebarMode",
   "uiFont",
   "uiFontCjk",
   "uiFontPromptVersion",
@@ -787,13 +773,11 @@ const FRONTEND_CONFIG_KEYS = [
   "startupAnimation",
   "lastStartupBootId",
   "overviewExpanded",
-  "experimentalFeatures",
   "skinId",
   "spendIconTiers",
   "overviewCatFull",
   "mainScrollTop",
   "panelIntent",
-  "qoderCheckin",
   "updateCheckHours",
   "removedProviders",
   "popoverPin",
@@ -985,6 +969,9 @@ let config: Config = {
   layout: null,
   appearance: "system",
   density: "regular",
+  highContrast: false,
+  accentColor: "",
+  sidebarMode: "auto",
   uiFont: "",
   uiFontCjk: "",
   uiFontPromptVersion: "",
@@ -1023,11 +1010,9 @@ let config: Config = {
   startupAnimation: true,
   lastStartupBootId: null,
   overviewExpanded: [],
-  experimentalFeatures: false,
   spendIconTiers: null,
   overviewCatFull: false,
   mainScrollTop: 0,
-  qoderCheckin: false,
   updateCheckHours: 4,
   removedProviders: [],
   panelIntent: null,
@@ -1349,8 +1334,18 @@ let lastRtkSavings: RtkSavings | null = null;
 let rtkLoaded = false;
 /// Selected RTK window is a view preference, not a data slice: it is not
 /// persisted, so a fresh window opens on today like the spend card does.
-let rtkWindowTab: "today" | "d7" | "d30" | "all" = "today";
-let rtkBreakdownOpen = false;
+const RTK_RANGE_STORAGE = "pane.rtk.range";
+let rtkRange: RtkRange = (() => {
+  try {
+    return RTK_RANGES.find((range) => String(range) === localStorage.getItem(RTK_RANGE_STORAGE)) ?? 0;
+  } catch {
+    return 0;
+  }
+})();
+let rtkUpdateStatus: RtkUpdateStatus | null = null;
+let rtkUpdateBusy = false;
+let rtkUpdateChecking = false;
+let rtkUpdateError = "";
 let rtkSetupOpen = false;
 let rtkTargets: RtkIntegrationTarget[] = [];
 let rtkTargetsLoading = false;
@@ -1578,8 +1573,21 @@ function applySkin(): void {
 }
 
 let skinSelectionSaving = false;
+/// The workshop skins predate the current UI and are no longer maintained, so
+/// switching into one confirms once per session. Declining leaves the current
+/// appearance untouched.
+let skinBetaAcknowledged = false;
 async function selectSkin(id: SkinId | null): Promise<void> {
   if (skinSelectionSaving) return;
+  if (id && !skinBetaAcknowledged) {
+    const proceed = await appConfirm({
+      title: t("skin.experimentalTitle"),
+      message: t("skin.experimentalBody"),
+      confirmLabel: t("skin.experimentalContinue"),
+    });
+    if (!proceed) return;
+    skinBetaAcknowledged = true;
+  }
   skinSelectionSaving = true;
   skinShopFeedback = null;
   for (const button of document.querySelectorAll<HTMLButtonElement>(
@@ -2919,8 +2927,12 @@ function renderMetric(m: Metric, providerId?: string): string {
       remaining !== null && remaining > 0 && remaining < 86_400_000
         ? `<span class="warn-dot" title="${escapeHtml(t("card.creditDying", { time: fmtDuration(remaining) }))}">●</span> `
         : "";
+    const openDesign = providerId !== undefined && providerFamily(providerId) === "opendesign"; // provider-specific: reset cards carry a workspace-scoped target
+    const redeemTarget = openDesign
+      ? `data-opendesign-redeem="${escapeHtml(m.detail ?? "")}" data-workspace-name="${escapeHtml(m.value ?? "")}"`
+      : `data-redeem="${escapeHtml(m.detail ?? "")}"`;
     const useBtn = m.detail
-      ? `<button class="redeem-btn" data-redeem="${escapeHtml(m.detail)}" title="${escapeHtml(t("card.useTip"))}">${escapeHtml(t("card.use"))}</button>`
+      ? `<button type="button" class="redeem-btn" ${redeemTarget} title="${escapeHtml(t(openDesign ? "opendesign.redeemTitle" : "card.useTip"))}"${remaining !== null && remaining <= 0 ? " disabled" : ""}>${escapeHtml(t("card.use"))}</button>`
       : "";
     return `
       <div class="metric-text action-row">
@@ -2931,7 +2943,16 @@ function renderMetric(m: Metric, providerId?: string): string {
         </span>
       </div>`;
   }
-  const textValue = displayMetricDetail(m.value ?? "");
+  const openDesignState = m.label === "OpenDesign reset cards" && m.value
+    ? ({
+        "OpenDesign reset limit reached": "opendesign.resetLimit",
+        "No OpenDesign reset cards available": "opendesign.resetNone",
+        "OpenDesign reset unavailable": "opendesign.resetUnavailable",
+      } as Record<string, string>)[m.value]
+    : undefined;
+  const textValue = openDesignState
+    ? t(openDesignState)
+    : displayMetricDetail(m.value ?? "");
   const metricLabel = displayMetricLabel(m.label);
   const reasonTitle =
     m.kind === "progress" && m.used_percent === null ? t("usage.noPercentReason") : textValue;
@@ -5198,29 +5219,29 @@ function statsDonutHtml(models: StatsModelTotal[]): string {
   if (!slices.length || total <= 0) {
     return statsEmptyHtml(t("stats.noModels"), t("stats.noModelsHint"));
   }
-  let start = 0;
-  // A thicker band with a real gap between slices: the old 0.8 gap on a 23px
-  // stroke read as one continuous ring, so neighbouring models blurred into
-  // each other. 3.5 units of 100 reads as a deliberate break at any size.
-  const gap = slices.length > 1 ? 3.5 : 0;
-  const arcs = slices
-    .map((slice, index) => {
-      const share = slice.share * 100;
-      const visible = Math.max(0.5, share - gap);
-      const arc = `<circle class="stats-donut-slice" cx="60" cy="60" r="42" pathLength="100" fill="none" stroke="var(--stats-c${index + 1})" stroke-width="17" stroke-linecap="butt" stroke-dasharray="${visible.toFixed(2)} ${(100 - visible).toFixed(2)}" stroke-dashoffset="${(-start).toFixed(2)}"/>`;
-      start += share;
-      return arc;
-    })
+  // A stacked composition bar stays legible at any panel width, unlike a ring
+  // whose labels have to orbit the arc. Each segment grows by its real share;
+  // the list below is the legend, ranked by size.
+  const segments = slices
+    .map(
+      (slice, index) =>
+        `<span class="stats-share-seg" style="flex:${slice.tokens} 1 0;background:var(--stats-c${index + 1})" title="${escapeHtml(`${slice.label} · ${statsPercent(slice.share * 100)} · ${fmtTokens(slice.tokens)}`)}"></span>`,
+    )
     .join("");
-  // Each row carries a share bar under the name: the list is the legend, and a
-  // number alone makes the reader compare percentages in their head.
   const rows = slices
     .map(
       (slice, index) =>
-        `<div class="stats-donut-row" role="listitem"><i style="background:var(--stats-c${index + 1})"></i><span class="stats-donut-main"><span class="stats-donut-name" title="${escapeHtml(slice.label)}">${escapeHtml(slice.label)}</span><span class="stats-donut-bar"><span style="width:${(slice.share * 100).toFixed(2)}%;background:var(--stats-c${index + 1})"></span></span></span><span class="stats-donut-share">${escapeHtml(statsPercent(slice.share * 100))}</span><span class="stats-donut-tokens">${escapeHtml(fmtTokens(slice.tokens))}</span></div>`,
+        `<div class="stats-share-row" role="listitem"><i style="background:var(--stats-c${index + 1})"></i><span class="stats-share-name" title="${escapeHtml(slice.label)}">${escapeHtml(slice.label)}</span><span class="stats-share-pct">${escapeHtml(statsPercent(slice.share * 100))}</span><span class="stats-share-tokens">${escapeHtml(fmtTokens(slice.tokens))}</span></div>`,
     )
     .join("");
-  return `<div class="stats-donut-block"><svg class="stats-donut" viewBox="0 0 120 120" role="img" aria-label="${escapeHtml(t("stats.donutTitle"))}"><g transform="rotate(-90 60 60)">${arcs}</g><text x="60" y="57" text-anchor="middle" class="stats-donut-total">${escapeHtml(fmtTokens(total))}</text><text x="60" y="73" text-anchor="middle" class="stats-donut-unit">${escapeHtml(t("stats.tokenUnit"))}</text></svg><div class="stats-donut-list" role="list">${rows}</div></div>`;
+  return `<div class="stats-share">
+    <div class="stats-share-head">
+      <span class="stats-share-total"><strong>${escapeHtml(fmtTokens(total))}</strong><span>${escapeHtml(t("stats.tokenUnit"))}</span></span>
+      <span class="stats-share-caption">${escapeHtml(t("stats.shareModels", { n: slices.length }))}</span>
+    </div>
+    <div class="stats-share-bar" role="img" aria-label="${escapeHtml(t("stats.donutTitle"))}">${segments}</div>
+    <div class="stats-share-list" role="list">${rows}</div>
+  </div>`;
 }
 
 function statsDayDetailHtml(day: string): string {
@@ -5699,7 +5720,7 @@ function renderTotalSpend(): string {
   // An empty window still draws the ring — a zeroed track with $0.00 in the
   // center — so the card doesn't collapse to bare text between periods.
   const body = rtkMode
-    ? renderRtkModeBody()
+    ? renderRtkSavingsBody()
     : entries.length
     ? `
       <div class="donut-wrap" title="${escapeHtml(exact)}">
@@ -5746,7 +5767,6 @@ function renderTotalSpend(): string {
     : spendTab === "yesterday" ? "spend.yesterday" : "spend.today";
   const headTokens = entries.reduce((sum, e) => sum + e.w.tokens, 0);
   const estimatedTokens = estimatedTokensFor(entries);
-  const rtkWin = lastRtkSavings?.windows[rtkWindowTab] ?? null;
   const headTip = rtkMode
     ? t("rtk.metricTip")
     : t("spend.headTokens", { range: t(headRangeKey) }) +
@@ -5782,7 +5802,7 @@ function renderTotalSpend(): string {
     ? t(`spend.boltTier${boltTier}` as "spend.boltTier1", { n: fmtTokens((boltTier === 1 ? tiers.medium : boltTier === 2 ? tiers.high : tiers.max) * windowDays) })
     : "";
   const boltHtml = `<span class="spend-bolt tier-${boltTier}"${boltTip ? ` title="${escapeHtml(boltTip)}"` : ""}>${boltSvg(boltTier)}</span>`;
-  const rtkHeadValue = lastRtkSavings?.status === "ok" ? fmtRtkSaved(rtkWin?.savedTokens ?? 0) : "—";
+  const rtkHeadValue = lastRtkSavings?.status === "ok" ? fmtRtkSaved(lastRtkSavings.summary.savedTokens) : "—";
   const headValueHtml = rtkMode
     ? `<span class="spend-head-value rtk-head-value" title="${escapeHtml(headTip)}"><span class="rtk-head-icon">${uiIcon("terminal")}</span>${escapeHtml(rtkHeadValue)}</span>`
     : `<span class="spend-head-value" title="${escapeHtml(headTip)}">${boltHtml}${escapeHtml(fmtTokens(headTokens))}</span>`;
@@ -5819,22 +5839,7 @@ function renderTotalSpend(): string {
 // feeds the donut, spend history or usage meters.
 // ---------------------------------------------------------------------------
 
-const RTK_WINDOWS = ["today", "d7", "d30", "all"] as const;
-type RtkWindowKey = (typeof RTK_WINDOWS)[number];
-
-function rtkWindowLabel(key: RtkWindowKey): string {
-  return t(
-    key === "today" ? "spend.today"
-      : key === "d7" ? "spend.days7"
-        : key === "d30" ? "spend.days30"
-          : "spend.rangeAll",
-  );
-}
-
-/// Project rows carry two-digit commands unless the count gets big enough
-/// that the exact number would crowd the row.
 function fmtRtkCount(v: number): string {
-  if (v >= 1_000_000) return fmtTokens(v);
   return Math.round(v).toLocaleString(localeTag());
 }
 
@@ -5983,160 +5988,110 @@ function renderRtkSavingsBody(): string {
       <div><button class="rtk-install-btn" data-rtk-setup>${uiIcon("terminal")}<span>${escapeHtml(t("rtk.configure"))}</span></button></div>
     </div></div>`;
   }
-  if (data.status !== "ok") {
-    return rtkHint(t("rtk.unreadable"), t("rtk.unreadableHint"), data.error);
-  }
-
-  const win = data.windows[rtkWindowTab];
-  const compression = win.compressionPct == null ? "—" : `${win.compressionPct.toFixed(1)}%`;
-
-  const tabs = RTK_WINDOWS.map(
-    (key) => `<button class="tab rtk-tab${rtkWindowTab === key ? " active" : ""}" data-rtk-window="${key}">${escapeHtml(rtkWindowLabel(key))}</button>`,
-  ).join("");
-
-  // 30 daily bars, oldest → newest. Only shown when the window has any
-  // measured savings; an all-zero chart would imply data RTK never saw.
-  const days = data.daily;
-  const maxSaved = Math.max(0, ...days.map((day) => day.savedTokens));
-  let spark = "";
-  if (days.length > 0 && maxSaved > 0) {
-    const step = 300 / days.length;
-    const barWidth = Math.max(2, Math.min(7, step - 3));
-    const bars = days
-      .map((day, index) => {
-        const height = day.savedTokens > 0 ? Math.max(2, (day.savedTokens / maxSaved) * 26) : 1;
-        const x = index * step + (step - barWidth) / 2;
-        const cls = day.savedTokens > 0
-          ? `rtk-bar${index === days.length - 1 ? " rtk-bar-today" : ""}`
-          : "rtk-bar-zero";
-        const title = t("rtk.barTip", { date: rtkDayLabel(day.date), n: fmtTokens(day.savedTokens) });
-        return `<g><title>${escapeHtml(title)}</title><rect class="${cls}" x="${x.toFixed(2)}" y="${(30 - height).toFixed(2)}" width="${barWidth.toFixed(2)}" height="${height.toFixed(2)}" rx="1.2"/></g>`;
-      })
-      .join("");
-    const mid = Math.floor((days.length - 1) / 2);
-    spark = `
-      <div class="rtk-trend" title="${escapeHtml(t("rtk.trendTip", { from: rtkDayLabel(days[0].date), to: rtkDayLabel(days[days.length - 1].date) }))}">
-        <svg class="rtk-spark" viewBox="0 0 300 32" preserveAspectRatio="none" role="img" aria-label="${escapeHtml(t("rtk.saved"))}">
-          <line class="rtk-spark-base" x1="0" y1="30.5" x2="300" y2="30.5"/>
-          ${bars}
-        </svg>
-        <div class="rtk-trend-dates" aria-hidden="true">
-          <span>${escapeHtml(rtkDayLabel(days[0].date))}</span>
-          <span>${escapeHtml(rtkDayLabel(days[mid].date))}</span>
-          <span>${escapeHtml(rtkDayLabel(days[days.length - 1].date))}</span>
-        </div>
-      </div>`;
-  }
-
-  const share = (value: number) =>
-    win.savedTokens > 0 ? Math.min(100, Math.max(0, (value / win.savedTokens) * 100)) : 0;
-  const channelRow = (name: string, value: number, commands: number | null, noise = false): string => {
-    const tip = commands == null
-      ? t("rtk.unattributedChannelTip")
-      : t("rtk.channelTip", { name, n: fmtTokens(value), commands: fmtRtkCount(commands) });
-    return `
-      <div class="rtk-project${noise ? " is-noise" : ""}" title="${escapeHtml(tip)}">
-        <span class="rtk-project-name">${escapeHtml(name)}</span>
-        <span class="rtk-project-bar" aria-hidden="true"><i style="width:${share(value).toFixed(1)}%"></i></span>
-        <span class="rtk-project-value">${escapeHtml(fmtTokens(value))}</span>
-      </div>`;
-  };
-  const channelRows = win.channels
-    .map((channel) => channelRow(channel.name, channel.savedTokens, channel.commands))
-    .join("");
-  const otherChannelRow = win.otherChannelsSaved > 0
-    ? channelRow(t("rtk.otherChannels"), win.otherChannelsSaved, win.otherChannelsCommands, true)
-    : "";
-  const unattributedChannelRow = win.unattributedChannelSaved > 0
-    ? channelRow(t("rtk.unattributedChannel"), win.unattributedChannelSaved, null, true)
-    : "";
-  const channelList = channelRows + otherChannelRow + unattributedChannelRow;
-  const channelsBody = channelList
-    ? `<div class="rtk-project-list">${channelList}</div>`
-    : `<p class="rtk-projects-note">${escapeHtml(t("rtk.noChannels"))}</p>`;
-  const projectRow = (name: string, value: number, commands: number | null, noise = false): string => {
-    const tip = commands == null
-      ? t("rtk.unattributedTip")
-      : t("rtk.projectTip", { name, n: fmtTokens(value), commands: fmtRtkCount(commands) });
-    return `
-      <div class="rtk-project${noise ? " is-noise" : ""}" title="${escapeHtml(tip)}">
-        <span class="rtk-project-name">${escapeHtml(name)}</span>
-        <span class="rtk-project-bar" aria-hidden="true"><i style="width:${share(value).toFixed(1)}%"></i></span>
-        <span class="rtk-project-value">${escapeHtml(fmtTokens(value))}</span>
-      </div>`;
-  };
-  const projectRows = win.projects
-    .map((project) => projectRow(project.name, project.savedTokens, project.commands))
-    .join("");
-  // Projects below the Top-5 cut keep their own row: shoving them into
-  // "unattributed" would mislabel identifiable savings as temp-dir noise.
-  const otherRow = win.otherSaved > 0
-    ? `<div class="rtk-project is-noise" title="${escapeHtml(t("rtk.otherProjectsTip"))}">
-        <span class="rtk-project-name">${escapeHtml(t("rtk.otherProjects"))}</span>
-        <span class="rtk-project-bar" aria-hidden="true"><i style="width:${share(win.otherSaved).toFixed(1)}%"></i></span>
-        <span class="rtk-project-value">${escapeHtml(fmtTokens(win.otherSaved))}</span>
-      </div>`
-    : "";
-  const noiseRow = win.unattributedSaved > 0
-    ? projectRow(t("rtk.unattributed"), win.unattributedSaved, null, true)
-    : "";
-  const projectList = projectRows + otherRow + noiseRow;
-  const projectsBody = data.projectsError
-    ? `<p class="rtk-projects-note" title="${escapeHtml(data.projectsError)}">${escapeHtml(t("rtk.projectsError"))}</p>`
-    : projectList
-      ? `<div class="rtk-project-list">${projectList}</div>`
-      : `<p class="rtk-projects-note">${escapeHtml(t("rtk.noProjects"))}</p>`;
-  // The CLI side stays usable when only Pane's own snapshot failed; say so
-  // instead of hiding the failure in a title nobody hovers.
-  const historyNote = data.error
-    ? `<p class="rtk-projects-note" title="${escapeHtml(data.error)}">${escapeHtml(t("rtk.historyDegraded"))}</p>`
-    : "";
-
+  const chartTitle = t("rtk.dailySavings");
+  const ready = data.status === "ok";
   return `<div class="rtk-panel">
-    <div class="rtk-mode-head">
-      <div class="rtk-tabs" role="group" aria-label="${escapeHtml(t("rtk.windowsLabel"))}">${tabs}</div>
-      <div class="rtk-mode-actions">
-        <span class="rtk-est" title="${escapeHtml(t("rtk.estimateTip"))}">${escapeHtml(t("rtk.estimate"))}</span>
-        <button type="button" class="help-tip" data-help-title="${escapeHtml(t("rtk.scopeTitle"))}" data-help-body="${escapeHtml(t("rtk.scopeTip"))}" aria-label="${escapeHtml(t("rtk.scopeTitle"))}">?</button>
-        <button class="rtk-config-btn" data-rtk-setup>${uiIcon("gear")}<span>${escapeHtml(t("rtk.configure"))}</span></button>
-      </div>
-    </div>
-    <div class="rtk-stats">
-      <div class="rtk-stat rtk-stat-main">
-        <span class="rtk-stat-value" title="${escapeHtml(win.savedTokens.toLocaleString(localeTag()))}">${escapeHtml(fmtRtkSaved(win.savedTokens))}</span>
-        <span class="rtk-stat-label">${escapeHtml(t("rtk.saved"))}</span>
-      </div>
-      <div class="rtk-stat">
-        <span class="rtk-stat-value">${escapeHtml(fmtRtkCount(win.commands))}</span>
-        <span class="rtk-stat-label">${escapeHtml(t("rtk.commandsLabel"))}</span>
-      </div>
-      <div class="rtk-stat" title="${escapeHtml(t("rtk.compressionTip"))}">
-        <span class="rtk-stat-value">${escapeHtml(compression)}</span>
-        <span class="rtk-stat-label">${escapeHtml(t("rtk.compressionLabel"))}</span>
-      </div>
-    </div>
-    ${spark}
-    ${historyNote}
-    <button type="button" class="rtk-breakdown-toggle" data-rtk-breakdown aria-expanded="${rtkBreakdownOpen}" aria-controls="rtk-breakdown">${uiIcon("caretDown")}${escapeHtml(t("rtk.breakdown"))}</button>
-    <div id="rtk-breakdown" class="rtk-breakdown"${rtkBreakdownOpen ? "" : " hidden"}>
-    <div class="rtk-projects">
-      <div class="rtk-section-head">
-        <span class="rtk-section-title" title="${escapeHtml(t("rtk.channelHint"))}">${escapeHtml(t("rtk.channels"))}</span>
-      </div>
-      ${channelsBody}
-    </div>
-    <div class="rtk-projects">
-      <div class="rtk-section-head">
-        <span class="rtk-section-title" title="${escapeHtml(t("rtk.sourceHint"))}">${escapeHtml(t("rtk.sources"))}</span>
-      </div>
-      ${projectsBody}
-    </div>
-    </div>
+    <header class="rtk-daily-heading">
+      <strong>${uiIcon("terminal")} RTK</strong>
+      <div class="rtk-mode-actions">${rtkUpdateHtml()}<button class="rtk-config-btn" data-rtk-setup>${uiIcon("gear")}<span>${escapeHtml(t("rtk.configure"))}</span></button></div>
+    </header>
+    ${rtkUpdateError ? `<p class="rtk-setup-notice error" role="status">${escapeHtml(rtkUpdateError)}</p>` : ""}
+    ${!rtkUpdateError && rtkUpdateStatus?.error && rtkUpdateStatus.latest && !rtkUpdateStatus.canUpdate
+      ? `<p class="rtk-hint-sub">${escapeHtml(rtkUpdateStatus.error)}</p>`
+      : ""}
+    ${ready
+      ? `<p class="rtk-daily-summary">${escapeHtml(rtkTotalsLabel(data.summary, data.summary.compressionPct))} <span>${escapeHtml(t("rtk.ledgerScope"))}</span></p>`
+      : rtkHint(t("rtk.unreadable"), t("rtk.unreadableHint"), data.error)}
+    ${ready ? renderRtkDailyChart(data.daily, chartTitle) : ""}
   </div>`;
 }
 
-function renderRtkModeBody(): string {
-  return renderRtkSavingsBody();
+function rtkTotalsLabel(totals: Omit<RtkTotals, "compressionPct">, reportedPct?: number | null): string {
+  const input = totals.savedTokens + totals.outputTokens;
+  const percent = reportedPct ?? (input > 0 ? totals.savedTokens / input * 100 : 0);
+  return t("rtk.savingsSummary", {
+    commands: fmtRtkCount(totals.commands),
+    saved: fmtRtkSaved(totals.savedTokens),
+    pct: Math.round(percent),
+  });
+}
+
+function renderRtkDailyChart(days: RtkDay[], title: string): string {
+  const { buckets, total, peak, weekly } = rtkDailySeries(days, rtkRange, statsToday());
+  const heading = weekly ? t("rtk.weeklySavings") : title;
+  const ranges = RTK_RANGES.map((range) =>
+    `<button type="button" class="tab rtk-tab${range === rtkRange ? " active" : ""}" data-rtk-window="${range}" aria-pressed="${range === rtkRange}">${escapeHtml(range ? t("rtk.rangeDays", { n: range }) : t("spend.rangeAll"))}</button>`,
+  ).join("");
+  const bars = buckets.map((bucket) => {
+    const when = rtkDayLabel(bucket.date);
+    if (!bucket.commands && !bucket.savedTokens && !bucket.outputTokens) return "<div></div>";
+    const tip = `${when} · ${rtkTotalsLabel(bucket)} · ${t("rtk.sentTokens")}: ${fmtRtkSaved(bucket.outputTokens)}`;
+    const height = (tokens: number) => peak ? tokens / peak * 100 : 0;
+    return `<div class="rtk-daily-bar" title="${escapeHtml(tip)}"><i class="rtk-segment-saved" style="height:${height(bucket.savedTokens)}%"></i><i class="rtk-segment-sent" style="height:${height(bucket.outputTokens)}%"></i></div>`;
+  }).join("");
+  const indexes = new Set(Array.from({ length: 5 }, (_, index) => Math.round(index * (buckets.length - 1) / 4)));
+  const labels = [...indexes].map((index) => `<span>${escapeHtml(rtkDayLabel(buckets[index].date))}</span>`).join("");
+  const totalLabel = total.commands ? rtkTotalsLabel(total) : t("rtk.periodEmpty");
+  return `<section class="rtk-daily-chart" aria-label="${escapeHtml(heading)}">
+    <header class="rtk-daily-heading">
+      <strong>${escapeHtml(heading)}</strong>
+      <div class="rtk-tabs" role="group" aria-label="${escapeHtml(t("rtk.windowsLabel"))}">${ranges}</div>
+      ${peak ? `<span class="rtk-daily-peak">${escapeHtml(t(weekly ? "rtk.peakWeek" : "rtk.peakDay", { n: fmtRtkSaved(peak) }))}</span>` : ""}
+    </header>
+    ${peak ? `<div class="rtk-daily-bars" style="--rtk-columns:${buckets.length}" role="img" aria-label="${escapeHtml(`${heading} · ${totalLabel}`)}">${bars}</div><div class="rtk-daily-labels" aria-hidden="true">${labels}</div>` : ""}
+    <footer class="rtk-daily-foot">
+      ${peak ? `<span><i class="rtk-segment-saved"></i>${escapeHtml(t("rtk.savedTokens"))}</span><span><i class="rtk-segment-sent"></i>${escapeHtml(t("rtk.sentTokens"))}</span>` : ""}
+      <span class="rtk-period-total">${escapeHtml(totalLabel)}</span>
+    </footer>
+  </section>`;
+}
+
+function rtkUpdateHtml(): string {
+  const status = rtkUpdateStatus;
+  const installed = status?.installed;
+  const latest = status?.latest;
+  const newer = Boolean(installed && latest && installed !== latest && isNewerVersion(latest, installed));
+  const error = status?.error;
+  return `${installed ? `<span class="rtk-version">v${escapeHtml(installed)}</span>` : ""}
+    ${newer ? `<span class="rtk-version" title="${escapeHtml(error ?? t("rtk.updateManual"))}">${escapeHtml(t("rtk.updateAvailable", { version: `v${latest}` }))}</span>` : ""}
+    ${rtkUpdateBusy || status?.canUpdate
+      ? `<button type="button" class="mini-btn" data-rtk-update${rtkUpdateBusy ? " disabled" : ""}>${escapeHtml(t(rtkUpdateBusy ? "rtk.updating" : "rtk.update"))}</button>`
+      : latest && installed && !newer
+        ? `<span class="rtk-version">${escapeHtml(t("settings.updateLatest"))}</span>`
+        : `<button type="button" class="mini-btn" data-rtk-check-update${rtkUpdateChecking ? " disabled" : ""}>${escapeHtml(t(rtkUpdateChecking ? "update.check" : "settings.checkUpdate"))}</button>`}`;
+}
+
+async function checkRtkUpdate(force = false): Promise<void> {
+  if (rtkUpdateBusy || rtkUpdateChecking) return;
+  rtkUpdateChecking = true;
+  if (force) rtkUpdateError = "";
+  requestRender();
+  try {
+    rtkUpdateStatus = await invoke<RtkUpdateStatus>("rtk_update_status", { force });
+    if (force) rtkUpdateError = rtkUpdateStatus.error ?? "";
+  } catch (error) {
+    if (force) rtkUpdateError = String(error);
+  } finally {
+    rtkUpdateChecking = false;
+    requestRender();
+  }
+}
+
+async function updateRtk(): Promise<void> {
+  if (rtkUpdateBusy || !rtkUpdateStatus?.canUpdate) return;
+  rtkUpdateBusy = true;
+  rtkUpdateError = "";
+  requestRender();
+  try {
+    rtkUpdateStatus = await invoke<RtkUpdateStatus>("rtk_update");
+    rtkUpdateError = rtkUpdateStatus.error ?? "";
+    await refreshRtkNow();
+  } catch (error) {
+    rtkUpdateError = String(error);
+  } finally {
+    rtkUpdateBusy = false;
+    requestRender();
+  }
 }
 
 async function refreshRtkNow(): Promise<void> {
@@ -6147,6 +6102,7 @@ async function refreshRtkNow(): Promise<void> {
       rtkLoaded = true;
       if (fresh.status === "missing" && config.spendMetric === "rtk") rtkSetupOpen = true;
       requestRender();
+      if (config.spendMetric === "rtk" && rtkInstalled()) void checkRtkUpdate();
     }
   } catch {
     rtkLoaded = true;
@@ -9788,7 +9744,7 @@ function maybeShowFontGuide(): boolean {
   };
   const theme = activeSkin();
   const name = theme ? theme.name : t("skin.nativeName");
-  const body = `${t("fontGuide.font", { font: config.uiFont || t("fontGuide.system") })}\n\n${t("fontGuide.theme", { theme: name, themes: skinShopEntries().filter((entry) => !entry.native).map((entry) => entry.name).join(" / ") })}`;
+  const body = `${t("fontGuide.font", { font: config.uiFont || t("fontGuide.latinDefault") })}\n\n${t("fontGuide.theme", { theme: name, themes: skinShopEntries().filter((entry) => !entry.native).map((entry) => entry.name).join(" / ") })}`;
   showChangelogDialog(t("fontGuide.newTitle"),
     [{ version: appVersion, date: "", summary: "", items: [], body }], {
       kind: "plain",
@@ -10975,6 +10931,12 @@ function applyAppearance(): void {
   const mode =
     config.appearance === "system" ? (systemLight.matches ? "light" : "dark") : config.appearance;
   document.documentElement.dataset.theme = mode;
+  document.documentElement.dataset.contrast = config.highContrast ? "more" : "normal";
+  const themeSelect = document.querySelector<HTMLSelectElement>("#appearance");
+  if (themeSelect) {
+    themeSelect.value = config.appearance;
+    syncSelectPill(themeSelect);
+  }
   // WebView2's native UI (the <select> popup menu, scrollbars) is painted by
   // the host's PreferredColorScheme, which page CSS cannot reach. An explicit
   // theme pins it to Pane's choice; "system" passes null to release it back to
@@ -10990,9 +10952,29 @@ function applyAppearance(): void {
     btn.title = mode === "light" ? t("sidebar.themeToDark") : t("sidebar.themeToLight");
     delete btn.dataset.tip;
   }
+  applyAccentColor();
   applyUiFont();
   applyCodeFont();
   applyWindowResize();
+}
+
+/// The user's accent is an override of the existing brand token, never a
+/// second palette. Clearing it puts every surface back on the theme/skin
+/// defaults without touching the stored skin.
+function applyAccentColor(): void {
+  const root = document.documentElement;
+  for (const key of [
+    "--primary",
+    "--primary-foreground",
+    "--link-text",
+    "--chart-blue",
+    "--chart-blue-bright",
+  ]) {
+    root.style.removeProperty(key);
+  }
+  for (const [key, value] of Object.entries(accentCssVars(config.accentColor))) {
+    root.style.setProperty(key, value);
+  }
 }
 
 /// Settings font picker: a custom family replaces only the head of the
@@ -11010,16 +10992,10 @@ function applyUiFont(): void {
     requestAnimationFrame(fitProviderNames);
     return;
   }
-  const parts: string[] = [];
-  if (latin) parts.push(quoteFontFamily(latin));
-  else parts.push('"Segoe UI Variable"', '"Segoe UI Variable Text"', '"Segoe UI"');
+  const parts = [latin ? quoteFontFamily(latin) : "var(--app-latin-default)"];
+  if (latin) parts.push("var(--app-latin-default)");
   if (cjk) parts.push(quoteFontFamily(cjk));
-  if (latin) parts.push('"Segoe UI Variable"', '"Segoe UI Variable Text"', '"Segoe UI"');
-  parts.push(
-    '"Microsoft YaHei"',
-    "system-ui",
-    "sans-serif",
-  );
+  parts.push("var(--app-cjk-default)", "var(--app-font-fallback)");
   root.style.setProperty("--app-font", parts.join(", "));
   requestAnimationFrame(fitProviderNames);
 }
@@ -11051,6 +11027,8 @@ function emitUiPrefs(): void {
     codeFont: config.codeFont,
     codeFontWeight: config.codeFontWeight,
     colorblindMode: config.colorblindMode,
+    highContrast: config.highContrast,
+    accentColor: config.accentColor,
   }).catch(() => {});
 }
 
@@ -11349,7 +11327,7 @@ async function settingsFontFamilies(): Promise<string[]> {
 
 async function latinFontFamilies(): Promise<string[]> {
   const families = await settingsFontFamilies();
-  const preferred = ["Segoe UI Variable", "Segoe UI Variable Text", "Segoe UI"];
+  const preferred = ["Geist", "Arial", "Segoe UI Variable", "Segoe UI Variable Text", "Segoe UI"];
   return preferred.filter((family) => families.includes(family))
     .concat(families.filter((family) => !preferred.includes(family)));
 }
@@ -13547,7 +13525,7 @@ function renderSettingsSkinSampleBody(): string {
       <div class="provider-head"><span class="provider-name">${escapeHtml(t("settings.title"))}</span></div>
       <div class="st-card">
         <div class="setting-row"><label>${escapeHtml(t("settings.appearance"))}</label><select tabindex="-1" aria-hidden="true"><option>${escapeHtml(t("settings.appearSystem"))}</option></select></div>
-        <div class="setting-row"><label>${escapeHtml(t("settings.font"))}</label><input type="text" value="Segoe UI" readonly tabindex="-1" aria-hidden="true" /></div>
+        <div class="setting-row"><label>${escapeHtml(t("settings.font"))}</label><input type="text" value="Geist" readonly tabindex="-1" aria-hidden="true" /></div>
         <div class="setting-row"><label class="toggle"><input type="checkbox" checked tabindex="-1" /><span>${escapeHtml(t("settings.compact"))}</span></label></div>
         <div class="setting-row"><label class="toggle"><input type="checkbox" tabindex="-1" /><span>${escapeHtml(t("settings.reduceAnim"))}</span></label></div>
         <div class="setting-row"><label>${escapeHtml(t("settings.startupAnim"))}</label><button class="mini-btn" type="button" tabindex="-1">${escapeHtml(t("settings.startupAnimReplay"))}</button></div>
@@ -13800,8 +13778,9 @@ function renderSkinShopGallery(entries: SkinShopEntry[]): string {
       : "";
   const cards = entries.map((entry) => renderSkinShopCard(entry)).join("");
   return `<div class="skin-shop-head">
-      <div class="skin-shop-intro"><h2>${escapeHtml(t("skin.market"))}</h2><p>${escapeHtml(t("skin.shopDesc"))}</p></div>
+      <div class="skin-shop-intro"><h2>${escapeHtml(t("skin.market"))}<span class="skin-shop-beta">${escapeHtml(t("skin.experimentalBadge"))}</span></h2><p>${escapeHtml(t("skin.shopDesc"))}</p></div>
     </div>
+    <p class="skin-shop-experimental" role="note">${uiIcon("info")}<span>${escapeHtml(t("skin.experimentalNote"))}</span></p>
     <div class="skin-shop-tools">
       <label class="skin-shop-search">${uiIcon("magnifyingGlass")}<input type="search" spellcheck="false" autocomplete="off" data-skin-shop-search value="${escapeHtml(skinShopSearch)}" placeholder="${escapeHtml(t("skin.shopSearch"))}" aria-label="${escapeHtml(t("skin.shopSearch"))}" /></label>
       <span id="skin-shop-count" class="skin-shop-count">${escapeHtml(skinShopCountLabel(entries.length))}</span>
@@ -15291,6 +15270,7 @@ async function refresh(
           lastRtkSavings = rtk;
           rtkLoaded = true;
           requestRender();
+          if (config.spendMetric === "rtk" && rtkInstalled()) void checkRtkUpdate();
         }
       });
   }
@@ -18579,6 +18559,18 @@ const SPEND_SOURCE_STATE_ORDER = [
   "runtime",
 ];
 
+/// Spend-source ids carry a suffix (`codex-jsonl`, `antigravity-sqlite`);
+/// strip it and resolve the provider mark so every known tool shows its own
+/// logo. cc-switch has no brand asset — it is a proxy, so the switch glyph
+/// says what it is without pretending to be Claude.
+function spendSourceVisual(id: string): string {
+  const base = id.split("-")[0];
+  if (base === "ccswitch") return uiIcon("arrowsClockwise");
+  const visual = providerVisual(id) ?? providerVisual(base);
+  if (visual) return visual.iconSvg;
+  return uiIcon(id.includes("sqlite") || id.includes("csv") ? "rows" : "terminal");
+}
+
 function spendSourceStateRank(state: string): number {
   const index = SPEND_SOURCE_STATE_ORDER.indexOf(state);
   return index < 0 ? 99 : index;
@@ -18626,6 +18618,7 @@ function renderSpendSourceRows(): void {
       const probe = source.scan_us ? ` · probe ${(source.scan_us / 1000).toFixed(2)} ms` : "";
       return `<div class="source-row state-${escapeHtml(source.state)}" title="${escapeHtml(`${source.root || source.collector}${probe}`)}">
         <span class="source-dot"></span>
+        <span class="source-icon" aria-hidden="true">${spendSourceVisual(source.id)}</span>
         <span class="source-name">${escapeHtml(source.tool)}</span>
         <span class="source-state">${escapeHtml(t(`settings.sourceState.${source.state}`))}</span>
         <span class="source-reason">${escapeHtml(detail)}</span>
@@ -20079,6 +20072,9 @@ function applyLocale(): void {
   setActiveLocale(resolveLocale(config.locale));
   renderTimeFormatControl();
   applyStaticI18n();
+  for (const pill of document.querySelectorAll<HTMLElement>("#panel-shell .tabs[data-pill-for]")) {
+    positionTabThumb(pill);
+  }
   if (document.querySelector("#spend-sources-list")) renderSpendSourceRows();
   renderOneNewApiSettings();
   if (IS_PANEL_FORM) void loadKeyvault();
@@ -20146,6 +20142,7 @@ async function initSettings(): Promise<void> {
   // hidden; the panel adopts each node into its skeleton.
   mountSettingsControls();
   if (IS_PANEL_FORM) initPanelForm();
+  void initWallpaper(syncWallpaperControls);
   mountSpendSettingsBlocks(
     IS_PANEL_FORM
       ? document.querySelector<HTMLElement>("#st-general-usage .st-card")
@@ -20268,28 +20265,6 @@ async function initSettings(): Promise<void> {
     });
   }
 
-  // Reserved experimental features retain their opt-in. Skins are independent.
-  const experimental = document.querySelector<HTMLInputElement>("#experimental-features")!;
-  experimental.checked = config.experimentalFeatures === true;
-  experimental.addEventListener("change", () => {
-    if (experimental.checked) {
-      void appConfirm({
-        title: t("settings.experimental"),
-        message: t("settings.experimentalWarn"),
-        confirmLabel: t("dialog.ok"),
-      }).then((ok) => {
-        if (!ok) {
-          experimental.checked = false;
-          return;
-        }
-        config.experimentalFeatures = true;
-        void patchConfig({ experimentalFeatures: true });
-      });
-    } else {
-      config.experimentalFeatures = false;
-      void patchConfig({ experimentalFeatures: false });
-    }
-  });
   applySkin();
 
   const catFull = document.querySelector<HTMLInputElement>("#overview-cat-full")!;
@@ -20297,15 +20272,6 @@ async function initSettings(): Promise<void> {
   catFull.addEventListener("change", () => {
     config.overviewCatFull = catFull.checked;
     void patchConfig({ overviewCatFull: catFull.checked }).then(requestRender);
-  });
-
-  // Qoder CN daily check-in: off by default — it claims benefits with the
-  // user's credential, so it only runs when explicitly enabled here.
-  const qoderCheckin = document.querySelector<HTMLInputElement>("#qoder-checkin")!;
-  qoderCheckin.checked = config.qoderCheckin === true;
-  qoderCheckin.addEventListener("change", () => {
-    config.qoderCheckin = qoderCheckin.checked;
-    void patchConfig({ qoderCheckin: qoderCheckin.checked });
   });
 
   // AI-agent troubleshooting skill: plan first (shown for approval), then
@@ -20331,7 +20297,6 @@ async function initSettings(): Promise<void> {
 
   applyAppearance();
   const appearance = document.querySelector<HTMLSelectElement>("#appearance")!;
-  appearance.value = config.appearance;
   appearance.addEventListener("change", () => {
     void patchConfig({ appearance: appearance.value as Config["appearance"] }).then(applyAppearance);
   });
@@ -20780,11 +20745,10 @@ function panelRow(labelKey: string, ...controls: HTMLElement[]): HTMLElement {
 /// listeners and stays the only value source — a pill click sets
 /// select.value and fires a real change event, so every existing save path
 /// runs unchanged (#jump-animation's immediate save, #spend-tier-mode's tier
-/// repaint, the locale switch's retranslation). #pinned is excluded on
+/// repaint). Language uses its own select. #pinned is excluded on
 /// purpose: its options are rebuilt at runtime (1 + N providers), which a
 /// fixed segment group cannot mirror.
 const PILL_SELECT_IDS = [
-  "locale",
   "appearance",
   "jump-animation",
   "spend-tier-mode",
@@ -20878,6 +20842,86 @@ function pillControl<T extends string>(
   requestAnimationFrame(() => positionTabThumb(pill));
   new ResizeObserver(() => positionTabThumb(pill)).observe(pill);
   return pill;
+}
+
+/// The accent row mirrors Magpie's seven quiet swatches plus one custom
+/// colour. It writes the existing `--primary` token; it does not introduce a
+/// second palette or a new skin.
+function accentPickerControl(current: string, onChange: (value: string) => void): HTMLElement {
+  const box = document.createElement("div");
+  box.className = "accent-picker";
+  box.setAttribute("role", "radiogroup");
+  box.setAttribute("aria-label", t("settings.accent"));
+  const selected = normalizeAccentColor(current);
+  const presetValues = new Set(ACCENT_PRESETS.map((preset) => preset.value));
+  const buttons: HTMLButtonElement[] = [];
+  const custom = document.createElement("button");
+  custom.type = "button";
+  custom.className = "accent-swatch accent-custom";
+  custom.setAttribute("role", "radio");
+  custom.setAttribute("aria-label", t("settings.accentCustom"));
+  custom.title = t("settings.accentCustom");
+  const customInput = document.createElement("input");
+  customInput.type = "color";
+  customInput.value = selected || "#007acc";
+  customInput.hidden = true;
+  customInput.setAttribute("aria-label", t("settings.accentCustom"));
+  const sync = (value: string): void => {
+    const normalized = normalizeAccentColor(value);
+    const mine = Boolean(normalized) && !presetValues.has(normalized);
+    for (const button of buttons) {
+      const on = button.dataset.accent === normalized;
+      button.classList.toggle("active", on);
+      button.setAttribute("aria-checked", String(on));
+      button.tabIndex = on ? 0 : -1;
+    }
+    custom.classList.toggle("active", mine);
+    custom.setAttribute("aria-checked", String(mine));
+    custom.tabIndex = mine ? 0 : -1;
+    if (mine) custom.style.setProperty("--sw", normalized);
+    else custom.style.removeProperty("--sw");
+  };
+  for (const preset of ACCENT_PRESETS) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "accent-swatch";
+    button.dataset.accent = preset.value;
+    button.setAttribute("role", "radio");
+    button.setAttribute("aria-label", t(preset.labelKey));
+    button.title = t(preset.labelKey);
+    button.style.setProperty("--sw", preset.color);
+    button.addEventListener("click", () => {
+      if (button.classList.contains("active")) return;
+      sync(preset.value);
+      onChange(preset.value);
+    });
+    buttons.push(button);
+    box.append(button);
+  }
+  custom.addEventListener("click", () => customInput.click());
+  customInput.addEventListener("change", () => {
+    const value = normalizeAccentColor(customInput.value);
+    if (!value) return;
+    sync(value);
+    onChange(value);
+  });
+  box.append(custom, customInput);
+  box.addEventListener("keydown", (event) => {
+    const all = [...buttons, custom];
+    const at = all.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    const next =
+      event.key === "Home" ? 0
+        : event.key === "End" ? all.length - 1
+          : event.key === "ArrowRight" || event.key === "ArrowDown" ? (at + 1) % all.length
+            : event.key === "ArrowLeft" || event.key === "ArrowUp" ? (at - 1 + all.length) % all.length
+              : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    all[next].focus();
+  });
+  sync(selected);
+  return box;
 }
 
 function syncSelectPill(select: HTMLSelectElement | null): void {
@@ -21039,6 +21083,23 @@ const PANEL_PAGES: ReadonlyArray<readonly [string, string, string, string, UiIco
   ["about", "st-about", "settings.tabAbout", "panel.desc.about", "info"],
 ];
 let activePanelPage = "general";
+let applyPanelSidebarMode: (() => void) | null = null;
+let panelSidebarModeSelect: HTMLSelectElement | null = null;
+let positionPanelNavHighlight: (() => void) | null = null;
+
+function syncWallpaperControls(): void {
+  const chooseButton = document.querySelector<HTMLButtonElement>("#wallpaper-choose");
+  const removeButton = document.querySelector<HTMLButtonElement>("#wallpaper-remove");
+  if (!chooseButton || !removeButton) return;
+  const active = Boolean(wallpaperState());
+  const busy = chooseButton.parentElement?.getAttribute("aria-busy") === "true";
+  const label = active ? "settings.wallpaperChange" : "settings.wallpaperChoose";
+  chooseButton.textContent = t(label);
+  chooseButton.dataset.i18n = label;
+  chooseButton.disabled = busy;
+  removeButton.hidden = !active;
+  removeButton.disabled = busy;
+}
 
 const panelPageMeta = (id: string) =>
   PANEL_PAGES.find((page) => page[0] === id) ?? PANEL_PAGES[0];
@@ -21090,6 +21151,7 @@ function setPanelGroupOpen(group: string, open: boolean, persist = true): void {
     for (const pill of document.querySelectorAll<HTMLElement>(".tabs[data-pill-for], .set-pill")) {
       positionTabThumb(pill);
     }
+    positionPanelNavHighlight?.();
   });
 }
 
@@ -21117,6 +21179,13 @@ function makePanelNavButton(
   buttonLabel.dataset.i18n = labelKey;
   buttonLabel.textContent = t(labelKey);
   button.append(buttonLabel);
+  if (id === "skins") {
+    const beta = document.createElement("span");
+    beta.className = "panel-nav-badge";
+    beta.dataset.i18n = "skin.experimentalBadge";
+    beta.textContent = t("skin.experimentalBadge");
+    button.append(beta);
+  }
   if (id === "about") {
     const dot = document.createElement("span");
     dot.id = "panel-update-dot";
@@ -21186,6 +21255,7 @@ function activatePanelPage(pageId: string): void {
     for (const pill of document.querySelectorAll<HTMLElement>(".tabs[data-pill-for], .set-pill")) {
       positionTabThumb(pill);
     }
+    positionPanelNavHighlight?.();
   });
 }
 
@@ -21197,6 +21267,15 @@ function syncPanelHeader(view: "settings" | "auth"): void {
     h1.dataset.i18n = key;
     h1.textContent = t(key);
   }
+  const pageLabel = document.querySelector<HTMLElement>("#panel-head-page");
+  const sep = document.querySelector<HTMLElement>("#panel-head .panel-head-sep");
+  if (pageLabel) {
+    const key = panelPageMeta(activePanelPage)[2];
+    pageLabel.dataset.i18n = key;
+    pageLabel.textContent = t(key);
+    pageLabel.hidden = view === "auth";
+  }
+  if (sep) sep.hidden = view === "auth";
   const sub = document.querySelector<HTMLElement>("#panel-head-sub");
   if (sub) {
     const key = view === "auth" ? "panel.desc.auth" : panelPageMeta(activePanelPage)[3];
@@ -21231,7 +21310,7 @@ function buildPanelShell(): void {
   const logo = document.createElement("span");
   logo.id = "panel-logo";
   logo.className = "app-logo";
-  logo.innerHTML = `<img src="${paneLogo}" alt="Pane" />`;
+  logo.innerHTML = `<img src="${paneLogo}" alt="" /><span class="panel-brand-name">Pane</span>`;
   const pages = document.createElement("div");
   pages.id = "panel-nav-pages";
   pages.className = "panel-nav-group";
@@ -21269,6 +21348,11 @@ function buildPanelShell(): void {
     section.append(parent, children);
     pages.append(section);
   }
+  const navHighlight = document.createElement("i");
+  navHighlight.className = "panel-nav-highlight";
+  navHighlight.setAttribute("aria-hidden", "true");
+  navHighlight.hidden = true;
+  pages.append(navHighlight);
   const spacer = document.createElement("div");
   spacer.className = "panel-nav-spacer";
   const separator = document.createElement("div");
@@ -21319,9 +21403,36 @@ function buildPanelShell(): void {
     toggleLabel.textContent = t(key);
   }
   const narrowPanel = window.matchMedia("(max-width: 900px)");
-  setRailCompact(narrowPanel.matches);
-  narrowPanel.addEventListener("change", (event) => setRailCompact(event.matches));
-  railToggle.addEventListener("click", () => setRailCompact(!nav.classList.contains("is-compact")));
+  const applyMode = (): void => {
+    const mode = normalizeSidebarMode(config.sidebarMode);
+    if (panelSidebarModeSelect) panelSidebarModeSelect.value = mode;
+    setRailCompact(sidebarModeIsCompact(mode, narrowPanel.matches));
+    requestAnimationFrame(() => positionPanelNavHighlight?.());
+  };
+  applyPanelSidebarMode = applyMode;
+  applyMode();
+  narrowPanel.addEventListener("change", applyMode);
+  railToggle.addEventListener("click", () => {
+    const compact = !nav.classList.contains("is-compact");
+    config.sidebarMode = compact ? "compact" : "expanded";
+    void patchConfig({ sidebarMode: config.sidebarMode }).catch(() => {});
+    applyMode();
+  });
+  const placeNavHighlight = (): void => {
+    const active = pages.querySelector<HTMLElement>(".panel-nav-item.active");
+    if (!active || active.offsetParent === null || active.closest("[inert]")) {
+      navHighlight.hidden = true;
+      return;
+    }
+    navHighlight.hidden = false;
+    navHighlight.style.transform = `translateY(${active.offsetTop}px)`;
+    navHighlight.style.height = `${active.offsetHeight}px`;
+    navHighlight.style.left = `${active.offsetLeft}px`;
+    navHighlight.style.width = `${active.offsetWidth}px`;
+  };
+  positionPanelNavHighlight = placeNavHighlight;
+  pages.addEventListener("scroll", placeNavHighlight, { passive: true });
+  new ResizeObserver(placeNavHighlight).observe(pages);
   nav.addEventListener("keydown", (event) => {
     const items = Array.from(
       nav.querySelectorAll<HTMLButtonElement>(
@@ -21365,18 +21476,23 @@ function buildPanelShell(): void {
   head.setAttribute("data-tauri-drag-region", "");
   const headText = document.createElement("div");
   headText.className = "panel-head-text";
-  const gear = document.createElement("span");
-  gear.className = "panel-head-gear";
-  gear.setAttribute("aria-hidden", "true");
-  gear.innerHTML = uiIcon("gear");
   const h1 = document.createElement("h1");
   h1.dataset.i18n = "settings.title";
   h1.textContent = t("settings.title");
+  const crumbSep = document.createElement("span");
+  crumbSep.className = "panel-head-sep";
+  crumbSep.textContent = "/";
+  crumbSep.setAttribute("aria-hidden", "true");
+  const pageLabel = document.createElement("span");
+  pageLabel.id = "panel-head-page";
+  pageLabel.dataset.i18n = "settings.tabGeneral";
+  pageLabel.textContent = t("settings.tabGeneral");
   const sub = document.createElement("span");
   sub.id = "panel-head-sub";
   sub.dataset.i18n = "panel.desc.general";
   sub.textContent = t("panel.desc.general");
-  headText.append(gear, h1, sub);
+  sub.hidden = true;
+  headText.append(h1, crumbSep, pageLabel, sub);
   const save = document.createElement("button");
   save.type = "button";
   save.className = "mini-btn settings-save-all";
@@ -21466,6 +21582,8 @@ function buildPanelShell(): void {
   generalPage.id = "st-general";
   generalPage.className = "general-settings";
   const appearance = panelBlock("st-general-appearance", "settings.appearance");
+  const typography = panelBlock("st-general-typography", "settings.groupTypography");
+  const accessibility = panelBlock("st-general-accessibility", "settings.groupAccessibility");
   const windowSettings = panelBlock("st-general-window", "settings.groupWindow");
   const usageSettings = panelBlock("st-general-usage", "settings.groupUsageDisplay");
   const toolsSettings = panelBlock("st-general-tools", "settings.groupSetupTools");
@@ -21491,9 +21609,9 @@ function buildPanelShell(): void {
     descKey: string | null,
     extras: HTMLElement[] = [],
     card: HTMLElement = generalCard,
-  ): void => {
+  ): HTMLElement | null => {
     const control = document.querySelector<HTMLElement>(`#${controlId}`);
-    if (!control) return;
+    if (!control) return null;
     if (
       ["INPUT", "SELECT", "TEXTAREA"].includes(control.tagName) &&
       !control.getAttribute("aria-label")
@@ -21501,7 +21619,9 @@ function buildPanelShell(): void {
       control.setAttribute("aria-label", t(labelKey));
     }
     control.closest<HTMLElement>(".setting-row")?.remove();
-    card.append(panelRowDesc(labelKey, descKey, control, ...extras));
+    const row = panelRowDesc(labelKey, descKey, control, ...extras);
+    card.append(row);
+    return row;
   };
   const adoptSwitch = (
     controlId: string,
@@ -21527,13 +21647,84 @@ function buildPanelShell(): void {
   skinsEntry.dataset.i18n = "settings.openSkins";
   skinsEntry.textContent = t("settings.openSkins");
   skinsEntry.addEventListener("click", () => activatePanelPage("skins"));
-  const skinsRow = panelRowDesc("settings.skins", "settings.desc.skins", skinsEntry);
+  const skinsRow = panelRowDesc("settings.backgroundSkins", "settings.desc.backgroundSkins", skinsEntry);
+  const wallpaperActions = document.createElement("div");
+  wallpaperActions.className = "wallpaper-actions";
+  const chooseImage = document.createElement("button");
+  chooseImage.type = "button";
+  chooseImage.id = "wallpaper-choose";
+  chooseImage.className = "mini-btn";
+  chooseImage.dataset.i18n = "settings.wallpaperChoose";
+  chooseImage.textContent = t("settings.wallpaperChoose");
+  const removeImage = document.createElement("button");
+  removeImage.type = "button";
+  removeImage.id = "wallpaper-remove";
+  removeImage.className = "mini-btn";
+  removeImage.dataset.i18n = "settings.wallpaperRemove";
+  removeImage.textContent = t("settings.wallpaperRemove");
+  removeImage.hidden = true;
+  const changeWallpaper = async (action: () => Promise<unknown>) => {
+    if (wallpaperActions.getAttribute("aria-busy") === "true") return;
+    wallpaperActions.setAttribute("aria-busy", "true");
+    syncWallpaperControls();
+    try {
+      await action();
+    } catch (error) {
+      settingsToast(t("settings.wallpaperError", { error: String(error) }), true);
+    } finally {
+      wallpaperActions.removeAttribute("aria-busy");
+      syncWallpaperControls();
+    }
+  };
+  chooseImage.addEventListener("click", () => void changeWallpaper(chooseWallpaper));
+  removeImage.addEventListener("click", () => void changeWallpaper(removeWallpaper));
+  wallpaperActions.append(chooseImage, removeImage);
+  const wallpaperRow = panelRowDesc("settings.wallpaper", "settings.wallpaperHint", wallpaperActions);
   const appearanceRow = document.querySelector<HTMLElement>("#appearance")?.closest(".set-row");
-  if (appearanceRow) appearanceRow.after(skinsRow);
-  else generalCard.append(skinsRow);
+  if (appearanceRow) appearanceRow.after(wallpaperRow, skinsRow);
+  else generalCard.append(wallpaperRow, skinsRow);
+  const accentRow = panelRowDesc(
+    "settings.accent",
+    "settings.desc.accent",
+    accentPickerControl(config.accentColor, (value) => {
+      config.accentColor = normalizeAccentColor(value);
+      applyAccentColor();
+      emitUiPrefs();
+      void patchConfig({ accentColor: config.accentColor }).catch(() => {});
+    }),
+  );
+  skinsRow.after(accentRow);
+  const sidebarMode = document.createElement("select");
+  sidebarMode.id = "panel-sidebar-mode";
+  sidebarMode.setAttribute("aria-label", t("settings.sidebarMode"));
+  for (const [value, key] of [
+    ["auto", "settings.sidebarAuto"],
+    ["expanded", "settings.sidebarExpanded"],
+    ["compact", "settings.sidebarCompact"],
+  ] as const) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.dataset.i18n = key;
+    option.textContent = t(key);
+    sidebarMode.append(option);
+  }
+  sidebarMode.value = normalizeSidebarMode(config.sidebarMode);
+  sidebarMode.addEventListener("change", () => {
+    config.sidebarMode = normalizeSidebarMode(sidebarMode.value);
+    void patchConfig({ sidebarMode: config.sidebarMode }).catch(() => {});
+    applyPanelSidebarMode?.();
+  });
+  panelSidebarModeSelect = sidebarMode;
+  accentRow.after(panelRowDesc("settings.sidebarMode", "settings.desc.sidebarMode", sidebarMode));
   const restoreLatin = document.querySelector<HTMLElement>("#ui-font-restore");
-  adoptControl("ui-font", "settings.font", "settings.fontTip", restoreLatin ? [restoreLatin] : []);
-  adoptControl("ui-font-cjk", "settings.fontCjk", "settings.fontCjkTip");
+  adoptControl(
+    "ui-font",
+    "settings.font",
+    "settings.fontTip",
+    restoreLatin ? [restoreLatin] : [],
+    typography.body,
+  );
+  adoptControl("ui-font-cjk", "settings.fontCjk", "settings.fontCjkTip", [], typography.body);
   // Text size / code font / colorblind (#58-08): user preferences on top of
   // the window scale; none of them touches the global UI font choice.
   const textSizePill = pillControl<TextSize>(
@@ -21630,6 +21821,21 @@ function buildPanelShell(): void {
     t("settings.colorblind"),
   );
   const colorblindRow = panelRowDesc("settings.colorblind", "settings.desc.colorblind", colorblindPill);
+  const contrastPill = pillControl<"normal" | "more">(
+    [
+      { value: "normal", label: t("settings.contrastNormal") },
+      { value: "more", label: t("settings.contrastMore") },
+    ],
+    config.highContrast ? "more" : "normal",
+    (value) => {
+      config.highContrast = value === "more";
+      applyAppearance();
+      emitUiPrefs();
+      void patchConfig({ highContrast: config.highContrast }).catch(() => {});
+    },
+    t("settings.contrast"),
+  );
+  const contrastRow = panelRowDesc("settings.contrast", "settings.desc.contrast", contrastPill);
   // Two bar conventions, one switch: used-fills-up (the original look) is
   // the default; used-drains-away shows how much is left instead. The text
   // and every ring/meter follow the same choice.
@@ -21647,9 +21853,8 @@ function buildPanelShell(): void {
   );
   meterPill.setAttribute("aria-label", t("settings.meterMode"));
   const meterRow = panelRowDesc("settings.meterMode", "settings.desc.meterMode", meterPill);
-  const fontRow = document.querySelector("#ui-font-cjk")?.closest(".set-row");
-  if (fontRow) fontRow.after(textSizeRow, codeFontRow, colorblindRow);
-  else generalCard.append(textSizeRow, codeFontRow, colorblindRow);
+  typography.body.append(textSizeRow, codeFontRow);
+  accessibility.body.append(contrastRow, colorblindRow);
   usageSettings.body.append(meterRow);
   // The rows show these hints as visible descriptions already; a hover
   // tooltip on top of that would say the same thing twice.
@@ -21661,11 +21866,11 @@ function buildPanelShell(): void {
     }
   }
   const fontManager = document.querySelector<HTMLElement>(".font-pack-manager");
-  if (fontManager) generalCard.append(fontManager);
+  if (fontManager) typography.body.append(fontManager);
   document.querySelector("#tour-replay")?.closest(".setting-row")?.remove();
   adoptSwitch("density", "settings.compact", "settings.desc.density", generalCard);
   adoptSwitch("glass", "settings.glass", "settings.glassTip", generalCard);
-  adoptSwitch("reduce-anim", "settings.reduceAnim", "settings.reduceAnimTip", generalCard);
+  adoptSwitch("reduce-anim", "settings.reduceAnim", "settings.reduceAnimTip", accessibility.body);
   const splashReplay = document.querySelector<HTMLElement>("#splash-replay");
   adoptSwitch("startup-anim", "settings.startupAnim", "settings.startupAnimTip", windowSettings.body, splashReplay ? [splashReplay] : []);
   adoptControl("jump-animation", "settings.jumpAnimation", "settings.desc.jumpAnimation", [], windowSettings.body);
@@ -21698,7 +21903,6 @@ function buildPanelShell(): void {
       customRow.remove();
     }
   }
-  adoptSwitch("experimental-features", "settings.experimental", "settings.experimentalTip", toolsSettings.body);
   adoptSwitch("overview-cat-full", "settings.overviewCatFull", "settings.overviewCatFullTip", usageSettings.body);
   usageSettings.body.append(buildOverviewPoolSettings());
   const manageCardGroups = document.createElement("button");
@@ -21708,7 +21912,6 @@ function buildPanelShell(): void {
   manageCardGroups.textContent = t("overview.groupManage");
   manageCardGroups.addEventListener("click", openGroupManagementPanel);
   usageSettings.body.append(panelRowDesc("settings.dashboardGroups", "settings.dashboardGroupsHint", manageCardGroups));
-  adoptSwitch("qoder-checkin", "settings.qoderCheckin", "settings.qoderCheckinTip", toolsSettings.body);
   adoptControl("install-agent-skill", "settings.agentSkill", "settings.agentSkillTip", [], toolsSettings.body);
   const shortcutEntry = document.createElement("button");
   shortcutEntry.type = "button";
@@ -21937,8 +22140,8 @@ function buildPanelShell(): void {
   if (IS_PANEL_FORM) void loadSkillUsage();
 
   generalPage.append(
-    appearance.section, windowSettings.section, usageSettings.section,
-    toolsSettings.section, backupSettings.section,
+    appearance.section, typography.section, accessibility.section, windowSettings.section,
+    usageSettings.section, toolsSettings.section, backupSettings.section,
   );
   settingsView.append(generalPage, skinsSection);
 
@@ -22592,6 +22795,7 @@ function setPanelView(view: "settings" | "auth"): void {
   if (settingsView) settingsView.hidden = view !== "settings";
   if (authView) authView.hidden = view !== "auth";
   if (view === "auth") void loadAuthCenter();
+  requestAnimationFrame(() => positionPanelNavHighlight?.());
 }
 
 /// Persist the applied stamp across panel windows. The config is the message,
@@ -24703,11 +24907,12 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
       requestRender();
       return;
     }
-    const rtkBreakdown = target.closest<HTMLButtonElement>("[data-rtk-breakdown]");
-    if (rtkBreakdown) {
-      rtkBreakdownOpen = !rtkBreakdownOpen;
-      rtkBreakdown.setAttribute("aria-expanded", String(rtkBreakdownOpen));
-      document.getElementById("rtk-breakdown")!.hidden = !rtkBreakdownOpen;
+    if (target.closest("[data-rtk-check-update]")) {
+      void checkRtkUpdate(true);
+      return;
+    }
+    if (target.closest("[data-rtk-update]")) {
+      void updateRtk();
       return;
     }
     const rtkSetup = target.closest<HTMLElement>("[data-rtk-setup]");
@@ -24744,9 +24949,10 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
     }
     const rtkWindow = target.closest<HTMLElement>("[data-rtk-window]");
     if (rtkWindow) {
-      const next = rtkWindow.dataset.rtkWindow;
-      if (next === "today" || next === "d7" || next === "d30" || next === "all") {
-        rtkWindowTab = next;
+      const next = RTK_RANGES.find((range) => String(range) === rtkWindow.dataset.rtkWindow);
+      if (next !== undefined) {
+        rtkRange = next;
+        try { localStorage.setItem(RTK_RANGE_STORAGE, String(next)); } catch { /* selection still works */ }
         requestRender();
       }
       return;
@@ -24861,6 +25067,37 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
       void patchConfig({ welcomeDismissed: true });
       requestRender();
       setDrawer(true);
+      return;
+    }
+    const openDesignRedeem = target.closest<HTMLButtonElement>("[data-opendesign-redeem]");
+    if (openDesignRedeem) {
+      const resetTarget = openDesignRedeem.dataset.opendesignRedeem;
+      const workspace = openDesignRedeem.dataset.workspaceName;
+      if (!resetTarget || !workspace || openDesignRedeem.disabled) return;
+      openDesignRedeem.disabled = true;
+      void (async () => {
+        try {
+          const ok = await appConfirm({
+            title: t("opendesign.redeemTitle"),
+            message: t("opendesign.redeemBody", { workspace }),
+            confirmLabel: t("redeem.confirm"),
+          });
+          if (!ok) return;
+          await invoke("opendesign_redeem_card", { target: resetTarget });
+          for (const snapshot of lastSnapshots) {
+            if (providerFamily(snapshot.id) === "opendesign") { // provider-specific: remove the used card from OpenDesign snapshots
+              snapshot.metrics = snapshot.metrics.filter((metric) => metric.detail !== resetTarget);
+            }
+          }
+          settingsToast(t("opendesign.redeemDone"));
+          requestRender();
+          void refresh(true);
+        } catch (error) {
+          settingsToast(t("footer.redeemFailed", { err: String(error) }), true);
+        } finally {
+          openDesignRedeem.disabled = false;
+        }
+      })();
       return;
     }
     const redeem = target.closest<HTMLElement>("[data-redeem]");
@@ -25134,12 +25371,18 @@ document.querySelector("#settings-btn")!.addEventListener("click", (event) => {
     codeFont?: string;
     codeFontWeight?: Config["codeFontWeight"];
     colorblindMode?: boolean;
+    highContrast?: boolean;
+    accentColor?: string;
   }>("ui-prefs-changed", (event) => {
     const prefs = event.payload ?? {};
     if (prefs.uiTextSize) config.uiTextSize = prefs.uiTextSize;
     config.codeFont = prefs.codeFont ?? "";
     config.codeFontWeight = prefs.codeFontWeight ?? "400";
     config.colorblindMode = prefs.colorblindMode === true;
+    if (prefs.highContrast !== undefined) config.highContrast = prefs.highContrast === true;
+    if (prefs.accentColor !== undefined) config.accentColor = normalizeAccentColor(prefs.accentColor);
+    document.documentElement.dataset.contrast = config.highContrast ? "more" : "normal";
+    applyAccentColor();
     applyWindowScale();
     applyCodeFont();
     syncAppearanceSettingsControls();

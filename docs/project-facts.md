@@ -397,7 +397,7 @@ Last reconciled: 2026-11-24 (0.12.4: batched credential probe, BibiGPT web-sessi
   count, clicking a day opens per-tool/per-model cards; Esc/backdrop closes.
   The panel is `overflow-x: hidden` — nothing inside may force a min width.
 
-## RTK command-output savings (2026-10-24)
+## RTK command-output savings
 
 - RTK savings is the third Total Spend metric beside dollars and tokens; it is
   deliberately outside `lastSpend`, the donut, spend history, quotas and daily
@@ -405,32 +405,17 @@ Last reconciled: 2026-11-24 (0.12.4: batched credential probe, BibiGPT web-sessi
   never subtracted from spend, never added to quota. There is intentionally no
   `--quota` metric. Because it lives inside Total Spend, `showTotalSpend`
   hides it too.
-- Global source: `rtk gain --all --format json` (`summary` + `daily`), 10 s
+- Global source: `rtk gain --daily --format json` (`summary` + `daily`), 30 s
   timeout via `platform::hidden_command`, 60 s in-memory cache in
   `rtk_savings.rs`. A manual Pane refresh sends `force: true` and bypasses that
   cache. Missing binary, non-zero exit, invalid JSON and timeouts return
   `status` (`missing` / `unreadable`) instead of panicking.
-- Project attribution: `%LOCALAPPDATA%\rtk\history.db` (+ `-wal`/`-shm`) is
-  copied to a temp folder and opened read-only; rows bucket by local RFC3339
-  date and `project_path`. Paths lose the `\\?\` prefix; temp, AppData,
-  `.qoder-cn`, `resources/app`, user-root, date-shaped and GUID-shaped
-  directories are filtered. Only basenames reach the UI — never raw commands
-  or full paths.
-- Windows: today/7d/30d sum merged daily rows; `all` uses `summary`. `daily`
-  merges RTK's rows with `%APPDATA%\PaneAafff623\rtk_savings_history.json` (same-day
-  replace, 400-day retain, atomic tmp + rename; an unreadable file is kept as
-  `.json.bad`). `otherSaved` holds identifiable projects below the Top-5 cut;
-  `unattributedSaved` holds temp/noise rows and old rows without a project,
-  so Top + other + unattributed reconstructs the window total. The history DB
-  is read before the CLI summary; if a command still lands mid-read and the DB
-  briefly leads by a few bytes, rows are scaled into the CLI budget so the
-  breakdown stays visible instead of being replaced by an error.
-- Every history row is also grouped by RTK command channel (`rtk_cmd` second
-  token: grep, git, read, cargo…) and project source (`project_path`). The
-  channel section shows Top 5 + other channels + unclassified channels, while
-  the source section shows Top 5 projects + other + unattributed, so both
-  breakdowns close to the CLI window total. RTK's schema does not record the
-  invoking harness, so harness provenance cannot be inferred honestly.
+- The chart stacks what RTK saved above what it still sent to the model.
+  Its 30-day, 90-day and all-time views use the local calendar and show
+  command count, saved tokens, and the weighted savings rate for the selected
+  period. Ranges over 92 days use weekly buckets. History coverage is the
+  history RTK returns. Pane reads neither its old snapshot nor RTK's SQLite
+  ledger directly.
 - UI states: installed RTK gets an accent-coloured terminal icon. `missing`
   mutes the metric tab and opens setup guidance with the official Winget
   package `rtk-ai.rtk` plus a website link. The installer is Windows-only;
@@ -455,9 +440,8 @@ Last reconciled: 2026-11-24 (0.12.4: batched credential probe, BibiGPT web-sessi
   this explicitly rather than implying that a green Codex row means every shell
   is covered.
   RTK's `unreadable`, invoke-failure and `scanning` states are hints, never a
-  fake zero. Project-only failure degrades the list while the CLI windows stay
-  live.
-- Tests: unit tests in `parse-tests`; the live probe is `#[ignore]`
+  fake zero.
+- Tests: unit tests in the desktop crate; the live probe is `#[ignore]`
   (`real_machine_rtk_savings_is_readable`).
 
 ## Tencent Cloud OrcaTerm quota card (2026-10-24)
@@ -1587,6 +1571,26 @@ The Settings → Usage charts were rebuilt to match the card trend. Two traps:
 - `try_lock` on the login mutex is intentional: a second click while a poll is
   still running must say "登录已在进行中" instead of opening a second
   authorization and racing two device codes.
+
+## OpenDesign accounts and reset cards (2026-12-04)
+
+- OpenDesign is a managed multi-account family: every device-code approval is
+  stored under `%APPDATA%\PaneAafff623\login-accounts\opendesign.json`, keyed
+  by the workspace `userId`; its `vela_ctrl_…` key lives in the OS credential
+  store. The bare `opendesign` card is the first account and follows account
+  tabs like TokenRhythm.
+- The legacy single `Pane:opendesign:control-key` slot migrates on the next
+  read: Pane verifies `/workspaces/current`, stores the account, then removes
+  the old slot. A failed migration keeps the slot and reports the error.
+- `GET /reset-cards?tab=available&limit=100` and
+  `POST /reset-cards/{cardId}/use` are read with the account's control key.
+  Cards are shown only for an Owner of an active workspace with an eligible
+  Coding Plan. Redeem requires an explicit click and confirmation; the
+  operation ID is deterministic per account/workspace/card, so an uncertain
+  response is resolved through `/reset-operations/{operationId}` instead of
+  spending a second card.
+- Reset cards clear Coding Plan windows only. They do not touch wallet balance,
+  subscription dates, or Top Model Credits.
 
 ## Every modal goes through one shell (2026-11-27)
 

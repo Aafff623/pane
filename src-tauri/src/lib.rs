@@ -67,6 +67,8 @@ mod usage_history;
 mod usage_units;
 mod spend_history;
 mod rtk_savings;
+mod rtk_upgrade;
+mod wallpaper;
 
 use platform::{hide_window_border, screen_is_being_shared};
 
@@ -1499,23 +1501,6 @@ fn card_is_disabled(id: &str, disabled: &[String]) -> bool {
     disabled.iter().any(|d| d == id || d == &family)
 }
 
-// Qoder CN daily benefit check-in (default off, `qoderCheckin`): runs where
-// long-wall mirroring runs — the global cycle and the manual ⟳ — so both
-// paths agree; the connectivity test never claims. The config read is paid
-// only by qodercn cards.
-async fn apply_qoder_checkin(card_id: &str, snap: &mut providers::Snapshot) {
-    if !card_id.starts_with("qodercn") {
-        return;
-    }
-    let on = config_with_defaults(load_config())
-        .get("qoderCheckin")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if on {
-        providers::qodercn::maybe_checkin(card_id, snap).await;
-    }
-}
-
 // Owned id/name so dynamically discovered account cards (claude@<hash>)
 // can ride the same guard as the static providers under a 'static spawn.
 async fn guarded<F>(id: String, _name: String, fut: F) -> providers::Snapshot
@@ -1528,7 +1513,6 @@ where
     // windows would show a green mirage. Family-gated in
     // providers::WEEK_WALL_MIRROR_FAMILIES.
     providers::mirror_week_wall(id, &mut snap);
-    apply_qoder_checkin(id, &mut snap).await;
     snap
 }
 
@@ -2033,6 +2017,7 @@ async fn migrate_web_session(family: &str) -> Result<(), String> {
         "tokenrhythm" => providers::tokenrhythm::migrate_legacy_session().await,
         "xfyun" => providers::xfyun::migrate_legacy_session().await,
         "xfyun-speech" => providers::xfyun_speech::migrate_legacy_session().await,
+        "opendesign" => providers::opendesign::migrate_legacy_session().await,
         _ => Ok(()),
     }
 }
@@ -2272,8 +2257,7 @@ async fn refresh_provider(provider_id: String, check_session: Option<bool>) -> R
         return Err(note);
     }
     // One fetch per card: a second ⟳ while the periodic scan is already
-    // asking this provider joins that result instead of doubling the request
-    // (qoder check-in is a network side effect — a duplicate is not free).
+    // asking this provider joins that result instead of doubling the request.
     let id = provider_id.clone();
     let name = snapshot_name_for(&id);
     let gate_id = id.clone();
@@ -2288,7 +2272,6 @@ async fn refresh_provider(provider_id: String, check_session: Option<bool>) -> R
         // Same long-wall mirroring the global cycle applies in guarded() — a
         // manual ⟳ must not paint the green mirage back over the wall.
         providers::mirror_week_wall(&id, &mut snap);
-        apply_qoder_checkin(&id, &mut snap).await;
         snap
     })
     .await?;
@@ -2454,6 +2437,7 @@ async fn fetch_provider_snapshot_unchecked(provider_id: String, allow_disabled: 
             .find(|l| login_accounts::card_id_for_account(&family, &l) == provider_id)
             .ok_or_else(|| format!("no {family} account {provider_id}"))?;
         return Ok(match family.as_str() {
+            "opendesign" => providers::opendesign::snapshot_with_login(login).await,
             "tokenrhythm" => providers::tokenrhythm::snapshot_with_login(login).await,
             "xfyun" => providers::xfyun::snapshot_with_login(login).await,
             "xfyun-speech" => providers::xfyun_speech::snapshot_with_login(login).await,
@@ -2726,6 +2710,10 @@ async fn run_usage_fetch_inner_mode(
                 String,
                 std::pin::Pin<Box<dyn std::future::Future<Output = providers::Snapshot> + Send>>,
             ) = match family {
+                providers::opendesign::ID => (
+                    providers::opendesign::login_card_name(&login),
+                    Box::pin(providers::opendesign::snapshot_with_login(login)),
+                ),
                 "tokenrhythm" => (
                     providers::tokenrhythm::login_card_name(&login),
                     Box::pin(providers::tokenrhythm::snapshot_with_login(login)),
@@ -4797,6 +4785,11 @@ async fn codex_redeem_credit(
     providers::codex::redeem_credit(&pid, &credit_id).await
 }
 
+#[tauri::command]
+async fn opendesign_redeem_card(target: String) -> Result<(), String> {
+    providers::opendesign::redeem_card(&target).await
+}
+
 /// Update manifest endpoints, tried in order. The original upstream's
 /// trypane.xyz server and ItsJazii releases were dropped when the project
 /// detached — their builds are signed with a key this app no longer trusts,
@@ -5112,6 +5105,11 @@ pub fn run() {
             fetch_spend,
             fetch_spend_sources,
             fetch_rtk_savings,
+            rtk_upgrade::rtk_update_status,
+            rtk_upgrade::rtk_update,
+            wallpaper::wallpaper_get,
+            wallpaper::wallpaper_set,
+            wallpaper::wallpaper_remove,
             rtk_integration_targets,
             install_rtk,
             install_rtk_integration,
@@ -5219,6 +5217,7 @@ pub fn run() {
             window_shell::popover_ui_ready,
             window_shell::replay_tour,
             codex_redeem_credit,
+            opendesign_redeem_card,
             install_update,
             check_update,
             check_update_details,
@@ -5455,6 +5454,7 @@ pub fn run() {
 
             httpapi::set_app_identifier(app.config().identifier.clone());
             httpapi::start(app.handle().clone());
+            rtk_upgrade::spawn_background_checks();
 
             // Installed builds only: a dev exe must not touch the user's
             // desktop or Start Menu.

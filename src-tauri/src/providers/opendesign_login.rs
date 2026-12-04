@@ -20,7 +20,6 @@ use std::time::Duration;
 const API_BASE: &str = "https://amr-api.open-design.ai/api/v1";
 const CLI_VERSION: &str = "0.0.33";
 const MAX_BODY_BYTES: usize = 64 * 1024;
-const TOKEN_TARGET: &str = "Pane:opendesign:control-key";
 /// The vendor's own code lives 10 minutes; give the reader a little of our own
 /// slack before declaring the attempt dead.
 const LOGIN_TIMEOUT_SECS: u64 = 660;
@@ -131,11 +130,12 @@ async fn poll(device: &DeviceCode) -> Result<PollState, String> {
 /// client-rendered SPA that paints nothing in one (verified 2026-11-25 in a
 /// plain Chrome window too, so the page is at fault, not the container).
 #[cfg(not(feature = "harness"))]
-pub async fn run_approval_window(app: &tauri::AppHandle, device: DeviceCode) -> Result<(), String> {
+pub async fn authorize(app: &tauri::AppHandle) -> Result<String, String> {
     static LOGIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = LOGIN_LOCK
         .try_lock()
         .map_err(|_| "OpenDesign 登录已在进行中".to_string())?;
+    let device = start().await?;
 
     // The activation page is a client-rendered SPA that paints nothing in an
     // embedded WebView2 (verified 2026-11-25: a plain Chrome window renders the
@@ -145,6 +145,15 @@ pub async fn run_approval_window(app: &tauri::AppHandle, device: DeviceCode) -> 
     // decide when the approval landed.
     let url = tauri::Url::parse(&device.activation_url)
         .map_err(|e| format!("OpenDesign 激活地址无效：{e}"))?;
+    let vendor_host = url
+        .host_str()
+        .is_some_and(|host| host == "open-design.ai" || host.ends_with(".open-design.ai"));
+    if url.scheme() != "https" || !vendor_host
+        || url.port().is_some() || !url.username().is_empty() || url.password().is_some()
+        || url.path().trim_end_matches('/') != "/cloud/cli/activate"
+    {
+        return Err("OpenDesign 返回了无法确认的官方激活地址".into());
+    }
     {
         use tauri_plugin_opener::OpenerExt;
         app.opener()
@@ -162,10 +171,7 @@ pub async fn run_approval_window(app: &tauri::AppHandle, device: DeviceCode) -> 
             return Err("OpenDesign 授权超时，请重新登录。".to_string());
         }
         match poll(&device).await {
-            Ok(PollState::Approved(key)) => {
-                crate::secretstore::put(TOKEN_TARGET, &key)?;
-                return Ok(());
-            }
+            Ok(PollState::Approved(key)) => return Ok(key),
             Ok(PollState::Pending) => continue,
             Err(error) => return Err(error),
         }
@@ -173,6 +179,6 @@ pub async fn run_approval_window(app: &tauri::AppHandle, device: DeviceCode) -> 
 }
 
 #[cfg(feature = "harness")]
-pub async fn run_approval_window(_app: &tauri::AppHandle, _device: DeviceCode) -> Result<(), String> {
+pub async fn authorize(_app: &tauri::AppHandle) -> Result<String, String> {
     Err("OpenDesign 登录在测试环境中不可用".into())
 }
