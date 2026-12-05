@@ -20,6 +20,7 @@ This is the complete list. Anything not listed here does not happen.
 | `github.com/rtk-ai/rtk/releases/latest`, GitHub's releases API and the WinGet package source | Periodically when RTK is installed, and when checking or updating RTK in Pane | Requests version and package metadata. RTK command history, savings and the chosen wallpaper stay on the device. Windows package or release downloads require clicking Update RTK. |
 | `status.claude.com` | Only when a Claude card is stale or failed, and the status probe is on | Anonymous GET for the public Statuspage incident summary; no app data. |
 | `127.0.0.1:11434` (your own PC) | Every refresh, if Ollama is enabled | Local-only query of your Ollama server |
+| User-selected private LAN devices | Only when sharing or subscribing explicitly | An invitation and independent share credential travel over pinned TLS. A recipient receives only the selected quota fields and explicit alias. [LAN quota sharing](lan-quota-sharing.md) |
 
 Notably absent: session recording, event streams, A/B flags, autocapture
 of any kind — none of it exists in the codebase. There is no analytics
@@ -32,12 +33,12 @@ any payload, log or crash report:
 
 - credentials, API keys, OAuth tokens, cookies, vault contents and master
   passwords;
-- quotas, usage percentages, spend amounts, token counts, balances and
-  reset times;
+- spend history, prompts and local usage logs. Quota readings, balances
+  and reset times leave the device only for explicitly authorized LAN shares;
 - model names read from session logs, prompts, completions, tool arguments,
   file contents, file paths and project names;
-- account identities, labels, site ids, relay origins and configured
-  counts;
+- raw account identities, local account labels, site ids, relay origins
+  and configured counts. A sender chooses the alias used in an authorized share;
 - window titles, screenshots, clipboard contents and keystrokes.
 
 Pane has no analytics payload. If a future feature needs to send

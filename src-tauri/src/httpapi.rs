@@ -587,6 +587,39 @@ fn route(method: &tiny_http::Method, url: &str) -> (u16, String) {
                     .map(|v| v.clone())
                     .unwrap_or_default();
                 (200, crate::limits::limits_payload(&snaps, &now_iso()).to_string())
+            } else if path == "/v2/limits" {
+                let snaps = latest_full()
+                    .lock()
+                    .map(|v| v.clone())
+                    .unwrap_or_default();
+                (
+                    200,
+                    crate::limits::limits_v2_payload(
+                        &snaps,
+                        &now_iso(),
+                        &crate::snapshot_observation_times(),
+                    )
+                    .to_string(),
+                )
+            } else if let Some(id) = path.strip_prefix("/v2/limits/") {
+                let snaps = latest_full()
+                    .lock()
+                    .map(|v| v.clone())
+                    .unwrap_or_default();
+                let selected = crate::limits::select_snapshots(&snaps, id);
+                if selected.is_empty() {
+                    (404, json!({"error": "provider_not_found"}).to_string())
+                } else {
+                    (
+                        200,
+                        crate::limits::limits_v2_payload(
+                            &selected,
+                            &now_iso(),
+                            &crate::snapshot_observation_times(),
+                        )
+                        .to_string(),
+                    )
+                }
             } else if let Some(id) = path.strip_prefix("/v1/limits/") {
                 let snaps = latest_full()
                     .lock()
@@ -772,6 +805,22 @@ mod tests {
 
         let (missing, _) = route(&tiny_http::Method::Get, "/v1/usage/onenewapi");
         assert_eq!(missing, 404);
+    }
+
+    #[test]
+    fn v2_limits_is_versioned_and_keeps_v1_available() {
+        publish(&[onenewapi_snap()]);
+        let (v1_status, v1_body) = route(&tiny_http::Method::Get, "/v1/limits");
+        let (v2_status, v2_body) = route(&tiny_http::Method::Get, "/v2/limits");
+        assert_eq!(v1_status, 200);
+        assert_eq!(v2_status, 200);
+        let v1: serde_json::Value = serde_json::from_str(&v1_body).unwrap();
+        let v2: serde_json::Value = serde_json::from_str(&v2_body).unwrap();
+        assert_eq!(v1["schema"], "openusage.limits.v1");
+        assert_eq!(v2["schema"], "openusage.limits.v2");
+        assert!(v2["providers"].is_array());
+        assert!(v2_body.contains("account_"));
+        assert!(!v2_body.contains("onenewapi@abc"));
     }
 
     #[test]

@@ -18,6 +18,7 @@ import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/d
 import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
 import { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialOptions, modelDialRemaining, modelDialWindowId, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
 import { modelDialDiagnostics, mountModelDialStats } from "./settings/modeldial";
+import { mountLanShare, refreshLanShare } from "./settings/lanShare";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
 import { MECHANISMS } from "./providerMechanisms";
 import { uiIcon, type UiIconName } from "./uiIcons";
@@ -20456,6 +20457,7 @@ const PANEL_PAGES: ReadonlyArray<readonly [string, string, string, string, UiIco
   ["notifications", "st-notifications", "settings.tabNotifications", "panel.desc.notifications", "bell"],
   ["privacy", "st-privacy", "settings.tabPrivacy", "panel.desc.privacy", "shield"],
   ["network", "st-network", "settings.tabNetwork", "panel.desc.network", "globe"],
+  ["lan-share", "st-lan-share", "settings.tabLanShare", "panel.desc.lanShare", "shareNetwork"],
   ["about", "st-about", "settings.tabAbout", "panel.desc.about", "info"],
 ];
 let activePanelPage = "general";
@@ -20484,7 +20486,7 @@ const panelPageMeta = (id: string) =>
 const PANEL_GROUPS: ReadonlyArray<readonly [string, string, readonly string[]]> = [
   ["general", "settings.group.general", ["general", "shortcuts", "notifications"]],
   ["data", "settings.group.data", ["usage", "stats"]],
-  ["network", "settings.group.network", ["network", "privacy"]],
+  ["network", "settings.group.network", ["network", "lan-share", "privacy"]],
   ["about", "settings.group.about", ["about"]],
 ];
 const PANEL_GROUP_STORE = "pane.settings.groups";
@@ -20608,6 +20610,7 @@ function activatePanelPage(pageId: string): void {
     else renderStatsPage();
   }
   if (pageId === "usage") syncSkeyAz();
+  if (pageId === "lan-share") refreshLanShare();
   document.querySelectorAll<HTMLElement>("#panel-nav [data-nav-section]").forEach((section) => {
     section
       .querySelector(".panel-nav-parent")
@@ -21853,6 +21856,7 @@ function buildPanelShell(): void {
   }
   network.body.append(modelDialDiagnostics());
   settingsView.append(network.section);
+  settingsView.append(mountLanShare());
 
   const frame = document.createElement("div");
   frame.className = "set-shell__frame";
