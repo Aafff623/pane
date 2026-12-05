@@ -16,7 +16,7 @@ import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding }
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
 import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
-import { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialOptions, modelDialRemaining, modelDialWindowId, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
+import { isModelDialQuotaMetric, modelDialOptions, modelDialReferenceFresh, modelDialRemaining, modelDialWindowId, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
 import { modelDialDiagnostics, mountModelDialStats } from "./settings/modeldial";
 import { mountLanShare, refreshLanShare } from "./settings/lanShare";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
@@ -1345,22 +1345,23 @@ function readModelDialQuota(): Promise<ModelDialQuotaReference | null> {
   pendingModelDialRead = invoke<ModelDialQuotaReference | null>("fetch_modeldial_quota")
     .catch(() => null)
     .then((reference) => {
-      nextModelDialRead = Date.now() + (reference ? 60 : 15) * 60_000;
-      if (modelDialQuota !== reference) {
-        modelDialQuota = reference;
+      const fresh = modelDialReferenceFresh(reference) ? reference : null;
+      nextModelDialRead = Date.now() + (fresh ? 60 : 15) * 60_000;
+      if (modelDialQuota !== fresh) {
+        modelDialQuota = fresh;
         requestRender();
       }
-      return reference;
+      return fresh;
     }).finally(() => { pendingModelDialRead = undefined; });
   return pendingModelDialRead;
 }
 
 async function refreshModelDialQuota(): Promise<void> {
-  if (Date.now() < nextModelDialRead || !lastSnapshots.some((snapshot) =>
-    snapshot.status === "ok" && supportsModelDial(providerFamily(snapshot.id))
-      && snapshot.metrics.some((metric) => isModelDialQuotaMetric(providerFamily(snapshot.id), metric)
-        || enterpriseWorkspaceUsd(providerFamily(snapshot.id), snapshot.plan, metric) !== null)
-  )) return;
+  const hasExplicitReference = lastSnapshots.some((snapshot) => {
+    const references = providerLayout(snapshot.id).modelDialReferences;
+    return snapshot.status === "ok" && Boolean(references && Object.keys(references.windows ?? {}).length);
+  });
+  if (Date.now() < nextModelDialRead || !hasExplicitReference) return;
   await readModelDialQuota();
 }
 let lastRtkSavings: RtkSavings | null = null;
@@ -2642,75 +2643,34 @@ function windowTokenEstimate(
   m: Metric,
   providerId?: string,
   plan?: string | null,
-): { text: string; tip: string; separateRow?: boolean } | null {
+): { text: string; tip: string } | null {
   if (m.usage && m.usage.unit === "tokens" && typeof m.usage.total === "number" && m.usage.total > 0) {
     const left = Math.max(0, m.usage.total - m.usage.used);
     return { text: t("spend.windowExact", { n: fmtTokens(left) }), tip: t("spend.windowExactTip") };
   }
   const family = providerId ? providerFamily(providerId) : "";
-  const workspaceUsd = enterpriseWorkspaceUsd(family, plan, m);
-  if (workspaceUsd !== null) {
-    const reference = modelDialEnterpriseRemaining(modelDialQuota, workspaceUsd);
-    if (!reference) return null;
-    const low = fmtTokens(reference.low);
-    const high = fmtTokens(reference.high);
-    return {
-      text: t("spend.windowEstimate", { source: "ModelDial", n: low === high ? low : `${low}–${high}` }),
-      tip: t("spend.modelDialEnterpriseTip", { remaining: fmtMoney(workspaceUsd), date: reference.published }),
-      separateRow: true,
-    };
-  }
   const windowId = modelDialWindowId(m.label, m.period_ms);
   const bindings = providerId ? providerLayout(providerId).modelDialReferences : undefined;
   const selected = windowId && bindings && bindings.reportedPlan === (plan ?? null) ? bindings.windows?.[windowId] : undefined;
   const reference = providerId && supportsModelDial(family) && isModelDialQuotaMetric(family, m)
-    ? modelDialRemaining(modelDialQuota, family, plan, m.label, m.period_ms, m.used_percent, selected)
+    && modelDialQuota && modelDialReferenceFresh(modelDialQuota)
+    ? modelDialRemaining(modelDialQuota, family, m.period_ms, m.used_percent, selected)
     : null;
   if (reference) {
     const low = fmtTokens(reference.low);
     const high = fmtTokens(reference.high);
+    const amount = reference.highKnown
+      ? (low === high ? low : `${low}–${high}`)
+      : t("spend.windowAtLeast", { n: low });
     return {
-      text: t("spend.windowEstimate", { source: modelDialQuota?.demo ? t("modeldial.demoSource") : "ModelDial", n: low === high ? low : `${low}–${high}` }),
-      tip: selected
-        ? t("spend.modelDialBoundTip", { date: reference.published, plan: selected })
-        : t(reference.usesPlusProxy ? "spend.modelDialPlusTip" : "spend.modelDialTip", { date: reference.published }),
+      text: t("spend.windowEstimate", {
+        source: modelDialQuota?.demo ? t("modeldial.demoSource") : t("spend.modelDialSource"),
+        n: amount,
+      }),
+      tip: t("spend.modelDialBoundTip", { date: reference.published, plan: selected ?? "", samples: reference.samples }),
     };
   }
-  if (!providerId || !m.period_ms || m.period_ms < 86_400_000 || m.resets_at == null) return null;
-  const percent = m.used_percent;
-  if (percent == null || percent <= 1 || percent >= 99) return null;
-  const scoped = lastSpend.find((row) => row.id === providerId && row.id !== family);
-  const otherAccount = lastSnapshots.some((snapshot) => snapshot.id !== providerId
-    && providerFamily(snapshot.id) === family);
-  const spend = scoped ?? (!otherAccount ? lastSpend.find((row) => row.id === family) : undefined);
-  if (!spend) return null;
-  const start = m.resets_at - m.period_ms;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  if (start >= today.getTime()) return null;
-  const firstFull = new Date(start);
-  firstFull.setHours(24, 0, 0, 0);
-  const covered = Math.max(
-    0,
-    Math.floor((today.getTime() - firstFull.getTime()) / 86_400_000) + 1,
-  );
-  if (covered <= 0) return null;
-  let tokens = 0;
-  let days = 0;
-  for (let k = 0; k < Math.min(covered, 29); k += 1) {
-    const value = spend.trend[29 - k] ?? 0;
-    if (value > 0) {
-      tokens += value;
-      days += 1;
-    }
-  }
-  if (tokens <= 0 || days <= 0) return null;
-  const left = tokens * ((100 - percent) / percent);
-  if (!Number.isFinite(left) || left <= 0) return null;
-  return {
-    text: t("spend.windowEstimate", { source: t("spend.windowLocalSource"), n: fmtTokens(left) }),
-    tip: t("spend.windowEstimateTip", { days, used: Math.round(percent) }),
-  };
+  return null;
 }
 
 /// A 28px sparkline of the current window's remaining percentage plus the
@@ -2788,7 +2748,7 @@ function renderMetric(m: Metric, providerId?: string, plan?: string | null): str
     const estimateHtml = windowEstimate
       ? `<span class="window-estimate" title="${escapeHtml(windowEstimate.tip)}">${escapeHtml(windowEstimate.text)}</span>`
       : "";
-    const detailHtml = [resetHtml, detailText ? escapeHtml(detailText) : "", windowEstimate?.separateRow ? "" : estimateHtml]
+    const detailHtml = [resetHtml, detailText ? escapeHtml(detailText) : "", estimateHtml]
       .filter(Boolean)
       .join(" · ");
     const footTitle = [resetPlain, detailText, windowEstimate?.text].filter(Boolean).join(" · ");
@@ -2848,7 +2808,6 @@ function renderMetric(m: Metric, providerId?: string, plan?: string | null): str
           <span class="left-val clickable" data-flip="usage" title="${escapeHtml(headlineAlt)}">${headline}</span>
           <span class="detail" title="${escapeHtml(footTitle)}">${detailHtml}</span>
         </div>
-        ${windowEstimate?.separateRow ? `<div class="metric-token-reference">${estimateHtml}</div>` : ""}
       </div>`;
   }
   // Action row (reset credits): exact expiry, plus a Use button only when
@@ -20048,20 +20007,19 @@ async function openCardTokenReference(snapshot: Snapshot): Promise<void> {
   shell.host.append(dialog);
   shell.focusFirst();
 
-  const reference = modelDialQuota ?? await readModelDialQuota();
+  const loaded = modelDialQuota && modelDialReferenceFresh(modelDialQuota)
+    ? modelDialQuota
+    : await readModelDialQuota();
+  const reference = loaded && modelDialReferenceFresh(loaded) ? loaded : null;
   if (!dialog.isConnected) return;
-  if (!reference) {
-    status.textContent = t("modeldial.unavailable");
-    return;
-  }
   const saved = providerLayout(snapshot.id).modelDialReferences;
   const windows = saved?.reportedPlan === snapshot.plan ? { ...saved.windows } : {};
   const rows = snapshot.metrics.filter((metric) => isModelDialQuotaMetric(family, metric));
   const rendered = new Set<string>();
   for (const metric of rows) {
     const id = modelDialWindowId(metric.label, metric.period_ms)!;
-    const options = modelDialOptions(reference, family, metric.period_ms);
-    if (!options.length || rendered.has(id)) continue;
+    const options = reference ? modelDialOptions(reference, family, metric.period_ms) : [];
+    if (rendered.has(id)) continue;
     rendered.add(id);
     const label = document.createElement("label");
     label.className = "modeldial-choice";
@@ -20069,13 +20027,30 @@ async function openCardTokenReference(snapshot: Snapshot): Promise<void> {
     name.textContent = displayMetricLabel(metric.label);
     const select = document.createElement("select");
     select.dataset.modeldialWindow = id;
-    select.add(new Option(t("modeldial.autoReference"), ""));
+    select.add(new Option(t("modeldial.noReference"), ""));
     for (const option of options) select.add(new Option(option, option));
-    select.value = options.includes(windows[id]) ? windows[id] : "";
+    const savedValue = windows[id];
+    if (savedValue && !options.includes(savedValue)) {
+      select.add(new Option(`${savedValue} · ${t("modeldial.unavailable")}`, savedValue));
+    }
+    select.value = savedValue ?? "";
     label.append(name, select);
     fields.append(label);
   }
-  status.textContent = rendered.size ? t("modeldial.referenceDate", { date: reference.published }) : t("modeldial.noMatchingWindow");
+  const planLabel = snapshot.plan ?? "";
+  const crossPlan = reference && rendered.size > 0
+    && !Object.keys(reference.plans).some((plan) => plan.toLowerCase() === planLabel.toLowerCase());
+  if (crossPlan) {
+    const note = document.createElement("p");
+    note.className = "settings-note";
+    note.textContent = t("modeldial.crossPlanNote", { plan: planLabel });
+    fields.append(note);
+  }
+  status.textContent = reference
+    ? rendered.size
+      ? `${t("modeldial.referenceDate", { date: reference.published })} · ${t("modeldial.thirdParty")}`
+      : t("modeldial.noMatchingWindow")
+    : t("modeldial.unavailable");
   save.disabled = rendered.size === 0;
   dialog.addEventListener("submit", async (event) => {
     event.preventDefault();

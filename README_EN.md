@@ -75,6 +75,7 @@ Dev mode needs two processes: Vite serves the frontend on `127.0.0.1:1420` and `
 ## <a id="providers"></a>Supported sources
 
 The catalog currently holds **80 sources** in three auth shapes:
+Capacity-estimate provenance, the ModelDial boundary and the per-provider audit are recorded in [Provider data truth audit](docs/provider-truth-audit-2026-12-05.md).
 
 | Shape | Coverage | How it reads |
 | --- | --- | --- |
