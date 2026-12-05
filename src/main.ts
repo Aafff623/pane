@@ -16,6 +16,8 @@ import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding }
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
 import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
+import { modelDialEnterpriseRemaining, modelDialOptions, modelDialRemaining, modelDialWindowId, remainingWorkspaceUsd, supportsModelDial, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
+import { modelDialDiagnostics, mountModelDialStats } from "./settings/modeldial";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
 import { MECHANISMS } from "./providerMechanisms";
 import { uiIcon, type UiIconName } from "./uiIcons";
@@ -149,6 +151,7 @@ interface Metric {
   /// headline/summary rows and for every other provider).
   available?: boolean | null;
   usage?: { unit: UsageUnit; used: number; total?: number; scope?: string } | null;
+  quota?: QuotaAmount | null;
 }
 
 interface WorkBuddyUsageDay {
@@ -567,6 +570,7 @@ interface ProviderLayout {
   note?: string;
   // Account selected as the provider's explicit pinned seat.
   pinnedAccount?: string;
+  modelDialReferences?: { reportedPlan: string | null; windows: Record<string, string> };
 }
 
 interface Layout {
@@ -1330,6 +1334,34 @@ function normalizeDaily(rows: DailySpendRow[]): DailySpendRow[] {
 }
 
 let lastSpend: ProviderSpend[] = [];
+let modelDialQuota: ModelDialQuotaReference | null = null;
+let nextModelDialRead = 0;
+let pendingModelDialRead: Promise<ModelDialQuotaReference | null> | undefined;
+let modelDialStats: ReturnType<typeof mountModelDialStats> | undefined;
+
+function readModelDialQuota(): Promise<ModelDialQuotaReference | null> {
+  if (pendingModelDialRead) return pendingModelDialRead;
+  pendingModelDialRead = invoke<ModelDialQuotaReference | null>("fetch_modeldial_quota")
+    .catch(() => null)
+    .then((reference) => {
+      nextModelDialRead = Date.now() + (reference ? 60 : 15) * 60_000;
+      if (modelDialQuota !== reference) {
+        modelDialQuota = reference;
+        requestRender();
+      }
+      return reference;
+    }).finally(() => { pendingModelDialRead = undefined; });
+  return pendingModelDialRead;
+}
+
+async function refreshModelDialQuota(): Promise<void> {
+  if (Date.now() < nextModelDialRead || !lastSnapshots.some((snapshot) =>
+    snapshot.status === "ok" && supportsModelDial(providerFamily(snapshot.id))
+      && snapshot.metrics.some((metric) => isModelDialQuotaMetric(providerFamily(snapshot.id), metric)
+        || enterpriseWorkspaceUsd(providerFamily(snapshot.id), snapshot.plan, metric) !== null)
+  )) return;
+  await readModelDialQuota();
+}
 let lastRtkSavings: RtkSavings | null = null;
 let rtkLoaded = false;
 /// Selected RTK window is a view preference, not a data slice: it is not
@@ -2605,23 +2637,63 @@ function usageHeatTone(used: number): "" | "warn" | "low" {
   return "";
 }
 
-/// Window absolute usage (#59-02): exact only when the vendor reports a token
-/// allowance; otherwise an estimate only for windows whose start is covered
-/// by full local days. Sub-day windows are deliberately not extrapolated.
+function isModelDialQuotaMetric(family: string, metric: Metric): boolean {
+  if (metric.kind !== "progress" || metric.used_percent === null || !modelDialWindowId(metric.label, metric.period_ms)) return false;
+  if (metric.usage && !["percent", "requests", "credits"].includes(metric.usage.unit)) return false;
+  if (family === "antigravity" && /^Claude/i.test(metric.label)) return false;
+  return !/\b(spend|budget|balance|search|extra|bonus)\b/i.test(metric.label);
+}
+
+function enterpriseWorkspaceUsd(family: string, plan: string | null | undefined, metric: Metric): number | null {
+  return family === "codex" && plan?.toLowerCase() === "enterprise" && metric.label === WORKSPACE_SPENDING_LIMIT
+    ? remainingWorkspaceUsd(metric.quota) : null;
+}
+
 function windowTokenEstimate(
   m: Metric,
   providerId?: string,
-): { text: string; tip: string } | null {
+  plan?: string | null,
+): { text: string; tip: string; separateRow?: boolean } | null {
   if (m.usage && m.usage.unit === "tokens" && typeof m.usage.total === "number" && m.usage.total > 0) {
     const left = Math.max(0, m.usage.total - m.usage.used);
     return { text: t("spend.windowExact", { n: fmtTokens(left) }), tip: t("spend.windowExactTip") };
   }
+  const family = providerId ? providerFamily(providerId) : "";
+  const workspaceUsd = enterpriseWorkspaceUsd(family, plan, m);
+  if (workspaceUsd !== null) {
+    const reference = modelDialEnterpriseRemaining(modelDialQuota, workspaceUsd);
+    if (!reference) return null;
+    const low = fmtTokens(reference.low);
+    const high = fmtTokens(reference.high);
+    return {
+      text: t("spend.windowEstimate", { source: "ModelDial", n: low === high ? low : `${low}–${high}` }),
+      tip: t("spend.modelDialEnterpriseTip", { remaining: fmtMoney(workspaceUsd), date: reference.published }),
+      separateRow: true,
+    };
+  }
+  const windowId = modelDialWindowId(m.label, m.period_ms);
+  const bindings = providerId ? providerLayout(providerId).modelDialReferences : undefined;
+  const selected = windowId && bindings && bindings.reportedPlan === (plan ?? null) ? bindings.windows?.[windowId] : undefined;
+  const reference = providerId && supportsModelDial(family) && isModelDialQuotaMetric(family, m)
+    ? modelDialRemaining(modelDialQuota, family, plan, m.label, m.period_ms, m.used_percent, selected)
+    : null;
+  if (reference) {
+    const low = fmtTokens(reference.low);
+    const high = fmtTokens(reference.high);
+    return {
+      text: t("spend.windowEstimate", { source: modelDialQuota?.demo ? t("modeldial.demoSource") : "ModelDial", n: low === high ? low : `${low}–${high}` }),
+      tip: selected
+        ? t("spend.modelDialBoundTip", { date: reference.published, plan: selected })
+        : t(reference.usesPlusProxy ? "spend.modelDialPlusTip" : "spend.modelDialTip", { date: reference.published }),
+    };
+  }
   if (!providerId || !m.period_ms || m.period_ms < 86_400_000 || m.resets_at == null) return null;
   const percent = m.used_percent;
   if (percent == null || percent <= 1 || percent >= 99) return null;
-  const spend =
-    lastSpend.find((row) => row.id === providerId) ??
-    lastSpend.find((row) => providerFamily(row.id) === providerFamily(providerId));
+  const scoped = lastSpend.find((row) => row.id === providerId && row.id !== family);
+  const otherAccount = lastSnapshots.some((snapshot) => snapshot.id !== providerId
+    && providerFamily(snapshot.id) === family);
+  const spend = scoped ?? (!otherAccount ? lastSpend.find((row) => row.id === family) : undefined);
   if (!spend) return null;
   const start = m.resets_at - m.period_ms;
   const today = new Date();
@@ -2647,7 +2719,7 @@ function windowTokenEstimate(
   const left = tokens * ((100 - percent) / percent);
   if (!Number.isFinite(left) || left <= 0) return null;
   return {
-    text: t("spend.windowEstimate", { n: fmtTokens(left) }),
+    text: t("spend.windowEstimate", { source: t("spend.windowLocalSource"), n: fmtTokens(left) }),
     tip: t("spend.windowEstimateTip", { days, used: Math.round(percent) }),
   };
 }
@@ -2679,7 +2751,7 @@ function burnCurveHtml(id: string, m: Metric): string {
   return `<div class="burn-curve" title="${escapeHtml(tip)}"><svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><line class="burn-even" x1="${evenX1.toFixed(1)}" y1="${y(100).toFixed(1)}" x2="${evenX2.toFixed(1)}" y2="${y(0).toFixed(1)}"/><path class="burn-line" d="${path}"/><line class="burn-now" x1="${x(last.at).toFixed(1)}" y1="1" x2="${x(last.at).toFixed(1)}" y2="27"/></svg><span class="burn-eta${eta ? "" : " quiet"}">${escapeHtml(text)}</span></div>`;
 }
 
-function renderMetric(m: Metric, providerId?: string): string {
+function renderMetric(m: Metric, providerId?: string, plan?: string | null): string {
   if (m.kind === "progress" && m.used_percent !== null) {
     const used = clampPercent(m.used_percent);
     const left = Math.round(100 - used);
@@ -2723,11 +2795,11 @@ function renderMetric(m: Metric, providerId?: string): string {
     // first — the used figure is already backed by the percentage on the
     // left. The full foot text rides on the title for hover.
     const detailText = m.detail ? displayMetricDetail(m.detail) : "";
-    const windowEstimate = windowTokenEstimate(m, providerId);
+    const windowEstimate = windowTokenEstimate(m, providerId, plan);
     const estimateHtml = windowEstimate
       ? `<span class="window-estimate" title="${escapeHtml(windowEstimate.tip)}">${escapeHtml(windowEstimate.text)}</span>`
       : "";
-    const detailHtml = [resetHtml, detailText ? escapeHtml(detailText) : "", estimateHtml]
+    const detailHtml = [resetHtml, detailText ? escapeHtml(detailText) : "", windowEstimate?.separateRow ? "" : estimateHtml]
       .filter(Boolean)
       .join(" · ");
     const footTitle = [resetPlain, detailText, windowEstimate?.text].filter(Boolean).join(" · ");
@@ -2787,6 +2859,7 @@ function renderMetric(m: Metric, providerId?: string): string {
           <span class="left-val clickable" data-flip="usage" title="${escapeHtml(headlineAlt)}">${headline}</span>
           <span class="detail" title="${escapeHtml(footTitle)}">${detailHtml}</span>
         </div>
+        ${windowEstimate?.separateRow ? `<div class="metric-token-reference">${estimateHtml}</div>` : ""}
       </div>`;
   }
   // Action row (reset credits): exact expiry, plus a Use button only when
@@ -2997,7 +3070,7 @@ function renderItem(s: Snapshot, _spend: ProviderSpend | undefined, key: string)
   const spendKey = SPEND_KEYS.find(([label]) => label === key);
   if (spendKey) return ""; // Detail cards uniformly hide token spend rows; total spend is aggregated at the top.
   const metric = s.metrics.find((m) => m.label === key);
-  return metric ? renderMetric(metric, s.id) : "";
+  return metric ? renderMetric(metric, s.id, s.plan) : "";
 }
 
 /// One/New API is two-level: family id `onenewapi` hides every key card.
@@ -3751,7 +3824,7 @@ function renderCard(s: Snapshot): string {
   const pinnedId = providerLayout(family).pinnedAccount;
   const pinnedSnap = pinnedId ? lastSnapshots.find((snap) => snap.id === pinnedId) : undefined;
   const pinnedBadge = pinnedSnap && isSnapshotMaxed(pinnedSnap) && familyHealthDot(family) === "green"
-    ? `<span class="pinned-status-warn" title="${escapeHtml(t("customize.acctPinnedExhaustedHint"))}">★ ${escapeHtml(t("customize.acctPinnedExhausted"))}</span>`
+    ? `<span class="pinned-status-warn" title="${escapeHtml(t("customize.acctPinnedExhaustedHint"))}">${uiIcon("starFill")} ${escapeHtml(t("customize.acctPinnedExhausted"))}</span>`
     : "";
   const icon = providerVisual(shown.id, shown.dashboard_url ?? undefined)?.iconSvg ?? "";
   const muted = shown.status === "ok" ? "" : " muted";
@@ -3770,7 +3843,7 @@ function renderCard(s: Snapshot): string {
     // Credential present, quota not readable: show whatever the credential
     // CAN report, then the same structured repair panel every failed state
     // uses. The card must never collapse into a bare "failed" shell.
-    const rows = shown.metrics.map((m) => renderMetric(m, shown.id)).join("");
+    const rows = shown.metrics.map((m) => renderMetric(m, shown.id, shown.plan)).join("");
     body = (rows ? `<div class="needs-setup-rows">${rows}</div>` : "") + repairPanelHtml(shown);
   } else if (shown.status === "ok") {
     const L = providerLayout(s.id);
@@ -3811,7 +3884,7 @@ function renderCard(s: Snapshot): string {
     ? ""
     : shown.boot_cache
       ? `<span class="stale boot" title="${escapeHtml(t("card.bootCache"))}">${escapeHtml(t("card.bootCache"))}</span>`
-      : `<span class="stale clickable" data-card-refresh="${shown.id}" title="${escapeHtml(staleHelp(shown))}">${escapeHtml(t("card.outdated"))}</span>`;
+      : `<span class="stale clickable" data-card-refresh="${shown.id}" title="${escapeHtml(staleHelp(shown))}">${uiIcon("warning")} ${escapeHtml(t("card.outdated"))}</span>`;
   const dashUrl = (shown.dashboard_url ?? "").trim();
   const dashOk = /^https?:\/\//i.test(dashUrl);
   const staticLinks = PROVIDER_LINKS[shown.id] ?? PROVIDER_LINKS[family] ?? [];
@@ -3853,7 +3926,7 @@ function renderCard(s: Snapshot): string {
     accountIds.length > 1
       ? (() => {
           const pinnedNow = providerLayout(family).pinnedAccount === shown.id;
-          return `<button type="button" class="mini-btn card-account-pin-head${pinnedNow ? " on" : ""}" data-card-pin="${family}|${escapeHtml(shown.id)}" title="${escapeHtml(pinnedNow ? t("customize.acctUnpin") : t("customize.acctPin"))}">${pinnedNow ? "★" : "☆"}</button>`;
+          return `<button type="button" class="mini-btn card-account-pin-head${pinnedNow ? " on" : ""}" data-card-pin="${family}|${escapeHtml(shown.id)}" title="${escapeHtml(pinnedNow ? t("customize.acctUnpin") : t("customize.acctPin"))}">${uiIcon(pinnedNow ? "starFill" : "star")}</button>`;
         })()
       : "";
   const share =
@@ -3928,7 +4001,7 @@ function renderCard(s: Snapshot): string {
   return `
     <article class="provider${muted} ${cardCollapsed ? "is-folded" : ""}" data-provider="${s.id}" data-shown-account="${escapeHtml(shown.id)}" data-origin="${escapeHtml(shown.dashboard_url ?? "")}">
       <div class="provider-head">
-        <span class="drag-grip" title="${escapeHtml(t("card.drag"))}">⠿</span>
+        <span class="drag-grip" title="${escapeHtml(t("card.drag"))}">${uiIcon("dotsSixVertical")}</span>
         <span class="provider-name" data-fit-max="17" data-fit-min="11" title="${escapeHtml(notedName(s.id, s.name))}">${escapeHtml(notedName(s.id, s.name))}</span>
         ${finalAccountCount}
         ${plan}
@@ -4691,11 +4764,14 @@ const STATS_HEAT_WEEKS = 52;
 const STATS_CHART_WIDTH = 600;
 const STATS_CHART_HEIGHT = 150;
 
-interface StatsDayTotal {
-  day: string;
+interface StatsHeatTotal {
   tokens: number;
   cost: number;
-  providers: number;
+  providers: Set<string>;
+}
+
+interface StatsDayTotal extends StatsHeatTotal {
+  day: string;
 }
 
 function statsToday(): string {
@@ -4716,10 +4792,10 @@ function statsShiftDay(day: string, delta: number): string {
 function statsDayTotals(): Map<string, StatsDayTotal> {
   const out = new Map<string, StatsDayTotal>();
   for (const row of lastSpendDaily) {
-    const cell = out.get(row.day) ?? { day: row.day, tokens: 0, cost: 0, providers: 0 };
+    const cell = out.get(row.day) ?? { day: row.day, tokens: 0, cost: 0, providers: new Set<string>() };
     cell.tokens += row.tokens;
     cell.cost += row.cost;
-    cell.providers += 1;
+    cell.providers.add(row.id);
     out.set(row.day, cell);
   }
   return out;
@@ -4845,73 +4921,86 @@ function statsOverviewHtml(totals: Map<string, StatsDayTotal>): string {
   </div>`;
 }
 
+function statsHeatTipAttributes(date: string, total?: StatsHeatTotal): string {
+  const tokens = fmtTokens(total?.tokens ?? 0);
+  const cost = fmtMoney(total?.cost ?? 0);
+  const tools = t("stats.tools", { n: total?.providers.size ?? 0 });
+  const text = `${date} · ${t("stats.dayTokens")} ${tokens} · ${t("stats.dayCost")} ${cost} · ${tools}`;
+  return `data-stats-heat-date="${escapeHtml(date)}" data-stats-heat-tokens="${escapeHtml(tokens)}" data-stats-heat-cost="${escapeHtml(cost)}" data-stats-heat-tools="${escapeHtml(tools)}" data-tip="${escapeHtml(text)}" aria-label="${escapeHtml(text)}"`;
+}
+
+function renderStatsHeatTip(anchor: HTMLElement): HTMLElement | null {
+  const { statsHeatDate, statsHeatTokens, statsHeatCost, statsHeatTools } = anchor.dataset;
+  if (statsHeatDate === undefined || statsHeatTokens === undefined || statsHeatCost === undefined || statsHeatTools === undefined) return null;
+  const content = document.createElement("div");
+  content.className = "stats-heat-tip";
+  content.innerHTML = `
+    <span>${escapeHtml(statsHeatDate)}</span>
+    <span>${escapeHtml(t("stats.dayTokens"))} <strong class="stats-heat-tip-tokens">${escapeHtml(statsHeatTokens)}</strong></span>
+    <span>${escapeHtml(t("stats.dayCost"))} <strong class="stats-heat-tip-cost">${escapeHtml(statsHeatCost)}</strong></span>
+    <span>${escapeHtml(statsHeatTools)}</span>`;
+  return content;
+}
+
+function sumStatsHeatTotals(days: readonly string[], totals: ReadonlyMap<string, StatsDayTotal>, running?: StatsHeatTotal): StatsHeatTotal {
+  const summary = { tokens: running?.tokens ?? 0, cost: running?.cost ?? 0, providers: new Set(running?.providers) };
+  for (const day of days) {
+    const total = totals.get(day);
+    if (!total) continue;
+    summary.tokens += total.tokens;
+    summary.cost += total.cost;
+    for (const provider of total.providers) summary.providers.add(provider);
+  }
+  return summary;
+}
+
 function statsHeatHtml(totals: Map<string, StatsDayTotal>): string {
   const today = statsToday();
   const end = new Date();
   const start = new Date(end.getFullYear(), end.getMonth(), end.getDate());
   // 52 Sunday-aligned columns ending with the current week. Column-major flow
   // keeps weekdays on the same row, as in ZCode's heatmap.
-  start.setDate(start.getDate() - (STATS_HEAT_WEEKS * 7 - 1) - start.getDay());
+  start.setDate(start.getDate() - start.getDay() - (STATS_HEAT_WEEKS - 1) * 7);
   const dayKeys: string[] = [];
   for (let index = 0; index < STATS_HEAT_WEEKS * 7; index += 1) {
     const date = new Date(start);
     date.setDate(start.getDate() + index);
     dayKeys.push(localDayKey(date));
   }
-  const dailyValues = dayKeys.map((day) => totals.get(day)?.tokens ?? 0);
-  const weekStarts: string[] = [];
-  const weekEnds: string[] = [];
-  const weekValues: number[] = [];
-  for (let week = 0; week < STATS_HEAT_WEEKS; week += 1) {
-    weekStarts.push(dayKeys[week * 7]);
-    weekEnds.push(dayKeys[week * 7 + 6]);
-    weekValues.push(
-      dailyValues.slice(week * 7, week * 7 + 7).reduce((sum, value) => sum + value, 0),
-    );
-  }
-  const cumulative: number[] = [];
-  let running = 0;
-  for (const value of weekValues) {
-    running += value;
-    cumulative.push(running);
-  }
   const levelFor = (value: number, max: number): number =>
     value <= 0 ? 0 : Math.min(4, Math.max(1, Math.ceil((value / max) * 4)));
   const cells: string[] = [];
   if (statsHeatMode === "daily") {
-    const max = Math.max(...dailyValues, 1);
+    const max = Math.max(...dayKeys.filter((day) => day <= today).map((day) => totals.get(day)?.tokens ?? 0), 1);
     dayKeys.forEach((day) => {
       const total = totals.get(day);
       const value = total?.tokens ?? 0;
       const outside = day > today;
-      const title = total
-        ? `${day}\n${t("stats.dayTokens")} ${fmtTokens(value)} · ${t("stats.dayCost")} ${fmtMoney(total.cost)}\n${t("stats.tools", { n: total.providers })}`
-        : `${day}\n${t("stats.noUsage")}`;
       cells.push(
-        `<button type="button" class="stats-heat-cell level-${levelFor(value, max)}${outside ? " outside" : ""}${day === statsSelectedDay ? " selected" : ""}"${outside ? " disabled" : ""} data-stats-day="${day}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"></button>`,
+        `<button type="button" class="stats-heat-cell level-${levelFor(value, max)}${outside ? " outside" : ""}${day === statsSelectedDay ? " selected" : ""}"${outside ? " disabled" : ""} data-stats-day="${day}" ${statsHeatTipAttributes(day, total)}></button>`,
       );
     });
   } else {
-    const values = statsHeatMode === "weekly" ? weekValues : cumulative;
-    const max = Math.max(...values, 1);
-    for (let week = 0; week < STATS_HEAT_WEEKS; week += 1) {
-      const value = values[week];
+    let running: StatsHeatTotal | undefined;
+    const weeks = Array.from({ length: STATS_HEAT_WEEKS }, (_, week) => {
+      const days = dayKeys.slice(week * 7, week * 7 + 7);
+      const total = sumStatsHeatTotals(days.filter((day) => day <= today), totals, running);
+      if (statsHeatMode === "cumulative") running = total;
+      return { start: days[0], end: days[6], total };
+    });
+    const max = Math.max(...weeks.map(({ total }) => total.tokens), 1);
+    for (const { start, end, total } of weeks) {
+      const value = total.tokens;
       const level = levelFor(value, max);
       const filled = value <= 0 ? 0 : Math.min(7, Math.max(1, Math.ceil((value / max) * 7)));
-      const outside = weekStarts[week] > today;
-      const target = weekEnds[week] > today ? today : weekEnds[week];
-      const selected = statsSelectedDay >= weekStarts[week] && statsSelectedDay <= weekEnds[week];
-      const title = statsHeatMode === "weekly"
-        ? t("stats.heatWeekTip", {
-            date: weekEnds[week],
-            tokens: fmtTokens(value),
-            cost: fmtMoney(weekValues[week]),
-          })
-        : t("stats.heatCumulativeTip", { date: weekEnds[week], tokens: fmtTokens(value) });
+      const outside = start > today;
+      const target = end > today ? today : end;
+      const selected = statsSelectedDay >= start && statsSelectedDay <= end;
+      const tip = statsHeatTipAttributes(target, total);
       for (let offset = 0; offset < 7; offset += 1) {
         const isFilled = offset >= 7 - filled;
         cells.push(
-          `<button type="button" class="stats-heat-cell${isFilled ? ` level-${level}` : ""}${outside ? " outside" : ""}${isFilled && selected ? " selected" : ""}"${outside ? " disabled" : ""} data-stats-day="${target}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"></button>`,
+          `<button type="button" class="stats-heat-cell${isFilled ? ` level-${level}` : ""}${outside ? " outside" : ""}${isFilled && selected ? " selected" : ""}"${outside ? " disabled" : ""} data-stats-day="${target}" ${tip}></button>`,
         );
       }
     }
@@ -4950,7 +5039,7 @@ function statsHeatHtml(totals: Map<string, StatsDayTotal>): string {
         `<span style="grid-column: span ${part.span}">${index < hidden ? "" : escapeHtml(part.text)}</span>`,
     )
     .join("");
-  return `<div class="stats-heat-block"><div class="stats-heat-grid" data-stats-heat-mode="${statsHeatMode}">${cells.join("")}</div><div class="stats-heat-months">${months}</div></div>`;
+  return `<div class="stats-heat-block"><div class="stats-heat-grid">${cells.join("")}</div><div class="stats-heat-months">${months}</div></div>`;
 }
 
 function statsRangeDays(): string[] {
@@ -5181,7 +5270,7 @@ function renderStatsPage(): void {
       <section class="stats-block">
         <div class="stats-block-head"><div><h3>${escapeHtml(t("stats.trendTitle"))}</h3><p>${escapeHtml(t("stats.trendHint"))}</p></div>${statsPillHtml("range")}</div>
         ${statsLineChartHtml(days, dayModels, models)}
-        <div class="stats-donut-head"><h3>${escapeHtml(t("stats.donutTitle"))}</h3><p>${escapeHtml(t("stats.donutHint"))}</p></div>
+        <div class="stats-donut-head"><div><h3>${escapeHtml(t("stats.donutTitle"))}</h3><p>${escapeHtml(t("stats.donutHint"))}</p></div><button type="button" class="mini-btn" data-modeldial-open>${escapeHtml(t("modeldial.compare"))}</button></div>
         ${statsDonutHtml(models)}
         <div class="stats-foot"><span>${escapeHtml(statsRange === "7d" ? t("stats.rangeHint7") : t("stats.rangeHint30"))}</span><button type="button" class="mini-btn stats-refresh${refreshing ? " busy" : ""}" data-stats-refresh ${refreshing ? "disabled" : ""}>${uiIcon("arrowsClockwise")}<span>${escapeHtml(refreshing ? t("stats.refreshing") : t("stats.refresh"))}</span></button></div>
       </section>
@@ -6950,10 +7039,7 @@ function renderQuotaOverview(): string {
     <article class="provider quota-overview ${isFolded ? "is-folded" : ""}" data-provider="__overview__">
       <div class="provider-head">
         <span class="overview-title-icon" title="${escapeHtml(t("overview.title"))}">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="m12 14 4-4"></path>
-            <path d="M3.34 19a10 10 0 1 1 17.32 0"></path>
-          </svg>
+          ${uiIcon("gauge")}
         </span>
         <span class="provider-name">${escapeHtml(t("overview.title"))}</span>
         <span class="overview-refreshing">${uiIcon("circleNotch")}<span class="overview-refreshing-text">${escapeHtml(t("footer.refreshing"))}</span></span>
@@ -8497,6 +8583,9 @@ function openGroupMenu(
   const contextAccount = accountAnchor?.dataset.cardAccount?.split("|")[1]
     ?? accountAnchor?.dataset.cardPin?.split("|")[1];
   const shownId = contextAccount ?? anchor.closest<HTMLElement>("[data-shown-account]")?.dataset.shownAccount ?? cardId;
+  const shownSnapshot = lastSnapshots.find((snapshot) => snapshot.id === shownId);
+  const canBindReference = supportsModelDial(family)
+    && shownSnapshot?.metrics.some((metric) => isModelDialQuotaMetric(family, metric));
   const noteId = isOverview ? family : cardId;
   const name = notedName(noteId, providerDisplayName(family));
   const menuButton = (action: string, title: string, icon: UiIconName, submenu = false) =>
@@ -8540,6 +8629,7 @@ function openGroupMenu(
     <div class="group-menu provider-context-menu${isOverview ? " overview-move-menu" : ""}" role="menu" aria-label="${escapeHtml(t("customize.cardSettings"))}">
       ${menuButton("configure", t("card.menu.configure"), "gear")}
       ${menuButton("refresh", t("card.menu.refresh"), "arrowsClockwise")}
+      ${canBindReference ? menuButton("token-reference", t("modeldial.cardSource"), "rows") : ""}
       ${overviewQuotaPools[family] ? menuButton("pools", t("card.menu.pools"), "rows") : ""}
       ${menuButton("note", t("customize.noteProviderMenu"), "pencil")}
       <div class="group-menu-sep" role="separator"></div>
@@ -8644,6 +8734,7 @@ function openGroupMenu(
     shell.close();
     if (action === "configure") openServiceConfiguration(family, anchor);
     else if (action === "refresh") refreshCardQuota(shownId);
+    else if (action === "token-reference" && shownSnapshot) void openCardTokenReference(shownSnapshot);
     else if (action === "pools") openOverviewPoolSettings(family);
     else if (action === "new-group") void applyGroupChoice(cardId, "__new__");
     else if (action === "account-pin" && contextAccount) setPinnedAccount(family, contextAccount);
@@ -9542,7 +9633,7 @@ function openShareRangeMenu(anchor: HTMLElement): void {
       ${(Object.keys(SHARE_RANGE_LABEL) as ShareRange[])
         .map(
           (r) =>
-            `<button type="button" role="menuitemradio" aria-checked="${r === current}" class="group-menu-item${r === current ? " on" : ""}" data-share-range="${r}"><span class="group-menu-check">${r === current ? "✓" : ""}</span>${escapeHtml(t(SHARE_RANGE_LABEL[r]))}</button>`,
+            `<button type="button" role="menuitemradio" aria-checked="${r === current}" class="group-menu-item${r === current ? " on" : ""}" data-share-range="${r}"><span class="group-menu-check">${r === current ? uiIcon("check") : ""}</span>${escapeHtml(t(SHARE_RANGE_LABEL[r]))}</button>`,
         )
         .join("")}
     </div>`;
@@ -10821,6 +10912,7 @@ function applyAppearance(): void {
   if (btn) {
     btn.innerHTML = uiIcon(mode === "light" ? "moon" : "sun");
     btn.title = mode === "light" ? t("sidebar.themeToDark") : t("sidebar.themeToLight");
+    btn.setAttribute("aria-label", btn.title);
     delete btn.dataset.tip;
   }
   applyAccentColor();
@@ -12810,7 +12902,7 @@ function openGroupPicker(cardId: string, anchor: HTMLElement): void {
   closeGroupMenu();
   const current = cardGroupId(cardId);
   const item = (gid: string, label: string, checked = false) =>
-    `<button type="button" role="menuitemradio" aria-checked="${checked}" class="group-menu-item${checked ? " on" : ""}" data-group-pick="${escapeHtml(gid)}"><span class="group-menu-check">${checked ? "✓" : ""}</span>${escapeHtml(label)}</button>`;
+    `<button type="button" role="menuitemradio" aria-checked="${checked}" class="group-menu-item${checked ? " on" : ""}" data-group-pick="${escapeHtml(gid)}"><span class="group-menu-check">${checked ? uiIcon("check") : ""}</span>${escapeHtml(label)}</button>`;
   const unlockScroll = lockBackgroundScroll();
   const shell = mountDialogShell({
     overlayClass: "group-menu-overlay",
@@ -13243,7 +13335,7 @@ function renderAccountConfig(id: string): string {
     ? ""
     : snap.boot_cache
       ? `<span class="stale boot">${escapeHtml(t("card.bootCache"))}</span>`
-      : `<span class="stale" title="${escapeHtml(staleHelp(snap))}">${escapeHtml(t("card.outdated"))}</span>`;
+      : `<span class="stale" title="${escapeHtml(staleHelp(snap))}">${uiIcon("warning")} ${escapeHtml(t("card.outdated"))}</span>`;
   return `<div class="cust-config cust-form account-config">
       <div class="form-field">
         <span class="form-label">${escapeHtml(t("customize.acctNoteLabel"))}</span>
@@ -13461,7 +13553,7 @@ function renderCustomize(): string {
         const visible = !L.hidden.includes(key);
         return `
           <div class="cust-row" draggable="true" data-cust-row="${id}|${escapeHtml(key)}">
-            <span class="grip" title="${escapeHtml(t("customize.dragRows"))}">⠿</span>
+            <span class="grip" title="${escapeHtml(t("customize.dragRows"))}">${uiIcon("dotsSixVertical")}</span>
             <label class="toggle mini"><input type="checkbox" data-visible="${id}|${escapeHtml(key)}"${visible ? " checked" : ""} /></label>
             <span class="cust-label">${escapeHtml(displayMetricLabel(key))}</span>
             ${starrable ? `<button class="star${starred ? " on" : ""}" data-star="${id}|${escapeHtml(key)}" title="${escapeHtml(t("customize.star"))}">${uiIcon("star")}</button>` : ""}
@@ -14015,7 +14107,7 @@ function rebuildTrail(): void {
         entry.names.length > 1 ? `${entry.names[0]} (+${entry.names.length - 1})` : entry.names[0],
       );
       if (entry.key === "__overview__") {
-        return `<button class="trail-tick trail-icon" data-trail="${j}" title="${title}"><span class="trail-icon-inner"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg></span></button>`;
+        return `<button class="trail-tick trail-icon" data-trail="${j}" title="${title}"><span class="trail-icon-inner">${uiIcon("clock")}</span></button>`;
       }
       const visual = providerVisual(id || family, card.dataset.origin || undefined);
       const icon = visual?.iconSvg;
@@ -14541,6 +14633,7 @@ async function refresh(
     const firstData = lastSnapshots.length === 0;
     lastFetch = Date.now();
     if (!reuseQuota || eventGeneration === usageEventGeneration) lastSnapshots = snapshots;
+    void refreshModelDialQuota();
     syncZcodeClaimPoll();
     // The read finished: an empty list now means "nothing enabled", not
     // "still loading". Render-failed vs add-provider is decided in renderEmptyBoard.
@@ -15875,7 +15968,7 @@ function renderOneNewApiKey(site: OneNewApiSiteDto, key: OneNewApiKeyDto): strin
     </li>`;
   }
   const present = key.has_api_key
-    ? `<span class="ona-key-has" title="${escapeHtml(t("footer.onenewapiKeySaved"))}">✓</span>`
+    ? `<span class="ona-key-has" title="${escapeHtml(t("footer.onenewapiKeySaved"))}">${uiIcon("check")}</span>`
     : "";
   return `<li class="ona-key">
     <div class="ona-key-row">
@@ -15910,7 +16003,7 @@ function renderOneNewApiSite(site: OneNewApiSiteDto): string {
       </form>`
     : `<p class="ona-site-url">${escapeHtml(site.base_url)}${
         site.has_access_token
-          ? `<span class="ona-key-has" title="${escapeHtml(t("footer.onenewapiTokenSaved"))}">✓</span>`
+          ? `<span class="ona-key-has" title="${escapeHtml(t("footer.onenewapiTokenSaved"))}">${uiIcon("check")}</span>`
           : ""
       }</p>`;
   const addKey = `<form class="ona-key-add" data-ona-add-key="${escapeHtml(site.id)}" autocomplete="off">
@@ -16692,7 +16785,8 @@ function vaultSetupWizard(): void {
       const active = n === step && step < 3;
       const dot = document.createElement("span");
       dot.className = `vault-step-dot${done ? " done" : ""}${active ? " active" : ""}`;
-      dot.textContent = done ? "✓" : String(n);
+      if (done) dot.innerHTML = uiIcon("check");
+      else dot.textContent = String(n);
       const lbl = document.createElement("span");
       lbl.className = `vault-step-label${active ? " active" : ""}`;
       lbl.textContent = l;
@@ -16865,7 +16959,7 @@ function recoveryEditorRow(hideDelete = false): HTMLElement {
       placeholder="${escapeHtml(t("settings.kvRecoveryAPh"))}" />
     <input type="password" class="rc-a2" maxlength="80" autocomplete="off"
       placeholder="${escapeHtml(t("settings.kvRecoveryA2Ph"))}" />
-    ${hideDelete ? "" : `<button type="button" class="mini-btn" data-rc-del>−</button>`}`;
+    ${hideDelete ? "" : `<button type="button" class="mini-btn" data-rc-del aria-label="${escapeHtml(t("settings.kvRecoveryRemove"))}">${uiIcon("minus")}</button>`}`;
   return row;
 }
 
@@ -18534,12 +18628,17 @@ function settingsArchivedAccounts(family: string, archived: ArchivedAccountRow[]
   const summary = document.createElement("summary");
   summary.textContent = t("settings.acctArchivedCount", { n: archived.length });
   details.append(summary);
+  const list = document.createElement("div");
+  list.className = "skey-archive-list";
   for (const account of archived) {
     const row = document.createElement("div");
     row.className = "skey-account";
     const name = document.createElement("span");
     name.className = "skey-acct-label";
     name.textContent = account.label || account.card_id;
+    const status = document.createElement("span");
+    status.className = "auth-pill archived";
+    status.textContent = t("settings.acctArchivedStatus");
     const actions = document.createElement("span");
     actions.className = "skey-account-actions";
     const restore = document.createElement("button");
@@ -18550,8 +18649,11 @@ function settingsArchivedAccounts(family: string, archived: ArchivedAccountRow[]
     remove.type = "button"; remove.className = "mini-btn danger";
     remove.textContent = t("customize.acctDelConfirm");
     remove.addEventListener("click", () => void doArchivedDelete(family, account.card_id));
-    actions.append(restore, remove); row.append(name, actions); details.append(row);
+    actions.append(restore, remove);
+    row.append(name, status, actions);
+    list.append(row);
   }
+  details.append(list);
   return details;
 }
 
@@ -18669,7 +18771,7 @@ async function refreshSavedProviderKey(family: string, savedId?: string): Promis
 
 type SettingsAccountAction = {
   label: string;
-  icon: UiIconName | "archive";
+  icon: UiIconName;
   run: () => void;
   danger?: boolean;
 };
@@ -18704,7 +18806,7 @@ function openSettingsAccountMenu(anchor: HTMLButtonElement, actions: SettingsAcc
     item.type = "button";
     item.className = `group-menu-item${action.danger ? " danger" : ""}`;
     item.setAttribute("role", "menuitem");
-    const icon = action.icon === "archive" ? "↓" : uiIcon(action.icon);
+    const icon = uiIcon(action.icon);
     item.innerHTML = `<span class="group-menu-check" aria-hidden="true">${icon}</span><span class="group-menu-label">${escapeHtml(action.label)}</span>`;
     item.addEventListener("click", () => {
       shell.close();
@@ -18790,7 +18892,7 @@ function settingsAccountRow(family: string, entry: AccountEntry): HTMLElement {
     const more = document.createElement("button");
     more.type = "button";
     more.className = "mini-btn skey-account-icon skey-account-more";
-    more.innerHTML = '<span aria-hidden="true">⋯</span>';
+    more.innerHTML = uiIcon("more");
     more.title = t("auth.more");
     more.setAttribute("aria-label", t("auth.more"));
     more.setAttribute("aria-haspopup", "menu");
@@ -19276,6 +19378,7 @@ function applyLocale(): void {
   setActiveLocale(resolveLocale(config.locale));
   renderTimeFormatControl();
   applyStaticI18n();
+  modelDialStats?.refreshLocale();
   for (const pill of document.querySelectorAll<HTMLElement>("#panel-shell .tabs[data-pill-for]")) {
     positionTabThumb(pill);
   }
@@ -19917,6 +20020,83 @@ function openOverviewPoolSettings(family: string): void {
   dialog.append(title, buildOverviewPoolSettings(family), done);
   shell.host.append(dialog);
   shell.focusFirst();
+}
+
+async function openCardTokenReference(snapshot: Snapshot): Promise<void> {
+  const family = providerFamily(snapshot.id);
+  const unlockScroll = lockBackgroundScroll();
+  const shell = mountDialogShell({ overlayClass: "group-menu-overlay", onClose: unlockScroll });
+  const dialog = document.createElement("form");
+  dialog.className = "group-menu group-manage-panel card-pool-settings-dialog modeldial-bind-dialog";
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-label", t("modeldial.cardSource"));
+  dialog.innerHTML = `
+    <div class="group-menu-title">${escapeHtml(t("modeldial.cardSource"))}</div>
+    <p class="settings-note">${escapeHtml(t("modeldial.cardSourceHint", { provider: providerDisplayName(family), plan: snapshot.plan ?? "—" }))}</p>
+    <div data-modeldial-windows></div>
+    <p class="modeldial-meta" role="status">${escapeHtml(t("stats.loading"))}</p>
+    <div class="modeldial-actions">
+      <button type="button" class="mini-btn">${escapeHtml(t("customize.done"))}</button>
+      <button type="submit" class="mini-btn" disabled>${escapeHtml(t("settings.save"))}</button>
+    </div>`;
+  const status = dialog.querySelector<HTMLElement>("[role=status]")!;
+  const fields = dialog.querySelector<HTMLElement>("[data-modeldial-windows]")!;
+  const save = dialog.querySelector<HTMLButtonElement>('[type="submit"]')!;
+  dialog.querySelector('[type="button"]')!.addEventListener("click", shell.close);
+  shell.host.append(dialog);
+  shell.focusFirst();
+
+  const reference = modelDialQuota ?? await readModelDialQuota();
+  if (!dialog.isConnected) return;
+  if (!reference) {
+    status.textContent = t("modeldial.unavailable");
+    return;
+  }
+  const saved = providerLayout(snapshot.id).modelDialReferences;
+  const windows = saved?.reportedPlan === snapshot.plan ? { ...saved.windows } : {};
+  const rows = snapshot.metrics.filter((metric) => isModelDialQuotaMetric(family, metric));
+  const rendered = new Set<string>();
+  for (const metric of rows) {
+    const id = modelDialWindowId(metric.label, metric.period_ms)!;
+    const options = modelDialOptions(reference, family, metric.period_ms);
+    if (!options.length || rendered.has(id)) continue;
+    rendered.add(id);
+    const label = document.createElement("label");
+    label.className = "modeldial-choice";
+    const name = document.createElement("span");
+    name.textContent = displayMetricLabel(metric.label);
+    const select = document.createElement("select");
+    select.dataset.modeldialWindow = id;
+    select.add(new Option(t("modeldial.autoReference"), ""));
+    for (const option of options) select.add(new Option(option, option));
+    select.value = options.includes(windows[id]) ? windows[id] : "";
+    label.append(name, select);
+    fields.append(label);
+  }
+  status.textContent = rendered.size ? t("modeldial.referenceDate", { date: reference.published }) : t("modeldial.noMatchingWindow");
+  save.disabled = rendered.size === 0;
+  dialog.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (save.disabled) return;
+    for (const select of fields.querySelectorAll<HTMLSelectElement>("select[data-modeldial-window]")) {
+      const id = select.dataset.modeldialWindow!;
+      if (select.value) windows[id] = select.value;
+      else delete windows[id];
+    }
+    const layout = config.layout ?? { providerOrder: [], providers: {} };
+    const entry = { ...providerLayout(snapshot.id) };
+    if (Object.keys(windows).length) entry.modelDialReferences = { reportedPlan: snapshot.plan, windows };
+    else delete entry.modelDialReferences;
+    save.disabled = true;
+    try {
+      await patchConfig({ layout: { ...layout, providers: { ...layout.providers, [snapshot.id]: entry } } });
+      requestRender();
+      shell.close();
+    } catch {
+      status.textContent = t("modeldial.referenceSaveFailed");
+      save.disabled = false;
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -20708,7 +20888,7 @@ function buildPanelShell(): void {
   minBtn.className = "set-window-btn";
   minBtn.title = t("settings.minimize");
   minBtn.setAttribute("aria-label", t("settings.minimize"));
-  minBtn.textContent = "−";
+  minBtn.innerHTML = uiIcon("minus");
   minBtn.addEventListener("click", () => {
     void invoke("minimize_panel_window").catch((error) => {
       settingsToast(t("settings.windowActionFailed", { err: String(error) }), true);
@@ -21411,8 +21591,17 @@ function buildPanelShell(): void {
   const statsRoot = document.createElement("div");
   statsRoot.className = "stats-root";
   stats.body.append(statsRoot);
+  modelDialStats = mountModelDialStats(
+    stats.body,
+    { escape: escapeHtml, tokens: fmtTokens, duration: fmtDuration },
+    () => statsRangeRows(statsRangeDays()).flatMap((row) => row.models.map((model) => model.model)),
+  );
   statsRoot.addEventListener("click", (event) => {
     const target = event.target as HTMLElement;
+    if (target.closest("[data-modeldial-open]")) {
+      modelDialStats?.openRadar();
+      return;
+    }
     if (target.closest("[data-stats-refresh]")) {
       void loadStatsData();
       return;
@@ -21661,6 +21850,7 @@ function buildPanelShell(): void {
     networkNote.classList.add("st-pad", "settings-note");
     network.body.append(networkNote);
   }
+  network.body.append(modelDialDiagnostics());
   settingsView.append(network.section);
 
   const frame = document.createElement("div");
@@ -22452,7 +22642,7 @@ function authRowHtml(family: string, acct: AuthAccountRow, index: number): strin
     ? snap
       ? ""
       : `<button class="mini-btn" type="button" data-auth-enable="${escapeHtml(acct.id)}"${busy ? " disabled" : ""}>${escapeHtml(t("auth.enableCard"))}</button>`
-    : `<button class="mini-btn" type="button" data-auth-menu="${escapeHtml(family)}|${index}" title="${escapeHtml(t("auth.more"))}" aria-label="${escapeHtml(t("auth.more"))}"${busy ? " disabled" : ""}>⋯</button>`;
+    : `<button class="mini-btn" type="button" data-auth-menu="${escapeHtml(family)}|${index}" title="${escapeHtml(t("auth.more"))}" aria-label="${escapeHtml(t("auth.more"))}"${busy ? " disabled" : ""}>${uiIcon("more")}</button>`;
   return `<div class="auth-row${busy ? " busy" : ""}" data-auth-row="${escapeHtml(acct.id)}" aria-busy="${busy}">
     ${selector}
     ${authAvatarHtml(acct)}
@@ -23121,10 +23311,10 @@ function openAuthRowMenu(family: string, index: number, anchor: HTMLElement): vo
   const overlay = shell.host;
   overlay.innerHTML = `<div class="group-menu" role="menu">
     <div class="group-menu-title">${escapeHtml(name)}</div>
-    <button class="group-menu-item" type="button" role="menuitem" data-auth-menu-rename="${escapeHtml(family)}|${escapeHtml(acct.id)}"><span class="group-menu-check">✎</span>${escapeHtml(t("auth.note"))}</button>
+    <button class="group-menu-item" type="button" role="menuitem" data-auth-menu-rename="${escapeHtml(family)}|${escapeHtml(acct.id)}"><span class="group-menu-check">${uiIcon("pencil")}</span>${escapeHtml(t("auth.note"))}</button>
     <div class="group-menu-sep"></div>
-    <button class="group-menu-item" type="button" role="menuitem" data-auth-menu-archive="${escapeHtml(family)}|${index}"><span class="group-menu-check">↓</span>${escapeHtml(t("customize.acctArchive"))}</button>
-    <button class="group-menu-item danger" type="button" role="menuitem" data-auth-menu-remove="${escapeHtml(family)}|${index}"><span class="group-menu-check">×</span>${escapeHtml(t("auth.remove"))}</button>
+    <button class="group-menu-item" type="button" role="menuitem" data-auth-menu-archive="${escapeHtml(family)}|${index}"><span class="group-menu-check">${uiIcon("archive")}</span>${escapeHtml(t("customize.acctArchive"))}</button>
+    <button class="group-menu-item danger" type="button" role="menuitem" data-auth-menu-remove="${escapeHtml(family)}|${index}"><span class="group-menu-check">${uiIcon("trash")}</span>${escapeHtml(t("auth.remove"))}</button>
   </div>`;
   const close = shell.close;
   overlay.addEventListener("click", (e) => {
@@ -23351,6 +23541,17 @@ async function maybePlayStartupAnimation(): Promise<void> {
 }
 
 window.addEventListener("DOMContentLoaded", () => {
+  const sidebarIcons = {
+    "theme-btn": "sun",
+    refresh: "refresh",
+    "customize-btn": "sliders",
+    "settings-btn": "gear",
+    "trail-more-top": "more",
+    "trail-more-bottom": "more",
+  } as const;
+  for (const [id, icon] of Object.entries(sidebarIcons)) {
+    document.getElementById(id)!.innerHTML = uiIcon(icon);
+  }
   // First-paint locale: the last applied preference is cached locally and
   // restored synchronously here, so the static DOM never flashes in English
   // while get_config resolves; applyLocale reconciles it a moment later.
@@ -23390,7 +23591,7 @@ window.addEventListener("DOMContentLoaded", () => {
   document.querySelector("#theme-btn")!.addEventListener("click", toggleTheme);
   setupTrailFisheye();
   setupTrailScroll();
-  setupTooltips(currentUiScale);
+  setupTooltips(currentUiScale, renderStatsHeatTip);
   setupHelpTips(currentUiScale);
   // No lens init here: applyGlass (via initSettings, after the saved
   // config arrives) owns it — a fixed timer raced the config load and

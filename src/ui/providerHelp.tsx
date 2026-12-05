@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { uiIcon } from "../uiIcons";
 import {
   Button, Collapsible, CollapsiblePanel, CollapsibleTrigger,
   Dialog, DialogClose, DialogDescription, DialogPopup, DialogTitle,
@@ -98,7 +99,7 @@ function ProviderHelp({
           </Collapsible>
           {content.links.length > 0 && (
             <div className="ph-links">
-              {content.links.map(({ label, url }) => <a key={url} href={url} target="_blank" rel="noreferrer">{label} ↗</a>)}
+              {content.links.map(({ label, url }) => <a key={url} href={url} target="_blank" rel="noreferrer">{label} <span dangerouslySetInnerHTML={{ __html: uiIcon("externalLink") }} /></a>)}
             </div>
           )}
         </div>

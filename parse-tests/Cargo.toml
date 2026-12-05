@@ -32,6 +32,7 @@ serde = { version = "1", features = ["derive"] }
 # feature keeps that divergence from ever going unnoticed here again.
 serde_json = { version = "1", features = ["preserve_order"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
 chrono = "0.4"
 base64 = "0.22"

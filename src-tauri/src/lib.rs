@@ -7,6 +7,8 @@ mod limits;
 mod login_commands;
 mod onenewapi_commands;
 mod meter_samples;
+mod modeldial_quota;
+mod modeldial_radar;
 mod skill_usage;
 mod wsl;
 mod backup;
@@ -3314,6 +3316,16 @@ async fn fetch_spend() -> Vec<spend::ProviderSpend> {
 /// Read-only RTK command-output savings. Independent of Total Spend and the
 /// quota ledger; never touches `spend`, `usage_history` or config.
 #[tauri::command]
+async fn fetch_modeldial_quota() -> Option<modeldial_quota::QuotaReference> {
+    modeldial_quota::cached_reference().await
+}
+
+#[tauri::command]
+async fn fetch_modeldial_radar() -> modeldial_radar::Radar {
+    modeldial_radar::fetch().await
+}
+
+#[tauri::command]
 async fn fetch_rtk_savings(force: Option<bool>) -> rtk_savings::RtkSavings {
     rtk_savings::fetch(force.unwrap_or(false)).await
 }
@@ -5218,6 +5230,8 @@ pub fn run() {
             login_commands::zed_login_cancel,
             login_commands::oauth_logout,
             get_config,
+            fetch_modeldial_quota,
+            fetch_modeldial_radar,
             proxy_status,
             set_config,
             system_ui_locale,

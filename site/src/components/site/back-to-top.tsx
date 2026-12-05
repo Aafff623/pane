@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import { usePathname } from "next/navigation";
 
-import { ArrowUp } from "lucide-react";
+import { ArrowUpIcon } from "@phosphor-icons/react";
 
 import { langFromPath, messages } from "@/components/i18n";
 
@@ -81,7 +81,7 @@ export function BackToTop() {
       className="bg-background text-foreground hover:bg-accent focus-visible:ring-ring fixed right-4 bottom-4 z-40 flex size-12 items-center justify-center rounded-lg border shadow-md focus-visible:ring-2 focus-visible:outline-none md:right-8 md:bottom-8"
     >
       <span data-button-content>
-        <ArrowUp className="size-4" aria-hidden="true" />
+        <ArrowUpIcon className="size-4" aria-hidden="true" />
       </span>
     </button>
   );

@@ -1,6 +1,6 @@
 [package]
 name = "pane"
-version = "0.13.5"
+version = "0.13.6"
 description = "Local-first AI usage dashboard for quotas, balances, reset times, multi-account management and CLI token spend."
 authors = ["Aafff623"]
 homepage = "https://pane.threetwoa.live"
@@ -42,6 +42,7 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tiny_http = "0.12"
 arboard = "3"
 tokio = { version = "1", features = ["macros", "process", "sync", "time"] }

@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 
-import { ChevronDown, Keyboard } from "lucide-react";
+import { CaretDownIcon, KeyboardIcon } from "@phosphor-icons/react";
 
 import { PaneDemoFrame } from "@/components/pane-demo-frame";
 import { messages, type Lang } from "@/components/i18n";
@@ -53,7 +53,7 @@ export function PanelAnatomy({ lang = "en" }: { lang?: Lang }) {
                       0{index + 1}
                     </span>
                     <span className={styles.title}>{item.title}</span>
-                    <ChevronDown size={16} aria-hidden="true" className={styles.chevron} />
+                    <CaretDownIcon size={16} weight="bold" aria-hidden="true" className={styles.chevron} />
                   </button>
                   <div id={`pane-guide-${index}`} className={styles.panel} aria-hidden={!open}>
                     <div>
@@ -85,7 +85,7 @@ export function PanelAnatomy({ lang = "en" }: { lang?: Lang }) {
                   <div className={styles.shortcutOverlay}>
                     <span className={styles.shortcutHead}>
                       {copy.items[6].title}
-                      <Keyboard size={14} aria-hidden="true" />
+                      <KeyboardIcon size={14} aria-hidden="true" />
                     </span>
                     {copy.shortcutKeys.map((row) => (
                       <span key={row.label} className={styles.shortcutRow}>

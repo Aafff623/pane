@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Pane</title>
-  <link rel="stylesheet" href="/demo-frame.css?v=9"><script>(function(){window.requestAnimationFrame=function(cb){return window.setTimeout(function(){cb(window.performance.now())},16)};window.cancelAnimationFrame=function(id){window.clearTimeout(id)};document.addEventListener("DOMContentLoaded",function(){setTimeout(function(){if(document.querySelector(".skeleton-card")){var b=document.querySelector("#refresh");if(b)b.click()}},900)})})()</script>  <script type="module" crossorigin src="/pane-demo/assets/index-WsY3TWlk.js"></script>
-  <link rel="stylesheet" crossorigin href="/pane-demo/assets/index-3nB1wmjM.css">
+  <link rel="stylesheet" href="/demo-frame.css?v=9"><script>(function(){window.requestAnimationFrame=function(cb){return window.setTimeout(function(){cb(window.performance.now())},16)};window.cancelAnimationFrame=function(id){window.clearTimeout(id)};document.addEventListener("DOMContentLoaded",function(){setTimeout(function(){if(document.querySelector(".skeleton-card")){var b=document.querySelector("#refresh");if(b)b.click()}},900)})})()</script>  <script type="module" crossorigin src="/pane-demo/assets/index-CyOZulQZ.js"></script>
+  <link rel="stylesheet" crossorigin href="/pane-demo/assets/index-CE3u6bWR.css">
 </head>
 
   <body>
@@ -140,12 +140,12 @@
         <aside class="sidebar">
           <span id="app-logo" class="app-logo" title="Pane"></span>
           <div class="sidebar-buttons top">
-            <button id="theme-btn" title="Light / dark mode" data-i18n-title="sidebar.theme">&#9728;</button>
-            <button id="refresh" title="Refresh now" data-i18n-title="sidebar.refresh"><span class="refresh-glyph">&#10227;</span></button>
+            <button id="theme-btn" type="button" title="Light / dark mode" aria-label="Light / dark mode"></button>
+            <button id="refresh" type="button" title="Refresh now" aria-label="Refresh now" data-i18n-title="sidebar.refresh" data-i18n-aria="sidebar.refresh"></button>
           </div>
           <div class="sidebar-buttons bottom">
-            <button id="customize-btn" title="Customize" data-i18n-title="sidebar.customize" aria-label="Customize">&#9776;</button>
-            <button id="settings-btn" title="Settings" data-i18n-title="sidebar.settings">&#9881;</button>
+            <button id="customize-btn" type="button" title="Customize" aria-label="Customize" data-i18n-title="sidebar.customize" data-i18n-aria="sidebar.customize"></button>
+            <button id="settings-btn" type="button" title="Settings" aria-label="Settings" data-i18n-title="sidebar.settings" data-i18n-aria="sidebar.settings"></button>
           </div>
         </aside>
       </div>
@@ -154,11 +154,9 @@
         <aside class="sidebar sidebar-right">
           <div id="trail-wrap">
             <button id="trail-more-top" class="trail-more top" title="向上滚动" hidden aria-label="Scroll up">
-              <span class="trail-dots">•••</span>
             </button>
             <nav id="trail" aria-label="Card navigation" data-i18n-aria="sidebar.cards"></nav>
             <button id="trail-more-bottom" class="trail-more bottom" title="向下滚动" hidden aria-label="Scroll down">
-              <span class="trail-dots">•••</span>
             </button>
           </div>
         </aside>

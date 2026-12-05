@@ -1,8 +1,8 @@
-import { Code2, Eye, HardDrive, UserX } from "lucide-react";
+import { CodeIcon, EyeIcon, HardDriveIcon, UserMinusIcon } from "@phosphor-icons/react/ssr";
 
 import { messages, type Lang } from "@/components/i18n";
 
-const ICONS = [HardDrive, UserX, Eye, Code2] as const;
+const ICONS = [HardDriveIcon, UserMinusIcon, EyeIcon, CodeIcon] as const;
 
 export function Trust({ lang = "en" }: { lang?: Lang }) {
   const copy = messages[lang].trust;

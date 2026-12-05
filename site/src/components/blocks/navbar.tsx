@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { ListIcon, XIcon } from "@phosphor-icons/react";
 
 import { LangToggle } from "@/components/lang-toggle";
 import { SmartDownload } from "@/components/smart-download";
@@ -91,10 +92,9 @@ export const Navbar = () => {
             aria-expanded={isMenuOpen}
             aria-controls="mobile-navigation"
           >
-            <span data-button-content className="relative m-auto block w-4">
-              <span aria-hidden="true" className={`absolute block h-0.5 w-full rounded-full bg-current transition duration-500 ease-in-out ${isMenuOpen ? "rotate-45" : "-translate-y-1.5"}`} />
-              <span aria-hidden="true" className={`absolute block h-0.5 w-full rounded-full bg-current transition duration-500 ease-in-out ${isMenuOpen ? "opacity-0" : ""}`} />
-              <span aria-hidden="true" className={`absolute block h-0.5 w-full rounded-full bg-current transition duration-500 ease-in-out ${isMenuOpen ? "-rotate-45" : "translate-y-1.5"}`} />
+            <span aria-hidden="true" className="relative m-auto size-5">
+              <ListIcon size={20} className={cn("absolute inset-0 transition-opacity motion-reduce:transition-none", isMenuOpen && "opacity-0")} />
+              <XIcon size={20} className={cn("absolute inset-0 transition-opacity motion-reduce:transition-none", !isMenuOpen && "opacity-0")} />
             </span>
           </button>
         </div>

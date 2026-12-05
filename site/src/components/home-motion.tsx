@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { Pause, Play } from "lucide-react";
+import { PauseIcon, PlayIcon } from "@phosphor-icons/react";
 
 import type { Lang } from "@/components/i18n";
 
@@ -115,7 +115,7 @@ export function HeroFilm({ lang, label, className, buttonClassName }: { lang: La
         <source media={PORTRAIT} src={CUTS[lang].portrait.src} />
       </video>
       <button type="button" onClick={toggle} className={buttonClassName} aria-label={LABELS[lang][shows]}>
-        {shows === "pause" ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />}
+        {shows === "pause" ? <PauseIcon size={13} aria-hidden="true" /> : <PlayIcon size={13} aria-hidden="true" />}
       </button>
     </>
   );

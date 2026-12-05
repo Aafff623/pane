@@ -114,6 +114,10 @@ pub mod usage_units;
 
 #[path = "../../src-tauri/src/spend_history.rs"]
 pub mod spend_history;
+#[path = "../../src-tauri/src/modeldial_quota.rs"]
+mod modeldial_quota;
+#[path = "../../src-tauri/src/modeldial_radar.rs"]
+mod modeldial_radar;
 
 #[path = "../../src-tauri/src/rtk_savings.rs"]
 pub mod rtk_savings;

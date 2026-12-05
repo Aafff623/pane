@@ -13,6 +13,7 @@ function load(names, bindings) {
   assert.equal(functions.length, names.length);
   const context = vm.createContext({
     isWebSessionFamily: family => providerCatalog.find(p => p.familyId === family)?.webSession === true,
+    uiIcon: icon => `<svg aria-hidden="true">${icon}</svg>`,
     ...bindings,
   });
   vm.runInContext(ts.transpile(functions.map(n => n.getText(source)).join('\n'), { target: ts.ScriptTarget.ES2020 }), context);

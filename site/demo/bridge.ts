@@ -113,7 +113,7 @@ const snapshotDefs: Record<string, () => Record<string, unknown>> = {
     { label: 'Session', kind: 'progress', used_percent: 48, detail: null, value: '1.1B tokens', resets_at: hours(1 + 14 / 60), period_ms: 5 * 3_600_000 },
     { label: 'Weekly', kind: 'progress', used_percent: 20, detail: null, value: '1.1B tokens', resets_at: hours(6 * 24 + 20), period_ms: 168 * 3_600_000 },
   ] }),
-  minimax: () => ({ metrics: [quota(0, 3 + 26 / 60)] }),
+  minimax: () => ({ plan: 'Coding Plan', metrics: [quota(0, 3 + 26 / 60), { ...quota(25, 80, 168), label: 'Weekly' }] }),
   zai: () => ({ metrics: [
     quota(82, 1 + 42 / 60),
     { ...quota(57, 100, 168), label: 'Weekly' },
@@ -307,6 +307,30 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
       break;
     }
     case 'fetch_spend_daily': result = daily; break;
+    case 'fetch_modeldial_quota': result = {
+      demo: true, published: '2026-12-04',
+      plans: {
+        'Claude · Pro': { five_hour: { low: 80_000_000, high: 120_000_000 }, weekly: { low: 650_000_000, high: 950_000_000 }, monthly: null },
+        'Kimi CN · Plus': { five_hour: { low: 17_000_000, high: 36_000_000 }, weekly: null, monthly: { low: 210_000_000, high: 450_000_000 } },
+        'MiniMax · CN Go · MiniMax M4': { five_hour: null, weekly: { low: 40_000_000, high: 40_000_000 }, monthly: null },
+        'MiniMax · CN Go · MiniMax M3.1 Flash': { five_hour: { low: 20_000_000, high: 20_000_000 }, weekly: { low: 200_000_000, high: 200_000_000 }, monthly: null },
+      },
+    }; break;
+    case 'fetch_modeldial_radar': result = {
+      demo: true,
+      overview: {
+        published: '2026-12-04T03:00:00Z', policy: 'pane-demo',
+        axes: [['backend', 30], ['frontend', 15], ['knowledge', 25], ['aesthetic', 15], ['maintainability', 15]],
+        entries: [
+          { model: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', effort: 'high', route: 'Sample route A', scores: [78, 80, 85, 70, 76], overall: 79, backendMs: 122000, backendMsEstimated: false, backendUsd: 0.14 },
+          { model: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', effort: 'max', route: 'Sample route B', scores: [84, 82, 85, 76, 79], overall: 82, backendMs: 187000, backendMsEstimated: false, backendUsd: 0.22 },
+        ],
+      },
+      changes: {
+        current: '2026-12-04T03:00:00Z', baseline: '2026-12-03T03:00:00Z', comparable: true, costComparable: false,
+        entries: [{ model: 'gpt-6.1-sol', route: 'Sample route B', effort: 'max', status: 'continued', score: 2, rank: null, elapsedMs: -25000, usd: null }],
+      },
+    }; break;
     case 'fetch_rtk_savings': result = demoRtkSavings; break;
     case 'rtk_update_status': result = { installed: '1.3.0', latest: '1.3.0', canUpdate: false, channel: null, error: null }; break;
     case 'rtk_integration_targets': result = demoRtkTargets; break;

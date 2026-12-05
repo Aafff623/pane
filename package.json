@@ -22,7 +22,7 @@
     "typescript",
     "vite"
   ],
-  "version": "0.13.5",
+  "version": "0.13.6",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -33,6 +33,7 @@
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
+    "@phosphor-icons/core": "2.1.1",
     "@tauri-apps/api": "2.11.1",
     "@tauri-apps/plugin-opener": "2.5.4",
     "gsap": "^3.15.0",

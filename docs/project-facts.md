@@ -1368,7 +1368,7 @@ changes.
 
 ## Website (2026-10-29, Design Mode source migration)
 
-- Stack: Next.js 16 App Router static export (`output: "export"` → `site/out/`), React 19, Tailwind 4, Radix primitives, lucide-react, Inter via `next/font`. Source migrated from `SandeepBaskaran/design-mode@0c7b573` (`website/`); upstream MIT + Commons Clause licence retained at `site/LICENSE`.
+- Stack: Next.js 16 App Router static export (`output: "export"` → `site/out/`), React 19, Tailwind 4, Radix primitives, Phosphor Icons, Inter via `next/font`. Source migrated from `SandeepBaskaran/design-mode@0c7b573` (`website/`); upstream MIT + Commons Clause licence retained at `site/LICENSE`.
 - Language: English at `/`, Chinese at `/zh/`; dictionaries live in `site/src/components/i18n.ts`, and `scripts/postbuild.mjs` rewrites the exported Chinese HTML to `lang="zh-CN"`. Old `/en/*` links 301 to the matching root path.
 - The Cloudflare Worker (`site/worker.js`) stays the single entry: static assets from `out/` plus `/download/windows`, `/api/latest`, `/update/latest.json` (CN → Gitee mirror), `/skins/*` CORS, and the legal routes.
 - The live Pane demo is served from `/pane-demo/` (built from the app's own `src/` by `site/scripts/build-demo.mjs`) and framed by `/demo/`; only `/pane-demo/*` responses carry `x-frame-options: SAMEORIGIN`, every other route stays `DENY`. Regression of this pair is what broke the old site's demo between 2026-10-26 and 2026-10-29.

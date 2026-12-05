@@ -3340,7 +3340,7 @@ dependencies = [
 
 [[package]]
 name = "pane"
-version = "0.13.5"
+version = "0.13.6"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",
@@ -3350,6 +3350,7 @@ dependencies = [
  "cbc 0.1.2",
  "chrono",
  "dirs 6.0.0",
+ "flate2",
  "font-kit",
  "hkdf 0.12.4",
  "hmac 0.12.1",

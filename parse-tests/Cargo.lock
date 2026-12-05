@@ -1100,6 +1100,7 @@ dependencies = [
  "cbc",
  "chrono",
  "dirs",
+ "flate2",
  "hkdf",
  "hmac",
  "p256",

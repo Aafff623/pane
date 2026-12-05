@@ -178,7 +178,10 @@ export function setupHelpTips(getScale: () => number = () => 1): void {
 /// 400 ms deliberate dwell, anchored to the hovered element. The native
 /// `title` is moved to `data-tip` and removed so the browser's own tooltip
 /// does not race the custom one.
-export function setupTooltips(getScale: () => number = () => 1): void {
+export function setupTooltips(
+  getScale: () => number = () => 1,
+  renderContent?: (anchor: HTMLElement) => HTMLElement | null,
+): void {
   const tip = document.createElement("div");
   tip.id = "hover-tip";
   tip.hidden = true;
@@ -205,7 +208,7 @@ export function setupTooltips(getScale: () => number = () => 1): void {
     clearTimeout(timer);
     timer = window.setTimeout(() => {
       if (anchor !== el || !document.contains(el)) return;
-      tip.textContent = el.dataset.tip ?? "";
+      tip.replaceChildren(renderContent?.(el) ?? el.dataset.tip ?? "");
       tip.hidden = false;
       placeFixedTip(tip, el.getBoundingClientRect(), { gap: 8, placement: "above" }, getScale());
     }, 400);

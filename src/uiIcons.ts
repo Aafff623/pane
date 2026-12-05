@@ -1,4 +1,16 @@
-import gear from "./assets/icons/gear-bold.svg?raw";
+import gear from "@phosphor-icons/core/assets/regular/gear-six.svg?raw";
+import sliders from "@phosphor-icons/core/assets/regular/sliders-horizontal.svg?raw";
+import refresh from "@phosphor-icons/core/assets/regular/arrows-clockwise.svg?raw";
+import gauge from "@phosphor-icons/core/assets/regular/gauge.svg?raw";
+import clock from "@phosphor-icons/core/assets/regular/clock.svg?raw";
+import more from "@phosphor-icons/core/assets/bold/dots-three-bold.svg?raw";
+import archive from "@phosphor-icons/core/assets/bold/archive-bold.svg?raw";
+import check from "@phosphor-icons/core/assets/bold/check-bold.svg?raw";
+import starFill from "@phosphor-icons/core/assets/fill/star-fill.svg?raw";
+import externalLink from "@phosphor-icons/core/assets/regular/arrow-square-out.svg?raw";
+import dotsSixVertical from "@phosphor-icons/core/assets/regular/dots-six-vertical.svg?raw";
+import warning from "@phosphor-icons/core/assets/bold/warning-bold.svg?raw";
+import minus from "@phosphor-icons/core/assets/bold/minus-bold.svg?raw";
 import arrowsClockwise from "./assets/icons/arrows-clockwise-bold.svg?raw";
 import shareNetwork from "./assets/icons/share-network-bold.svg?raw";
 import star from "./assets/icons/star-bold.svg?raw";
@@ -38,7 +50,14 @@ import pushPin from "./assets/icons/push-pin-bold.svg?raw";
 import terminal from "./assets/icons/terminal-bold.svg?raw";
 import chart from "./assets/icons/chart-bar-bold.svg?raw";
 
-const ICONS = { gear, arrowsClockwise, shareNetwork, star, info, question, x, caretUp, caretDown, lightning, microphone, circleNotch, rows, palette, key, magnifyingGlass, bell, shield, globe, keyboard, arrowUp, copy, trash, eye, eyeSlash, pencil, plus, lock, lockOpen, arrowLeft, sun, moon, paintBrush, arrowCounterClockwise, checkCircle, columns, pushPin, terminal, chart } as const;
+const ICONS = {
+  gear, sliders, refresh, gauge, clock, more, archive, check, starFill, externalLink,
+  dotsSixVertical, warning, minus,
+  arrowsClockwise, shareNetwork, star, info, question, x, caretUp, caretDown, lightning,
+  microphone, circleNotch, rows, palette, key, magnifyingGlass, bell, shield, globe,
+  keyboard, arrowUp, copy, trash, eye, eyeSlash, pencil, plus, lock, lockOpen, arrowLeft,
+  sun, moon, paintBrush, arrowCounterClockwise, checkCircle, columns, pushPin, terminal, chart,
+} as const;
 
 export type UiIconName = keyof typeof ICONS;
 

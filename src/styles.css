@@ -117,6 +117,8 @@ html.i18n-boot #boot-fallback {
   --link-text: #3794ff;
   --danger-text: #f87171;
   --success-text: #86efac;
+  --archive-text: #e1bc78;
+  --stats-token-text: #6cb6ff;
   /* Cursor's brand black flips to light grey on the dark theme (like the
      Mac ring and our recolored Cursor mark) — pure black vanishes on a dark
      card. */
@@ -159,6 +161,8 @@ html.i18n-boot #boot-fallback {
   --accent: #e8e8e8;
   --control-hover: #dcdcdc;
   --success-text: #166534;
+  --archive-text: #795317;
+  --stats-token-text: #00549b;
   --field-surface: #ffffff;
   --floating-surface: #ffffff;
   --glass-surface: rgba(255, 255, 255, 0.96);
@@ -451,12 +455,16 @@ body.no-glass .sidebar::after {
 #customize-btn,
 #skin-btn,
 #theme-btn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
   background: none;
   border: none;
   color: var(--muted-foreground);
-  font-size: 16px;
+  font-size: 20px;
   cursor: pointer;
-  padding: 3px 7px;
+  padding: 0;
   border-radius: 7px;
   transition: background 0.15s, color 0.15s;
 }
@@ -476,9 +484,10 @@ body.refreshing #refresh {
 /* The tray Refresh spins while any refresh pass is in flight — the class
    comes from paintRefreshState, so tray clicks, Ctrl+R, the overview
    button and background passes all show the same motion. */
-body.refreshing #refresh .refresh-glyph {
-  display: inline-block;
-  animation: refresh-spin 0.8s linear infinite;
+@media (prefers-reduced-motion: no-preference) {
+  body.refreshing #refresh .ui-icon {
+    animation: refresh-spin 0.8s linear infinite;
+  }
 }
 
 
@@ -514,12 +523,14 @@ body.refreshing #refresh .refresh-glyph {
 
 .acc-head .chev {
   color: var(--muted-foreground);
-  line-height: 0.4;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
   transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .acc-group.open .acc-head .chev {
-  transform: rotate(180deg) translateY(-4px);
+  transform: rotate(180deg);
 }
 
 /* Animated open/close via the 0fr→1fr grid trick. */
@@ -1320,6 +1331,33 @@ body.refreshing #refresh .refresh-glyph {
   margin: 6px 0 2px 27px;
 }
 
+.skey-archives {
+  margin: 6px 0 2px 27px;
+}
+
+.skey-archives > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: var(--radius-btn);
+  color: var(--archive-text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.skey-archives > summary:is(:hover, :focus-visible),
+.skey-archives[open] > summary {
+  background: color-mix(in oklab, var(--archive-text) 9%, var(--card));
+}
+.skey-archives > summary:focus-visible { outline: 1px solid var(--primary); outline-offset: 2px; }
+.skey-archive-list { padding: 2px 8px 0; }
+.skey-archive-list .skey-acct-label {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
 .skey-account {
   display: flex;
   align-items: center;
@@ -1483,8 +1521,6 @@ body.refreshing #refresh .refresh-glyph {
 
 .kv-vault-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-inline-start: auto; }
 .kv-vault-options { position: relative; }
-.kv-vault-options summary { list-style: none; cursor: pointer; }
-.kv-vault-options summary::-webkit-details-marker { display: none; }
 .kv-vault-options-list {
   position: absolute;
   inset-block-start: calc(100% + 5px);
@@ -1686,10 +1722,15 @@ select:focus-visible {
 }
 
 .font-option.selected::after {
-  content: "✓";
+  content: "";
   position: absolute;
   right: 9px;
-  color: var(--muted-foreground);
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  transform: translateY(-50%);
+  background: var(--muted-foreground);
+  mask: url("@phosphor-icons/core/assets/bold/check-bold.svg") center / contain no-repeat;
 }
 
 .font-pack-badge,
@@ -2103,11 +2144,9 @@ select:focus-visible {
   margin-top: 2px;
 }
 
-.trail-dots {
-  font-size: 11px;
-  letter-spacing: 2px;
-  line-height: 1;
-  margin-left: 2px;
+.trail-more .ui-icon {
+  width: 14px;
+  height: 14px;
 }
 
 .trail-tick {
@@ -3640,7 +3679,72 @@ body.ui-scaled .popover {
 .stats-axis-label.align.start { transform: none; }
 .stats-axis-label.align.end { transform: translateX(-100%); }
 
-.stats-donut-head { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.stats-donut-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.modeldial-panel, .modeldial-diagnostics { border-top: 1px solid var(--border); }
+.modeldial-panel summary, .modeldial-panel h3, .modeldial-diagnostics h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.modeldial-diagnostics p, .modeldial-meta {
+  margin: 6px 0 10px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.modeldial-actions, .modeldial-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+.modeldial-actions .mini-btn { text-decoration: none; }
+.modeldial-choice select { min-width: 0; max-width: 100%; }
+.modeldial-bind-dialog .modeldial-choice { display: grid; grid-template-columns: minmax(0, 1fr); }
+.modeldial-readings, .modeldial-changes {
+  padding: 0;
+  margin: 10px 0;
+  font-variant-numeric: tabular-nums;
+}
+.modeldial-readings > div, .modeldial-changes li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 3px 14px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--row-line);
+}
+.modeldial-readings dd { margin: 0; }
+.modeldial-table {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 10px 0 16px;
+}
+.modeldial-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+}
+.modeldial-table :is(th, td) {
+  padding: 7px 9px;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--row-line);
+}
+.modeldial-table small, .modeldial-changes span { color: var(--muted-foreground); }
+.modeldial-changes { list-style: none; font-size: 11px; overflow-wrap: anywhere; }
 .stats-share { margin-top: 12px; }
 .stats-share-head {
   display: flex;
@@ -4710,14 +4814,9 @@ body.ui-scaled .popover {
   background: color-mix(in oklab, var(--foreground) 2%, var(--floating-surface));
 }
 .rtk-about > summary {
-  cursor: pointer;
   font-size: 12px;
   color: var(--muted);
-  list-style: none;
 }
-.rtk-about > summary::-webkit-details-marker { display: none; }
-.rtk-about > summary::before { margin-inline-end: 4px; vertical-align: middle; rotate: -90deg; }
-.rtk-about[open] > summary::before { rotate: 0deg; }
 .rtk-about[open] > summary { margin-bottom: 6px; }
 .rtk-about .rtk-hint,
 .rtk-about .rtk-scope-note { margin: 0 0 6px; }
@@ -6925,6 +7024,31 @@ body.drawer-open #drawer {
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
 }
 
+#hover-tip:has(.stats-heat-tip) {
+  max-width: min(420px, calc(100% - 12px));
+  padding: 8px 10px;
+  text-wrap: wrap;
+}
+.stats-heat-tip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, auto));
+  align-items: center;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.stats-heat-tip strong {
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-weight: 650;
+  color: var(--heat-reading);
+  background: color-mix(in oklab, var(--heat-reading) 10%, var(--card));
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.stats-heat-tip-tokens { --heat-reading: var(--stats-token-text); }
+.stats-heat-tip-cost { --heat-reading: var(--success-text); }
+
 /* Rich help card behind `?` buttons: title + body, pin on click. */
 .help-tip {
   display: inline-grid;
@@ -9023,6 +9147,7 @@ body.no-glass .group-menu {
   justify-content: center;
   color: var(--chart-blue, #3b82f6);
   flex-shrink: 0;
+  font-size: 15px;
 }
 
 .quota-overview .provider-name {
@@ -9755,7 +9880,7 @@ body.no-glass .group-menu {
 }
 
 .overview-pool-settings { padding: 10px 0; }
-.overview-pool-settings summary { cursor: pointer; font-weight: 600; }
+.overview-pool-settings summary { font-weight: 600; }
 .overview-pool-settings fieldset {
   margin: 7px 0 0;
   padding: 4px 0 7px;
@@ -11034,6 +11159,12 @@ body.panel-form #drawer {
 
 .auth-pill.plan {
   color: var(--secondary-foreground);
+}
+
+.auth-pill.archived {
+  background: var(--muted);
+  color: var(--muted-foreground);
+  white-space: nowrap;
 }
 
 .cust-cross-hint {
@@ -12568,6 +12699,12 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
   color:var(--muted-foreground);cursor:help;
   border-bottom:1px dotted color-mix(in srgb,var(--muted-foreground) 55%,transparent);
 }
+.metric-token-reference {
+  margin-top: 4px;
+  text-align: end;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 
 /* Settings rail hierarchy: the four group names are level 1, so they must
    read larger and stronger than the pages inside them. Rows get more air
@@ -12896,21 +13033,10 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  cursor: pointer;
-  list-style: none;
   color: var(--muted-foreground);
   font-size: 11px;
   line-height: 1.4;
 }
-.wb-details summary::-webkit-details-marker { display: none; }
-.wb-details summary::before {
-  content: "▸";
-  flex: none;
-  width: 10px;
-  color: var(--muted-foreground);
-  transition: transform 0.15s ease;
-}
-.wb-details[open] summary::before { transform: rotate(90deg); }
 .wb-details summary > :first-child { flex: 1; }
 .wb-partial {
   flex: none;
@@ -13742,10 +13868,18 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
   transform: scale(1.18);
 }
 
+details > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+details > summary::-webkit-details-marker { display: none; }
+
 .font-field-arrow::after,
 .cust-group-trigger::after,
-.kv-vault-options summary::after,
-.rtk-about > summary::before,
+.kv-vault-options > summary::after,
+.skey-archives > summary::after,
+details:not(.kv-vault-options, .skey-archives) > summary::before,
 .card-group-chevron,
 .card-menu-chevron {
   content: "";
@@ -13756,6 +13890,28 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
   color: var(--muted-foreground);
   background: currentColor;
   mask: var(--chevron-icon) center / contain no-repeat;
+}
+
+details:not(.kv-vault-options, .skey-archives, .wb-details) > summary::before {
+  margin-inline-end: 6px;
+  vertical-align: middle;
+}
+
+.skey-archives > summary::after,
+details:not(.kv-vault-options, .skey-archives) > summary::before {
+  rotate: -90deg;
+}
+
+.skey-archives[open] > summary::after,
+details[open]:not(.kv-vault-options, .skey-archives) > summary::before {
+  rotate: 0deg;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .skey-archives > summary::after,
+  details:not(.kv-vault-options, .skey-archives) > summary::before {
+    transition: rotate 0.15s ease;
+  }
 }
 
 @supports (appearance: base-select) and selector(::picker(select)) {

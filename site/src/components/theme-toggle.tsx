@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Moon, Sun } from "lucide-react";
+import { MoonIcon, SunIcon } from "@phosphor-icons/react";
 
 export function ThemeToggle() {
   const [dark, setDark] = useState(false);
@@ -29,7 +29,7 @@ export function ThemeToggle() {
       title={dark ? "Light theme" : "Dark theme"}
       className="text-foreground hover:bg-accent inline-flex size-8 items-center justify-center rounded-lg transition-colors"
     >
-      {dark ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
+      {dark ? <SunIcon size={16} aria-hidden="true" /> : <MoonIcon size={16} aria-hidden="true" />}
     </button>
   );
 }

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import Image from "next/image";
 
-import { ArrowRight, Code2, MousePointer2 } from "lucide-react";
+import { ArrowRightIcon, CodeIcon, CursorIcon } from "@phosphor-icons/react/ssr";
 
 import { messages, type Lang } from "@/components/i18n";
 import { SITE_FACTS } from "@/content/facts";
@@ -92,7 +92,7 @@ export function AgentWorkflow({ lang = "en" }: { lang?: Lang }) {
             <h3 className="mt-6 text-2xl font-medium tracking-tight">{copy.leftTitle}</h3>
             <p className="text-muted-foreground mt-3 text-base leading-relaxed">{copy.leftBody}</p>
             <div className="text-muted-foreground mt-8 flex items-center gap-2 text-base">
-              <MousePointer2 aria-hidden="true" className="size-4" />
+              <CursorIcon aria-hidden="true" className="size-4" />
               {copy.leftFoot}
             </div>
           </WorkflowWindow>
@@ -100,7 +100,7 @@ export function AgentWorkflow({ lang = "en" }: { lang?: Lang }) {
           <div className="flex h-32 shrink-0 flex-col items-center justify-center md:h-auto md:w-40">
             <span className="text-muted-foreground text-base font-medium tracking-widest">{copy.bridge}</span>
             <div aria-hidden="true" className="bg-border relative mt-3 h-12 w-px md:h-px md:w-full">
-              <ArrowRight className={`text-muted-foreground size-4 ${styles.arrow}`} />
+              <ArrowRightIcon aria-hidden="true" className={`text-muted-foreground size-4 ${styles.arrow}`} />
             </div>
             <span className="text-muted-foreground mt-3 text-base">{copy.bridgeNote}</span>
           </div>
@@ -110,7 +110,7 @@ export function AgentWorkflow({ lang = "en" }: { lang?: Lang }) {
             <h3 className="mt-6 text-2xl font-medium tracking-tight">{copy.rightTitle}</h3>
             <p className="text-muted-foreground mt-3 text-base leading-relaxed">{copy.rightBody}</p>
             <a href={`${SITE_FACTS.repo}/blob/main/docs/providers.md`} className="text-primary mt-6 inline-flex items-center gap-2 text-sm font-medium underline-offset-4 hover:underline">
-              <Code2 aria-hidden="true" className="size-4" />{copy.rightFoot}
+              <CodeIcon aria-hidden="true" className="size-4" />{copy.rightFoot}
             </a>
           </WorkflowWindow>
         </div>

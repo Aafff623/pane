@@ -1,9 +1,11 @@
+import { uiIcon } from "../uiIcons";
+
 /// Controls for every settings page, lifted out of index.html.
 /// The panel adopts these nodes into the skeleton (ids and listeners intact);
 /// the popover keeps them in an inert, hidden source. Nothing here is a
 /// second UI — `#settings` no longer exists as a surface.
 export const SETTINGS_CONTROLS_HTML = `<div class="acc-group open">
-        <button class="acc-head"><span data-i18n="settings.general">General</span> <span class="chev">&#8964;</span></button>
+        <button class="acc-head"><span data-i18n="settings.general">General</span> <span class="chev">${uiIcon("caretDown")}</span></button>
         <div class="acc-body"><div class="acc-inner">
           <div class="setting-row">
             <label for="locale" data-i18n="settings.language">Language</label>
@@ -98,7 +100,7 @@ export const SETTINGS_CONTROLS_HTML = `<div class="acc-group open">
       </div>
 
       <div class="acc-group">
-        <button class="acc-head"><span data-i18n="settings.keyvault">API key vault</span> <span class="chev">&#8964;</span></button>
+        <button class="acc-head"><span data-i18n="settings.keyvault">API key vault</span> <span class="chev">${uiIcon("caretDown")}</span></button>
         <div class="acc-body"><div class="acc-inner">
           <div id="kv-vault-bar"></div>
           <div id="kv-recovery-panel"></div>
@@ -114,7 +116,7 @@ export const SETTINGS_CONTROLS_HTML = `<div class="acc-group open">
       </div>
 
       <div class="acc-group">
-        <button class="acc-head"><span data-i18n="settings.shortcutManage">快捷键管理</span> <span class="chev">&#8964;</span></button>
+        <button class="acc-head"><span data-i18n="settings.shortcutManage">快捷键管理</span> <span class="chev">${uiIcon("caretDown")}</span></button>
         <div class="acc-body"><div class="acc-inner">
           <p class="settings-note" data-i18n="settings.shortcutManageHint">唤醒快捷键可以全局使用；其他快捷键只在 Pane 面板已唤醒并获得焦点时生效。</p>
           <p class="settings-note" data-i18n="settings.shortcutCaptureHint">点击输入框后直接按下组合键即可设置。</p>
@@ -123,7 +125,7 @@ export const SETTINGS_CONTROLS_HTML = `<div class="acc-group open">
       </div>
 
       <div class="acc-group">
-        <button class="acc-head"><span data-i18n="settings.notifications">Notifications</span> <span class="chev">&#8964;</span></button>
+        <button class="acc-head"><span data-i18n="settings.notifications">Notifications</span> <span class="chev">${uiIcon("caretDown")}</span></button>
         <div class="acc-body"><div class="acc-inner">
           <p class="settings-note" data-i18n="settings.notifyNote">
             Windows toasts when a quota worsens — once per metric per reset period.
@@ -144,7 +146,7 @@ export const SETTINGS_CONTROLS_HTML = `<div class="acc-group open">
       </div>
 
       <div class="acc-group">
-        <button class="acc-head"><span data-i18n="settings.privacy">Privacy</span> <span class="chev">&#8964;</span></button>
+        <button class="acc-head"><span data-i18n="settings.privacy">Privacy</span> <span class="chev">${uiIcon("caretDown")}</span></button>
         <div class="acc-body"><div class="acc-inner">
           <p class="settings-note" data-i18n="settings.privacyNote">
             Pane has no telemetry, no analytics SDK, and no crash reporter.
@@ -161,7 +163,7 @@ export const SETTINGS_CONTROLS_HTML = `<div class="acc-group open">
       </div>
 
       <div class="acc-group">
-        <button class="acc-head"><span data-i18n="settings.network">Network</span> <span class="chev">&#8964;</span></button>
+        <button class="acc-head"><span data-i18n="settings.network">Network</span> <span class="chev">${uiIcon("caretDown")}</span></button>
         <div class="acc-body"><div class="acc-inner">
           <div class="setting-row">
             <label class="toggle"><input id="proxy-enabled" type="checkbox" /> <span data-i18n="settings.useProxy">Use proxy</span></label>
@@ -182,7 +184,7 @@ export const SETTINGS_CONTROLS_HTML = `<div class="acc-group open">
       </div>
 
       <div class="acc-group">
-        <button class="acc-head"><span data-i18n="settings.advanced">Advanced</span> <span class="chev">&#8964;</span></button>
+        <button class="acc-head"><span data-i18n="settings.advanced">Advanced</span> <span class="chev">${uiIcon("caretDown")}</span></button>
         <div class="acc-body"><div class="acc-inner">
           <p class="settings-note" data-i18n="settings.advancedNote">
             Restores every preference to its default and re-detects installed
