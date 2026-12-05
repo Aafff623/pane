@@ -178,6 +178,7 @@ Refs [#127](https://github.com/Aafff623/pane/issues/127).
 
 - ModelDial parser：拒绝非 `estimate`/无 `token_basis` 记录；增加来源、读取时间、样本数；拒绝 45 天以上数据；扩大 chunk 发现到 40 个并去重。
 - ModelDial 映射：删除 Team/Business → Plus、Enterprise USD→Token、自动套餐匹配。
+- DeepL/SerpApi：不再把推断的 30 天周期写入 `period_ms`；只显示厂商实际重置时间/详情中的续期日，避免把推断周期画成精确窗口。
 - UI：官方实测、第三方参考、本地推算分别标注；第三方参考只在用户显式选择时展示，并显示样本数。
 - 测试：覆盖“无自动映射”、手动绑定、样本数、来源元数据、Team 不借用 Plus、Enterprise 无自动换算。
 - 规范：新增 provider 数据真实性门禁，要求来源 URL、权限/凭据、计量单位、窗口、采集时间、样本/方法、失败行为和回归测试。
