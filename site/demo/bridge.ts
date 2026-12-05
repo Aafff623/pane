@@ -4,6 +4,7 @@
 // the project passed on the command line, so the demo always mirrors it.
 import { providerCatalog } from 'pane-source/providerCatalog';
 import { installDemoGuide } from './guide';
+import type { RoutingRead, RoutingAccount } from '../../src/magpieRouting';
 
 declare const __SOURCE_VERSION__: string;
 
@@ -13,6 +14,35 @@ const locale = params.get('lang') === 'en' ? 'en' : params.get('lang') === 'ru' 
 const version = __SOURCE_VERSION__;
 const paletteStorageKey = 'pane-demo.colorPalette';
 let keyboardDemoEnabled = false;
+
+function demoRouting(): RoutingRead {
+  const team: RoutingAccount = {
+    id: 'a01823fixture', provider: 'codex', plan: 'Team', model: 'GPT-6', effort: 'high',
+    state: 'responding', exhausted: false,
+    quota: { used: 56, amount: null, limit: null, balance: null, unit: null, window: 'Weekly', reset: '2026-12-10T12:00:00Z' },
+  };
+  const enterprise: RoutingAccount = {
+    ...team, id: 'e52017fixture', plan: 'Enterprise', state: 'fallback',
+    quota: { used: 40, amount: 200, limit: 500, balance: null, unit: 'USD', window: 'Monthly', reset: '2027-01-01T00:00:00Z' },
+  };
+  const claude: RoutingAccount = { ...team, id: 'fixture-claude', provider: 'claude', plan: 'Pro', model: 'Sonnet', state: 'waiting', effort: null, quota: null };
+  const group = { id: 'group/sample-development', name: 'Sample development' };
+  const other = { id: 'group/sample-testing', name: 'Sample testing' };
+  return {
+    status: 'ready', cursor: { pid: 1, seq: 4 }, reset: true, ids: [1, 2, 3, 4], groups: [group, other],
+    configuration: {
+      groups: [{ ...group, members: ['codex/GPT-6', 'claude/Sonnet'], dynamic: false }],
+      visible: { codex: [group.id] },
+      bindings: [{ harness: 'codex', groups: [group.id], source: 1 }],
+    },
+    routes: [
+      { id: 4, seq: 4, observed: '2026-12-05T04:30:00Z', agent: 'codex', session: 'sample01', session_title: 'Review a change', group, accounts: [team, enterprise, claude] },
+      { id: 3, seq: 3, observed: '2026-12-05T04:29:00Z', agent: 'codex', session: 'sample02', session_title: 'Check keyboard navigation', group, accounts: [{ ...team, state: 'waiting' }, { ...team, id: 'other-team', state: 'idle' }] },
+      { id: 2, seq: 2, observed: '2026-12-05T04:27:00Z', agent: 'codex', session: 'sample03', group: other, accounts: [{ ...team, state: 'responded' }] },
+      { id: 1, seq: 1, observed: '2026-12-05T04:23:00Z', agent: 'claude', session: 'sample04', group, accounts: [claude] },
+    ],
+  };
+}
 
 // The demo mirrors the author's real floating window: same enabled families,
 // groups (🥚鸡蛋 / 🐑羊毛), notes, account pool and regular density.
@@ -307,6 +337,9 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
       break;
     }
     case 'fetch_spend_daily': result = daily; break;
+    case 'read_magpie_routing': result = args.cursor
+      ? { ...demoRouting(), cursor: args.cursor, reset: false, routes: [], groups: null }
+      : demoRouting(); break;
     case 'fetch_modeldial_quota': result = {
       demo: true, published: '2026-12-04',
       plans: {

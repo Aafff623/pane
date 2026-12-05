@@ -34,6 +34,7 @@ pub fn set_taskbar_app_id(id: &str) -> Result<(), String> {
 pub struct ProcessInfo {
     pub pid: u32,
     pub command_line: String,
+    pub executable: Option<std::path::PathBuf>,
 }
 
 /// Registry-backed environment values, split by hive so callers keep their

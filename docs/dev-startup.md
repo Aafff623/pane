@@ -79,18 +79,17 @@ Agent pipe.
 
 ## Required delivery sequence
 
-Every requested change follows this order:
+For a GitHub Issue assigned to Work:
 
-1. Implement the request in the local checkout and run the relevant build,
-   tests, and development startup checks.
+1. Read the Issue, record the Spike, and implement in an independent branch
+   using the [shared workflow](agents/issue-tracker.md). Run the relevant checks.
 2. Leave the local debug services running for the user's own acceptance:
    Vite on `127.0.0.1:1420`, the debug Pane API on `127.0.0.1:6736`, the
    visible Pane window/tray icon, and the configured global shortcut.
-3. Wait for the user to personally test the UI and explicitly authorize the
-   next delivery step in the conversation.
-4. Only after that authorization may an agent prepare a commit, push a branch,
-   create a tag, or publish a release. Release packaging is a separate step
-   from local debugging and must also follow [`docs/release-format.md`](release-format.md).
+3. Commit and push the development branch and open a linked Draft PR with
+   evidence for Chat review. Address feedback on the same branch.
+4. Obtain Owner acceptance and explicit authorization before merging to
+   `main`, pushing a release tag, or publishing a [release](release-format.md).
 
 Build output, HTTP `200` responses, screenshots, and an agent's code review do
 not replace the user's acceptance or authorization.

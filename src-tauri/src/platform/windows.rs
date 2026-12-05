@@ -314,7 +314,7 @@ pub fn list_processes(name_prefixes: &[&str]) -> Vec<ProcessInfo> {
     }
     let script = format!(
         "Get-CimInstance Win32_Process | Where-Object {{ $_.Name -match '^({})' }} \
-         | Select-Object ProcessId, Name, CommandLine | ConvertTo-Json -Compress",
+         | Select-Object ProcessId, Name, CommandLine, ExecutablePath | ConvertTo-Json -Compress",
         safe.join("|")
     );
     let raw = match run_hidden(
@@ -342,7 +342,8 @@ pub fn list_processes(name_prefixes: &[&str]) -> Vec<ProcessInfo> {
             if pid == 0 || command_line.is_empty() {
                 return None;
             }
-            Some(ProcessInfo { pid, command_line: command_line.to_string() })
+            let executable = p.get("ExecutablePath").and_then(serde_json::Value::as_str).map(std::path::PathBuf::from);
+            Some(ProcessInfo { pid, command_line: command_line.to_string(), executable })
         })
         .collect()
 }

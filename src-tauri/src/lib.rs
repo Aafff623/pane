@@ -7,6 +7,7 @@ mod limits;
 mod login_commands;
 mod onenewapi_commands;
 mod meter_samples;
+mod magpie_routing;
 mod modeldial_quota;
 mod modeldial_radar;
 mod skill_usage;
@@ -3326,6 +3327,12 @@ async fn fetch_modeldial_radar() -> modeldial_radar::Radar {
 }
 
 #[tauri::command]
+async fn read_magpie_routing(app: tauri::AppHandle, cursor: Option<magpie_routing::Cursor>) -> magpie_routing::Read {
+    if main_popover_visible(&app) { magpie_routing::read(cursor).await }
+    else { magpie_routing::Read::Hidden }
+}
+
+#[tauri::command]
 async fn fetch_rtk_savings(force: Option<bool>) -> rtk_savings::RtkSavings {
     rtk_savings::fetch(force.unwrap_or(false)).await
 }
@@ -5232,6 +5239,7 @@ pub fn run() {
             get_config,
             fetch_modeldial_quota,
             fetch_modeldial_radar,
+            read_magpie_routing,
             proxy_status,
             set_config,
             system_ui_locale,

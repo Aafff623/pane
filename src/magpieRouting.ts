@@ -1,0 +1,116 @@
+export interface RoutingCursor { pid: number; seq: number; metadata_rev?: string; catalog_at?: number; active?: boolean; activity_pending?: boolean }
+export interface RoutingGroup { id: string; name: string }
+export interface RoutingConfiguration {
+  groups: (RoutingGroup & { members: string[]; dynamic: boolean })[];
+  visible: Record<string, string[]>;
+  bindings: { harness: string; groups: string[]; source: number }[];
+}
+export interface RoutingQuota {
+  used: number | null;
+  amount: number | null;
+  limit: number | null;
+  balance: number | null;
+  unit: string | null;
+  window: string | null;
+  reset: string | null;
+}
+export const routeStates = ["responding", "waiting", "fallback", "cooldown", "failed", "responded", "canceled", "unknownState", "idle"] as const;
+export interface RoutingAccount {
+  id: string;
+  provider: string;
+  plan: string | null;
+  model: string;
+  served_model?: string | null;
+  effort: string | null;
+  state: typeof routeStates[number];
+  exhausted: boolean;
+  quota: RoutingQuota | null;
+}
+export interface RoutingTrace {
+  id: number;
+  seq: number;
+  observed: string;
+  agent: string;
+  session: string | null;
+  session_title?: string | null;
+  group: RoutingGroup | null;
+  accounts: RoutingAccount[];
+}
+export type RoutingRead =
+  | { status: "ready"; cursor: RoutingCursor; reset: boolean; ids: number[] | null; routes: RoutingTrace[]; groups: RoutingGroup[] | null; configuration?: RoutingConfiguration | null }
+  | { status: "missing" | "stopped" | "unreachable" | "unsupported" | "hidden" };
+
+export function mergeRouting(
+  previous: Map<number, RoutingTrace>,
+  update: Extract<RoutingRead, { status: "ready" }>,
+): Map<number, RoutingTrace> {
+  const next = update.reset ? new Map<number, RoutingTrace>() : new Map(previous);
+  for (const route of update.routes) {
+    if ((next.get(route.id)?.seq ?? -1) <= route.seq) next.set(route.id, route);
+  }
+  const retained = update.ids ? new Set(update.ids) : null;
+  if (retained) for (const id of next.keys()) if (!retained.has(id)) next.delete(id);
+  return next;
+}
+
+export function routingGroups(routes: Iterable<RoutingTrace>, harness: string) {
+  const groups = new Map<string | null, { group: RoutingGroup | null; routes: RoutingTrace[] }>();
+  for (const route of [...routes].sort((left, right) => right.seq - left.seq)) {
+    if (route.agent !== harness) continue;
+    const id = route.group?.id ?? null;
+    if (!groups.has(id)) groups.set(id, { group: route.group, routes: [] });
+    groups.get(id)!.routes.push(route);
+  }
+  return groups.values();
+}
+
+export type RoutingRow = { account: RoutingAccount; route: RoutingTrace };
+
+export function activeRoute(account: RoutingAccount): boolean {
+  return account.state === "waiting" || account.state === "responding";
+}
+
+export function providerRoutingRows(routes: RoutingTrace[]) {
+  const providers = new Map<string, { live: RoutingRow[]; history: Map<string, RoutingRow> }>();
+  for (const route of [...routes].sort((left, right) => right.seq - left.seq)) {
+    const visited = new Set<string>();
+    for (const account of route.accounts) {
+      const key = JSON.stringify([account.provider, account.id, account.model]);
+      if (visited.has(key)) continue;
+      visited.add(key);
+      if (!providers.has(account.provider)) providers.set(account.provider, { live: [], history: new Map() });
+      const rows = providers.get(account.provider)!;
+      if (activeRoute(account)) rows.live.push({ account, route });
+      else {
+        const row = rows.history.get(key);
+        if (!row || row.account.state === "idle" && account.state !== "idle") rows.history.set(key, { account, route });
+      }
+    }
+  }
+  return [...providers].map(([provider, rows]) => {
+    const liveKeys = new Set(rows.live.map(({ account }) => JSON.stringify([provider, account.id, account.model])));
+    const history = [...rows.history].filter(([key]) => !liveKeys.has(key)).map(([, row]) => row);
+    return { provider, live: rows.live, history };
+  });
+}
+
+export function routingConnection(from: { x: number; y: number }, to: { x: number; y: number }): string {
+  const middle = from.x + (to.x - from.x) / 2;
+  return `M ${from.x} ${from.y} C ${middle} ${from.y}, ${middle} ${to.y}, ${to.x} ${to.y}`;
+}
+
+export function reconciledCatalog(previous: RoutingGroup[], reset: boolean, groups: RoutingGroup[] | null): RoutingGroup[] {
+  return groups ?? (reset ? [] : previous);
+}
+
+export function routingAgents(routes: Iterable<RoutingTrace>): string[] {
+  return [...new Set([...routes].sort((left, right) => right.seq - left.seq)
+    .map((route) => route.agent).filter(Boolean))];
+}
+
+export function configurationEvidence(configuration: RoutingConfiguration | null, harness: string) {
+  return {
+    visible: configuration?.visible[harness] ?? [],
+    bindings: configuration?.bindings ?? [],
+  };
+}

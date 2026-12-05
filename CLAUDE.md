@@ -11,9 +11,9 @@ here. The canonical startup guide it points to is
 
 ### Issue tracker
 
-Issues and specs live as local markdown files under `.scratch/<feature>/`
-(spec.md + issues/NN-<slug>.md with `Status:` lines). See
-`docs/agents/issue-tracker.md`.
+Chat researches and reviews through GitHub. Work uses linked Draft PRs and
+keeps Matt Pocock specs and implementation tickets under `.scratch/`.
+See [the shared workflow](docs/agents/issue-tracker.md).
 
 ### Triage labels
 
