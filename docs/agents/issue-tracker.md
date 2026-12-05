@@ -1,6 +1,22 @@
-# Issue tracker: Local Markdown
+# Issue tracker: GitHub
 
-Issues and specs for this repo live as markdown files in `.scratch/`.
+Chat researches the request, opens a GitHub Issue with scope, sources and
+acceptance criteria, and reviews the resulting PR. Work reads the Issue and
+comments through `gh` or GitHub MCP, validates assumptions in a technical
+Spike, then creates a Spec and implementation tickets under `.scratch/`.
+Link those artifacts to the Issue and include them in the development branch.
+
+Work can commit and push its independent branch and open or update its linked
+Draft PR without per-action approval. The PR records the implementation,
+key decisions, tests, sanitized screenshots for UI work and unverified items.
+Chat reads the branch, diff and evidence on GitHub and posts review feedback
+on the PR. Work iterates on the same branch. ZIPs and standalone Markdown
+attachments supplement that record when needed.
+
+Use synthetic data for screenshots and fixtures. Keep credentials, private
+account information and sensitive local configuration off GitHub. Owner
+acceptance and explicit approval are required to merge to `main` or publish
+a [release](../release-format.md).
 
 ## Conventions
 
@@ -12,11 +28,13 @@ Issues and specs for this repo live as markdown files in `.scratch/`.
 
 ## When a skill says "publish to the issue tracker"
 
-Create a new file under `.scratch/<feature-slug>/` (creating the directory if needed).
+Chat creates user-facing Issues on GitHub. Work writes scoped implementation
+tickets under `.scratch/<feature-slug>/issues/` and links the parent Issue.
 
 ## When a skill says "fetch the relevant ticket"
 
-Read the file at the referenced path. The user will normally pass the path or the issue number directly.
+Read the GitHub Issue and its comments for an Issue number or URL. Read the
+referenced file for a `.scratch/` implementation ticket.
 
 ## Wayfinding operations
 
