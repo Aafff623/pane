@@ -1,8 +1,9 @@
-export interface RoutingCursor { pid: number; seq: number; metadata_rev?: string; catalog_at?: number }
+export interface RoutingCursor { pid: number; seq: number; metadata_rev?: string; catalog_at?: number; active?: boolean; activity_pending?: boolean }
 export interface RoutingGroup { id: string; name: string }
 export interface RoutingConfiguration {
   groups: (RoutingGroup & { members: string[]; dynamic: boolean })[];
-  picks: Record<string, string[]>;
+  visible: Record<string, string[]>;
+  bindings: { harness: string; groups: string[]; source: number }[];
 }
 export interface RoutingQuota {
   used: number | null;
@@ -100,4 +101,16 @@ export function routingConnection(from: { x: number; y: number }, to: { x: numbe
 
 export function reconciledCatalog(previous: RoutingGroup[], reset: boolean, groups: RoutingGroup[] | null): RoutingGroup[] {
   return groups ?? (reset ? [] : previous);
+}
+
+export function routingAgents(routes: Iterable<RoutingTrace>): string[] {
+  return [...new Set([...routes].sort((left, right) => right.seq - left.seq)
+    .map((route) => route.agent).filter(Boolean))];
+}
+
+export function configurationEvidence(configuration: RoutingConfiguration | null, harness: string) {
+  return {
+    visible: configuration?.visible[harness] ?? [],
+    bindings: configuration?.bindings ?? [],
+  };
 }

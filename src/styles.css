@@ -4561,6 +4561,7 @@ body.ui-scaled .popover {
 .mp-route-map { position: relative; display: grid; grid-template-columns: minmax(0, 87px) minmax(0, 1fr); align-items: start; gap: 28px; }
 .mp-route-origin { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 7px 6px; font-weight: 600; border: 1px solid var(--border); border-radius: 6px; }
 .mp-route-origin span { overflow-wrap: anywhere; }
+.mp-route-origin svg { width: 18px; height: 18px; flex: none; }
 .mp-route-groups { display: grid; gap: 8px; min-width: 0; }
 .mp-route-group { position: relative; min-width: 0; padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--radius-btn); }
 .mp-route-group h4 { color: var(--foreground); font-size: 12px; margin: 0 0 4px; overflow-wrap: anywhere; }
@@ -4578,8 +4579,11 @@ body.ui-scaled .popover {
 .mp-route-brand { display: flex; align-items: center; gap: 6px; font-weight: 600; margin-bottom: 4px; }
 .mp-route-brand svg { display: block; width: 14px; height: 14px; }
 .mp-route-provider ul { list-style: none; padding: 0; margin: 0; }
-.mp-route-account { display: grid; grid-template-columns: minmax(0, 1.05fr) auto minmax(0, 1fr); align-items: start; gap: 4px 8px; padding-block: 4px; }
+.mp-route-account { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 2px 8px; padding-block: 4px; }
+.mp-route-account > .mp-route-detail { grid-column: 1 / -1; }
 .mp-route-model, .mp-route-detail { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.mp-route-model, .mp-route-detail > span, .mp-route-account .mp-route-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mp-route-model > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mp-route-model > span, .mp-route-detail { color: var(--muted-foreground); }
 .mp-route-status { white-space: nowrap; color: var(--muted-foreground); }
 .mp-route-status[data-state="waiting"] { color: var(--chart-blue-bright); }
@@ -4594,10 +4598,7 @@ body.ui-scaled .popover {
 .mp-route-provider details > ul { color: var(--foreground); }
 .mp-route-catalog { margin-block-start: 8px; }
 .mp-route-catalog > div { display: flex; flex-wrap: wrap; gap: 5px; margin-block-start: 6px; }
-@media (max-width: 680px) {
-  .mp-route-account { grid-template-columns: minmax(0, 1fr) auto; }
-  .mp-route-detail { grid-column: 1 / -1; }
-}
+@media (max-width: 680px) { .mp-route-map { grid-template-columns: minmax(0, 70px) minmax(0, 1fr); gap: 20px; } }
 
 .total-spend .donut-total {
   font-size: 12px;

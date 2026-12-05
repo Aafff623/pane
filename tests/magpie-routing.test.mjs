@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { mergeRouting, routingGroups, providerRoutingRows, reconciledCatalog, routingConnection } from "../src/magpieRouting.ts";
+import { mergeRouting, routingGroups, providerRoutingRows, reconciledCatalog, routingConnection, routingAgents, configurationEvidence } from "../src/magpieRouting.ts";
 
 const route = (id, seq, agent, group, session) => ({ id, seq, agent, group, session, accounts: [], observed: "" });
 const group = { id: "group/normal", name: "Normal" };
@@ -57,6 +57,23 @@ test("connections converge from the same Harness and end at each measured group"
   assert.equal(routingConnection({ x: 90, y: 15 }, { x: 120, y: 400 }), "M 90 15 C 105 15, 105 400, 120 400");
 });
 
+test("catalog visibility never creates a Harness and separate local bindings stay distinct", () => {
+  const traces = [route(1, 1, "claude", group, "one")];
+  assert.deepEqual(routingAgents(traces), ["claude"]);
+  const configuration = {
+    groups: [], visible: { codex: ["group/visible"] },
+    bindings: [
+      { harness: "codex", groups: ["group/one"], source: 1 },
+      { harness: "codex", groups: ["group/two"], source: 2 },
+    ],
+  };
+  assert.deepEqual(configurationEvidence(configuration, "codex"), {
+    visible: ["group/visible"],
+    bindings: configuration.bindings,
+  });
+  assert.deepEqual(routingAgents(traces), ["claude"]);
+});
+
 test("hiding cancels scheduled polls, rejects in-flight results, and resumes from a full snapshot", async () => {
   const source = readFileSync(new URL("../src/ui/magpieRoutingPanel.ts", import.meta.url), "utf8")
     .replace(/^import .*;\r?\n/gm, "").replace("export function ", "function ");
@@ -65,7 +82,7 @@ test("hiding cancels scheduled polls, rejects in-flight results, and resumes fro
   const document = { hidden: false, activeElement: null };
   const context = vm.createContext({
     document, ResizeObserver: class { disconnect() {} },
-    t: (key) => key, routingGroups, mergeRouting, reconciledCatalog,
+    t: (key) => key, routingGroups, mergeRouting, reconciledCatalog, routingAgents, configurationEvidence,
     invoke: (_command, { cursor }) => new Promise((resolve) => inflight.push({ cursor, resolve })),
     setTimeout: (callback) => { const token = Symbol(); timers.set(token, callback); return token; },
     clearTimeout: (token) => timers.delete(token),

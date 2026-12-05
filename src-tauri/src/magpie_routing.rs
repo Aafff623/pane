@@ -31,6 +31,8 @@ pub(crate) struct Cursor {
     seq: u64,
     metadata_rev: String,
     catalog_at: i64,
+    active: bool,
+    activity_pending: bool,
 }
 
 #[derive(Clone)]
@@ -444,6 +446,26 @@ fn attempt_state(route: &TraceRoute, index: usize, responding: bool) -> &'static
     }
     "waiting"
 }
+
+/// Activity evidence is retried even when the Trace has no new changes:
+/// a first-content update can be the last Trace delta before a silent
+/// stream. A recovered snapshot triggers one full Trace resync so retained
+/// routes can be repainted from the same process.
+fn activity_transition(
+    previous_active: bool,
+    previous_pending: bool,
+    trace_active: bool,
+    snapshot_active: Option<bool>,
+) -> (bool, bool, bool) {
+    if let Some(snapshot_active) = snapshot_active {
+        let active = trace_active || snapshot_active;
+        let resync = previous_active || previous_pending;
+        (active, false, resync)
+    } else {
+        let active = trace_active || previous_active || previous_pending;
+        (active, true, previous_active || previous_pending)
+    }
+}
 async fn get<T: DeserializeOwned>(port: u16, path: &str) -> Result<T, Read> {
     let mut response = CLIENT
         .get(format!("http://127.0.0.1:{port}{path}"))
@@ -553,11 +575,24 @@ async fn poll(prior: Option<Cursor>) -> Result<Read, Read> {
     if trace.object != "trace" || trace.pid != location.pid {
         return Err(Read::Unreachable);
     }
-    let activity = if trace
+    let previous_active = prior
+        .as_ref()
+        .filter(|cursor| cursor.pid == location.pid)
+        .is_some_and(|cursor| cursor.active);
+    let previous_pending = prior
+        .as_ref()
+        .filter(|cursor| cursor.pid == location.pid)
+        .is_some_and(|cursor| cursor.activity_pending);
+    let trace_active = trace
         .routes
         .iter()
-        .any(|route| !route.done && !route.tries.is_empty())
-    {
+        .any(|route| !route.done && !route.tries.is_empty());
+    let need_activity = trace_active || previous_active || previous_pending;
+    let mut activity = None;
+    let mut activity_pending = false;
+    let mut full_resync = false;
+    let mut active_hint = false;
+    if need_activity {
         let snapshot = get::<ActivitySnapshot>(location.port, "/v1/magpie/route-events/snapshot")
             .await
             .ok();
@@ -567,10 +602,36 @@ async fn poll(prior: Option<Cursor>) -> Result<Read, Read> {
         {
             return Err(Read::Unreachable);
         }
-        snapshot
+        let snapshot_active = snapshot.as_ref().map(|value| !value.routes.is_empty());
+        let (next_active, next_pending, next_resync) = activity_transition(
+            previous_active,
+            previous_pending,
+            trace_active,
+            snapshot_active,
+        );
+        active_hint = next_active;
+        activity_pending = next_pending;
+        full_resync = next_resync;
+        activity = snapshot;
+    }
+    let trace = if full_resync {
+        get::<Trace>(location.port, TRACE).await?
     } else {
-        None
+        trace
     };
+    if trace.object != "trace" || trace.pid != location.pid {
+        return Err(Read::Unreachable);
+    }
+    let traced_active = trace
+        .routes
+        .iter()
+        .any(|route| !route.done && !route.tries.is_empty());
+    let active = traced_active
+        || active_hint
+        || activity
+            .as_ref()
+            .is_some_and(|snapshot| !snapshot.routes.is_empty())
+        || activity_pending && (previous_active || previous_pending || trace_active);
     let now = chrono::Utc::now().timestamp();
     let catalog_at = prior.as_ref().map_or(0, |cursor| cursor.catalog_at);
     let refresh_catalog = reset || !(0..30).contains(&(now.saturating_sub(catalog_at)));
@@ -603,6 +664,8 @@ async fn poll(prior: Option<Cursor>) -> Result<Read, Read> {
             pid: location.pid,
             metadata_rev: local.revision,
             catalog_at: if refresh_catalog { now } else { catalog_at },
+            active,
+            activity_pending,
         },
         reset,
         ids: trace.ids,
@@ -734,6 +797,29 @@ mod tests {
         assert_eq!(before_assignment.accounts[2].state, "canceled");
     }
 
+    #[test]
+    fn activity_failure_retries_retained_streams_and_resyncs_on_recovery() {
+        let (active, pending, resync) = activity_transition(false, false, true, None);
+        assert!(active && pending && !resync);
+        let cursor = Cursor {
+            pid: 9,
+            seq: 20,
+            metadata_rev: "fixture".into(),
+            catalog_at: 0,
+            active,
+            activity_pending: pending,
+        };
+        assert!(cursor.active && cursor.activity_pending);
+        assert_eq!(
+            activity_transition(cursor.active, cursor.activity_pending, false, Some(false)),
+            (false, false, true)
+        );
+        assert_eq!(
+            activity_transition(cursor.active, cursor.activity_pending, false, Some(true)),
+            (true, false, true)
+        );
+    }
+
     #[tokio::test]
     #[ignore = "requires a running local Magpie"]
     async fn reads_installed_magpie() {
@@ -754,9 +840,9 @@ mod tests {
             .iter()
             .filter(|route| route.session_title.is_some())
             .count();
-        println!("Observed {} requests across {} harnesses, {} title matches, {} configured groups, {} configured harnesses",
+        println!("Observed {} requests across {} harnesses, {} title matches, {} configured groups, {} local bindings",
             routes.len(), agents.len(), titled, configuration.as_ref().map_or(0, |value| value.groups.len()),
-            configuration.as_ref().map_or(0, |value| value.picks.len()));
+            configuration.as_ref().map_or(0, |value| value.bindings.len()));
         assert!(matches!(read(Some(cursor)).await, Read::Ready { .. }));
     }
 }

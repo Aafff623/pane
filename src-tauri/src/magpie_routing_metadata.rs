@@ -17,7 +17,8 @@ pub(super) type Titles = HashMap<String, String>;
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Configuration {
     pub(super) groups: Vec<ConfiguredGroup>,
-    pub(super) picks: BTreeMap<String, Vec<String>>,
+    pub(super) visible: BTreeMap<String, Vec<String>>,
+    pub(super) bindings: Vec<ConfiguredBinding>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -26,6 +27,13 @@ pub(crate) struct ConfiguredGroup {
     name: String,
     members: Vec<String>,
     dynamic: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ConfiguredBinding {
+    harness: String,
+    groups: Vec<String>,
+    source: usize,
 }
 
 #[derive(Default, Deserialize)]
@@ -212,7 +220,7 @@ fn static_configuration(
             dynamic: !group.patterns.is_empty(),
         })
         .collect();
-    let mut picks: BTreeMap<_, _> = settings
+    let visible: BTreeMap<_, _> = settings
         .picked_models
         .into_iter()
         .filter_map(|(agent, models)| {
@@ -223,6 +231,7 @@ fn static_configuration(
             (!groups.is_empty()).then_some((super::display(&agent), groups))
         })
         .collect();
+    let mut bindings = Vec::new();
     for home in homes {
         let Some(config) = read_bounded(&home.join("config.toml")).and_then(|body| {
             std::str::from_utf8(&body)
@@ -247,13 +256,18 @@ fn static_configuration(
                     && url.path().trim_end_matches('/') == "/v1"
             });
         if is_gateway {
-            let ids = picks.entry("codex".into()).or_default();
-            if !ids.contains(&model) {
-                ids.push(model);
-            }
+            bindings.push(ConfiguredBinding {
+                harness: "codex".into(),
+                groups: vec![model],
+                source: bindings.len() + 1,
+            });
         }
     }
-    Some(Configuration { groups, picks })
+    Some(Configuration {
+        groups,
+        visible,
+        bindings,
+    })
 }
 
 fn load_index(path: &Path, index: &mut Index) {
@@ -432,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_explicit_groups_and_harness_picks_without_account_suffixes() {
+    fn separates_catalog_visibility_from_local_bindings_without_account_suffixes() {
         let root = fixture("groups");
         let path = root.join("providers.json");
         fs::write(&path, r#"{"providers":[{"apiKey":"synthetic-secret"}],"groups":[{"id":"nested","name":"Nested","members":["group/inner","codex/gpt:high#anon@example.invalid"],"match":["*"]},{"id":"gone","hidden":true}]}"#).unwrap();
@@ -449,7 +463,8 @@ mod tests {
         assert_eq!(config.groups.len(), 1);
         assert_eq!(config.groups[0].members, ["group/inner", "codex/gpt:high"]);
         assert!(config.groups[0].dynamic);
-        assert_eq!(config.picks["codex"], ["group/nested"]);
+        assert_eq!(config.visible["codex"], ["group/nested"]);
+        assert!(config.bindings.is_empty());
         assert!(!serde_json::to_string(&config)
             .unwrap()
             .contains("example.invalid"));
@@ -460,6 +475,36 @@ mod tests {
             .is_empty());
         fs::write(&path, "{").unwrap();
         assert!(static_configuration(&root, Settings::default(), &[], 4345).is_none());
+    }
+
+    #[test]
+    fn keeps_multiple_codex_home_bindings_separate() {
+        let root = fixture("bindings");
+        let first = fixture("home-one");
+        let second = fixture("home-two");
+        for (home, group) in [(&first, "group/one"), (&second, "group/two")] {
+            fs::write(
+                home.join("config.toml"),
+                format!(
+                    "model = \"{group}\"\nmodel_provider = \"magpie\"\n[model_providers.magpie]\nbase_url = \"http://127.0.0.1:4345/v1\"\n"
+                ),
+            )
+            .unwrap();
+        }
+        let config = static_configuration(
+            &root,
+            Settings {
+                port: Some(4345),
+                picked_models: BTreeMap::from([("codex".into(), vec!["group/visible".into()])]),
+            },
+            &[first, second],
+            4345,
+        )
+        .unwrap();
+        assert_eq!(config.visible["codex"], ["group/visible"]);
+        assert_eq!(config.bindings.len(), 2);
+        assert_eq!(config.bindings[0].groups, ["group/one"]);
+        assert_eq!(config.bindings[1].groups, ["group/two"]);
     }
 
     #[test]

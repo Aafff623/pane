@@ -3,7 +3,7 @@ import { t } from "../i18n";
 import { providerVisual } from "../providerVisuals";
 import { providerCatalog } from "../providerCatalog";
 import { uiIcon } from "../uiIcons";
-import { mergeRouting, routingGroups, providerRoutingRows, routingConnection, reconciledCatalog, type RoutingAccount, type RoutingConfiguration, type RoutingCursor, type RoutingGroup, type RoutingRead, type RoutingTrace } from "../magpieRouting";
+import { mergeRouting, routingGroups, providerRoutingRows, routingConnection, reconciledCatalog, routingAgents, configurationEvidence, type RoutingAccount, type RoutingConfiguration, type RoutingCursor, type RoutingGroup, type RoutingRead, type RoutingTrace } from "../magpieRouting";
 
 const harnessNames = new Map([["codex", "Codex"], ["claude", "Claude Code"], ["opencode", "OpenCode"]]);
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (character) => ({
@@ -112,14 +112,14 @@ export function createMagpieRoutingPanel() {
     pendingPaint = false;
     const focusedDetail = host.contains(focused) && focused instanceof HTMLElement
       ? focused.closest<HTMLDetailsElement>("details")?.dataset.mpDisclosure : undefined;
-    const agents = [...new Set([...traces.values()].sort((left, right) => right.seq - left.seq)
-      .map((route) => route.agent).concat(Object.keys(configuration?.picks ?? {})).filter(Boolean))];
+    const agents = routingAgents(traces.values());
     if (!agents.includes(harness)) harness = agents[0] ?? "";
     const groups = [...routingGroups(traces.values(), harness)];
     const observed = new Set([...traces.values()].map((route) => route.group?.id));
     const configured = configuration?.groups ?? [];
     const configuredById = new Map(configured.map((group) => [group.id, group]));
-    const picked = configuration?.picks[harness] ?? [];
+    const evidence = configurationEvidence(configuration, harness);
+    const bindingNames = (groups: string[]) => groups.map((id) => configuredById.get(id)?.name ?? id).join(" · ");
     const unobserved = catalog.filter((group) => !observed.has(group.id) && !configuredById.has(group.id));
     const message = (key: string) => `<p class="mp-route-message" role="status">${escapeHtml(t(key))}</p>`;
     host.innerHTML = status !== "ready" ? message(`routing.${status}`) : `
@@ -128,10 +128,11 @@ export function createMagpieRoutingPanel() {
         ${agents.length ? `<select data-mp-harness aria-label="${escapeHtml(t("routing.harness"))}">${agents.map((agent) =>
           `<option value="${escapeHtml(agent)}"${agent === harness ? " selected" : ""}>${escapeHtml(harnessNames.get(agent) ?? agent)}</option>`).join("")}</select>` : ""}
       </div>
-      ${groups.length ? `<div class="mp-route-map"><svg class="mp-route-connections" aria-hidden="true"></svg><div class="mp-route-origin">${uiIcon("terminal")}<span>${escapeHtml(harnessNames.get(harness) ?? harness)}</span></div>
+      ${groups.length ? `<div class="mp-route-map"><svg class="mp-route-connections" aria-hidden="true"></svg><div class="mp-route-origin">${providerVisual(harness)?.iconSvg ?? uiIcon("terminal")}<span>${escapeHtml(harnessNames.get(harness) ?? harness)}</span></div>
         <div class="mp-route-groups">${groups.map(({group, routes}) => groupCard(group, routes, expanded)).join("")}</div></div>` : message("routing.empty")}
-      ${configured.length || picked.length ? `<details class="mp-route-catalog" data-mp-disclosure="configured"${expanded.has("configured") ? " open" : ""}><summary>${escapeHtml(t("routing.configured"))}</summary>
-        ${picked.length ? `<p>${escapeHtml(t("routing.picks", { groups: picked.map((id) => configuredById.get(id)?.name ?? id).join(" · ") }))}</p>` : ""}
+      ${configured.length || evidence.visible.length || evidence.bindings.length ? `<details class="mp-route-catalog" data-mp-disclosure="configured"${expanded.has("configured") ? " open" : ""}><summary>${escapeHtml(t("routing.configured"))}</summary>
+        ${evidence.visible.length ? `<p>${escapeHtml(t("routing.visible", { groups: bindingNames(evidence.visible) }))}</p>` : ""}
+        ${evidence.bindings.length ? `<p>${escapeHtml(t("routing.bound"))}</p><ul>${evidence.bindings.map((binding) => `<li>${escapeHtml(t("routing.binding", { source: binding.source, groups: bindingNames(binding.groups) }))}</li>`).join("")}</ul>` : ""}
         <ul>${configured.map((group) => `<li><strong>${escapeHtml(group.name)}</strong>${escapeHtml(group.members.length ? ` · ${group.members.join(" · ")}` : "")}${group.dynamic ? ` · ${escapeHtml(t("routing.dynamic"))}` : ""}</li>`).join("")}</ul></details>` : ""}
       ${unobserved.length ? `<details class="mp-route-catalog" data-mp-disclosure="catalog"${expanded.has("catalog") ? " open" : ""}><summary>${escapeHtml(t("routing.unobserved"))}</summary><div>${unobserved.map((group) => `<span class="mp-route-gateway">${escapeHtml(group.name)}</span>`).join("")}</div></details>` : ""}`;
     resize.disconnect();
@@ -195,6 +196,12 @@ export function createMagpieRoutingPanel() {
     clearTimeout(timeout);
     generation++;
     if (!next || document.hidden || reset) cursor = null;
+    if (reset) {
+      status = "loading";
+      traces.clear();
+      catalog = [];
+      configuration = null;
+    }
     host = next;
     if (!host) { resize.disconnect(); status = "loading"; traces.clear(); catalog = []; configuration = null; expanded.clear(); return; }
     if (newHost) host.addEventListener("change", (event) => {

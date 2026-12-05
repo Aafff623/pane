@@ -30,7 +30,11 @@ function demoRouting(): RoutingRead {
   const other = { id: 'group/sample-testing', name: 'Sample testing' };
   return {
     status: 'ready', cursor: { pid: 1, seq: 4 }, reset: true, ids: [1, 2, 3, 4], groups: [group, other],
-    configuration: { groups: [{ ...group, members: ['codex/GPT-6', 'claude/Sonnet'], dynamic: false }], picks: { codex: [group.id] } },
+    configuration: {
+      groups: [{ ...group, members: ['codex/GPT-6', 'claude/Sonnet'], dynamic: false }],
+      visible: { codex: [group.id] },
+      bindings: [{ harness: 'codex', groups: [group.id], source: 1 }],
+    },
     routes: [
       { id: 4, seq: 4, observed: '2026-12-05T04:30:00Z', agent: 'codex', session: 'sample01', session_title: 'Review a change', group, accounts: [team, enterprise, claude] },
       { id: 3, seq: 3, observed: '2026-12-05T04:29:00Z', agent: 'codex', session: 'sample02', session_title: 'Check keyboard navigation', group, accounts: [{ ...team, state: 'waiting' }, { ...team, id: 'other-team', state: 'idle' }] },
