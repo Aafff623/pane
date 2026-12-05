@@ -110,6 +110,8 @@ pub struct Metric {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<crate::usage_units::QuotaReading>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlimited_quota_unit: Option<crate::usage_units::UsageUnit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pace: Option<crate::pace::Pace>,
 }
 
@@ -133,6 +135,7 @@ impl Metric {
             usage: None,
             daily_usage: None,
             quota: None,
+            unlimited_quota_unit: None,
             pace: None,
         }
     }
@@ -151,8 +154,14 @@ impl Metric {
             usage: None,
             daily_usage: None,
             quota: None,
+            unlimited_quota_unit: None,
             pace: None,
         }
+    }
+
+    pub fn with_unlimited_quota(mut self, unit: crate::usage_units::UsageUnit) -> Self {
+        self.unlimited_quota_unit = Some(unit);
+        self
     }
 
     pub fn with_reset(mut self, resets_at: Option<i64>, period_ms: Option<i64>) -> Self {

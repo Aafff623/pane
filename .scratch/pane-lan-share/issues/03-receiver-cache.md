@@ -1,6 +1,6 @@
 # Native receiver cache
 
-Status: ready-for-owner
+Status: implemented on Draft PR #126
 
 Blocked by: 02
 

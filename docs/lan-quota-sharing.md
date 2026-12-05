@@ -1,0 +1,22 @@
+# LAN quota sharing
+
+Pane serves selected quota pools from its existing cache. Start sharing in Settings → Network & privacy → LAN quota sharing. Enter one local RFC 1918 IPv4 address and port. The listener starts off after each Pane launch. Port 6736 and the local API stay on loopback. Pane never changes the firewall. If Windows asks for access, verify that the network is private before allowing it. Guest Wi-Fi and networks with device isolation may prevent connections.
+
+Select exact account/pool pairs, enter a recipient note and shared alias, and preview what the recipient can see. Send the invitation privately and verify the SHA-256 certificate fingerprint through a separate channel. The invitation expires in five minutes and can be used once. Stop sharing to disconnect clients. Revoke a device to invalidate its credential, including after the listener restarts. An offline device receives the revocation when it reconnects. Exported copies and screenshots cannot be recalled.
+
+## Share protocol v1
+
+The invitation is a JSON object with `schema` (`pane.share.v1`), `address` (`IPv4:port`), `certificate` (base64url, unpadded DER), `code` (32 random bytes, base64url without padding), and `expiresAt` (Unix milliseconds).
+
+The client verifies the certificate hash against the independently supplied fingerprint and trusts only that invitation certificate. Connect with HTTPS using `pane-share.invalid` for the TLS server name and HTTP Host, resolved directly to the invitation address. Disable proxies and redirects. Keep both secrets out of URLs and logs.
+
+| Request | Authorization | Response |
+| --- | --- | --- |
+| `POST /share/v1/pair` with empty body | `Authorization: Bearer <code>` | HTTP 200 with `schema`, `grantId`, `expiresAt`, and `credential` (32 random bytes, same encoding). Store the credential in the OS credential vault. |
+| `GET /share/v1/limits` | `Authorization: Bearer <credential>` | HTTP 200 with an allowlisted [`openusage.limits.v2`](local-http-api.md) snapshot. Empty `providers` means no authorized pools currently have a reading. |
+
+Requests have no body or query parameters. Browser origins are disallowed. HTTP `401` or `403` on a limits request means invalid or revoked access. `410` means expired access. Clear that source’s offline reading on confirmed revocation, expiry or source removal. `429` and `503` are retryable. Connection, certificate and protocol errors retain the most recent validated snapshot until grant expiry. A successful response replaces the previous snapshot, including when it is empty. Keep `observedAt` from the response separate from the receiver’s `lastSuccessfulSync`.
+
+The snapshot contains public product/family and recognized subscription names, the alias chosen by the sender, generic pool labels, grant-scoped opaque IDs, structured readings, reset and window, and observation/cache state. `unlimited: true` is sent only when the provider explicitly reported uncapped quota. Missing numeric fields are unknown. `errors` is empty. Account names from Pane’s local API, seller URLs, custom pool names, raw provider identifiers and upstream errors are excluded. Resources whose account identity cannot be established, or whose labels cannot distinguish two pools, are omitted. A label change may invalidate an existing pool selection. Shared snapshots do not contribute to local usage or spend totals.
+
+The listener limits request headers to 8 KiB, responses to 512 KiB, connections to eight concurrent sessions, and TLS plus request processing to five seconds per connection. A grant covers at most 32 pools. The reference receiver polls every 45 seconds on success and backs off to 90 seconds after failures. It never triggers a vendor query.

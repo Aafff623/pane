@@ -167,6 +167,9 @@ Island. It is still loopback-only and unauthenticated, exactly like `/v1`.
   The current provider model has no independent resource id.
 - `estimated` is explicit. Current readings are false; an implementation
   that derives a reading must set true or omit the resource.
+- `unlimited: true` is emitted only when the provider explicitly reports an
+  uncapped quota. It has no fabricated limit or utilization. Missing numeric
+  fields mean unknown, not zero.
 - Different resources keep their own unit and window. Balances have no
   fabricated percentage. Unknown values are omitted.
 - The sample is [`fixtures/openusage-limits-v2.example.json`](fixtures/openusage-limits-v2.example.json).

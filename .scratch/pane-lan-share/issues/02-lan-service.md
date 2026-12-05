@@ -1,9 +1,10 @@
 # LAN share listener
 
-Status: ready-for-owner
+Status: implemented on Draft PR #126
 
 Blocked by: 01
 
 Default-off separate listener, explicit interface/port, TLS identity pinning,
 one-time pairing, per-recipient revocation and strict whitelist projection.
-Needs Owner approval for firewall changes and dual-device acceptance.
+Automatic checks use an isolated TLS listener. Firewall and dual-device
+acceptance require the Owner's network.

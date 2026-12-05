@@ -143,7 +143,7 @@ pub fn limits_payload(snapshots: &[Snapshot], generated_at: &str) -> Value {
     })
 }
 
-fn stable_id(prefix: &str, value: &str) -> String {
+pub(crate) fn stable_id(prefix: &str, value: &str) -> String {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(prefix.as_bytes());
@@ -174,6 +174,21 @@ fn resource(
         row.insert("observedAt".into(), json!(iso(at)));
     }
     row.insert("estimated".into(), json!(false));
+    if let Some(unit) = metric.unlimited_quota_unit {
+        row.insert("kind".into(), json!("consumption"));
+        row.insert("unit".into(), json!(unit));
+        row.insert("unlimited".into(), json!(true));
+        if let Some(usage) = metric.usage.as_ref().filter(|usage| usage.valid()) {
+            row.insert("used".into(), json!(usage.used));
+        }
+        if let Some(resets_at) = effective_resets_at(metric) {
+            row.insert("resetsAt".into(), json!(iso(resets_at)));
+        }
+        if let Some(period_ms) = metric.period_ms.filter(|period| *period > 0) {
+            row.insert("windowSeconds".into(), json!(period_ms / 1000));
+        }
+        return Some(Value::Object(row));
+    }
     if let Some(quota) = metric.quota.as_ref().filter(|quota| quota.valid()) {
         row.insert(
             "kind".into(),
@@ -264,9 +279,14 @@ pub fn limits_v2_payload(
             continue;
         }
         let at = observed_at(snapshot, observed);
+        let mut labels = std::collections::HashMap::new();
+        for metric in &snapshot.metrics {
+            *labels.entry(metric.label.as_str()).or_insert(0usize) += 1;
+        }
         let resources: Vec<_> = snapshot
             .metrics
             .iter()
+            .filter(|metric| labels.get(metric.label.as_str()) == Some(&1))
             .filter_map(|metric| resource(snapshot, metric, at))
             .collect();
         if resources.is_empty() {
@@ -297,7 +317,7 @@ pub fn limits_v2_payload(
         }
         provider.insert(
             "cacheState".into(),
-            json!(if snapshot.stale {
+            json!(if snapshot.stale || snapshot.boot_cache {
                 "stale"
             } else if at.is_some() {
                 "live"
@@ -305,7 +325,7 @@ pub fn limits_v2_payload(
                 "unknown"
             }),
         );
-        provider.insert("stale".into(), json!(snapshot.stale));
+        provider.insert("stale".into(), json!(snapshot.stale || snapshot.boot_cache));
         provider.insert("resources".into(), json!(resources));
         providers.push(Value::Object(provider));
     }
@@ -412,6 +432,23 @@ mod tests {
         let text_only = Snapshot::ok("x", "X", None, vec![Metric::text("Note", "hi".into())]);
         let payload = limits_payload(&[text_only], "2026-10-26T00:00:00Z");
         assert!(payload["providers"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn explicit_unlimited_quota_is_typed_and_not_a_percentage() {
+        let unlimited = Metric::text("Extra credits", "Unlimited".into())
+            .with_unlimited_quota(crate::usage_units::UsageUnit::Credits);
+        let snapshot = Snapshot::ok("codex", "Codex", Some("Plus".into()), vec![unlimited]);
+        let payload = limits_v2_payload(
+            &[snapshot],
+            "2026-12-05T08:00:00Z",
+            &std::collections::HashMap::from([("codex".into(), 1_765_000_000_000)]),
+        );
+        let row = &payload["providers"][0]["resources"][0];
+        assert_eq!(row["unit"], "credits");
+        assert_eq!(row["unlimited"], true);
+        assert!(row.get("limit").is_none());
+        assert!(row.get("utilization").is_none());
     }
 
     #[test]
