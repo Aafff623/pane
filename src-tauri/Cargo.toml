@@ -66,7 +66,7 @@ argon2 = "0.5"
 rand_core = { version = "0.6", features = ["getrandom"] }
 # Keyvault v3: HKDF domain separation for DEK-derived subkeys, zeroize for
 # key-material scrubbing, Unicode NFC for the v3 unlock-code normalization.
-hkdf = "0.12"
+hkdf = "0.13"
 zeroize = "1"
 unicode-normalization = "0.1"
 # Trae's token exchange carries a per-device ECDSA P-256 public key
