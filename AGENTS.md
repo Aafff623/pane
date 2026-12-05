@@ -183,9 +183,10 @@ properties or a passing type check.**
 
 Before adding or changing any provider quota/capacity estimate:
 
-1. Record the first-party source URL, credential/permission needed, unit, reset window, observation time and whether the value is official, third-party, or locally inferred.
+1. Record the first-party source URL, credential/permission needed, unit, reset window, observation time and whether the value is vendor-reported, third-party, or unknown.
 2. Do not map one subscription tier to another (for example Team/Business to Plus) or convert enterprise currency to tokens unless the vendor documents the conversion. Otherwise omit the estimate.
-3. Third-party references stay optional and visibly dated. They must never be labelled as vendor quota, and stale or failed reads must fall back to unknown/local inference without rewriting collection time.
-4. Add a fixture or regression test for the measurement unit, unknown values, stale/failed source, and the user-visible provenance label.
+3. Third-party references stay optional and visibly dated. They must never be labelled as vendor quota, and stale or failed reads must fall back to unknown without keeping the old value or rewriting collection time.
+4. Do not infer account capacity from local spend unless the same account, pool and window are proven and the trend is measured. Without that evidence, show unknown.
+5. Add a fixture or regression test for the measurement unit, unknown values, stale/failed source, and the user-visible provenance label.
 
-The current audit is [`docs/provider-truth-audit-2026-12-05.md`](docs/provider-truth-audit-2026-12-05.md). Prefer `未知` over a precise number without evidence.
+The current audit is [`docs/provider-truth-audit-2026-12-05.md`](docs/provider-truth-audit-2026-12-05.md). Every family also needs an entry in [`docs/provider-evidence.json`](docs/provider-evidence.json); `tests/provider-evidence.test.mjs` fails when a new family is added without evidence. Prefer `未知` over a precise number without evidence.

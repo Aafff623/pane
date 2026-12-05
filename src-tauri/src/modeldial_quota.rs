@@ -16,6 +16,7 @@ const MAX_REFERENCE_AGE_DAYS: i64 = 45;
 struct Bounds {
     low: f64,
     high: f64,
+    high_known: bool,
     samples: u32,
 }
 
@@ -72,14 +73,18 @@ fn add_bounds(bounds: &mut Option<Bounds>, low: Option<f64>, high: Option<f64>) 
     let Some(low) = low.filter(|value| value.is_finite() && *value > 0.0 && *value <= 1e12) else {
         return;
     };
-    let high = high.filter(|value| value.is_finite() && *value >= low && *value <= 1e12).unwrap_or(low);
+    let (high, high_known) = match high.filter(|value| value.is_finite() && *value >= low && *value <= 1e12) {
+        Some(value) => (value, true),
+        None => (low, false),
+    };
     *bounds = Some(match *bounds {
         Some(previous) => Bounds {
             low: previous.low.min(low),
             high: previous.high.max(high),
+            high_known: previous.high_known || high_known,
             samples: previous.samples.saturating_add(1),
         },
-        None => Bounds { low, high, samples: 1 },
+        None => Bounds { low, high, high_known, samples: 1 },
     });
 }
 
@@ -87,6 +92,12 @@ fn published_age_days(published: &str, today: chrono::NaiveDate) -> Result<i64, 
     let date = chrono::NaiveDate::parse_from_str(published, "%Y-%m-%d")
         .map_err(|error| error.to_string())?;
     Ok((today - date).num_days())
+}
+
+fn reference_is_fresh(reference: &QuotaReference, today: chrono::NaiveDate) -> bool {
+    published_age_days(&reference.published, today)
+        .map(|age| (0..=MAX_REFERENCE_AGE_DAYS).contains(&age))
+        .unwrap_or(false)
 }
 
 fn catalog_keys(record: &QuotaRecord) -> Vec<String> {
@@ -270,7 +281,13 @@ pub(crate) async fn cached_reference() -> Option<QuotaReference> {
     if let Some((fetched, state)) = &*cache {
         let ttl = Duration::from_secs(if state.is_some() { 6 * 3600 } else { 15 * 60 });
         if fetched.elapsed() < ttl {
-            return state.clone();
+            match state {
+                Some(reference) if reference_is_fresh(reference, chrono::Utc::now().date_naive()) => {
+                    return Some(reference.clone());
+                }
+                None => return None,
+                _ => {}
+            }
         }
     }
     let reference = fetch_reference().await.map_err(|error| eprintln!("[modeldial] {error}")).ok();
@@ -291,6 +308,8 @@ mod tests {
         assert_eq!(reference.plans["Plus"].weekly.expect("week").samples, 2);
         assert_eq!(reference.plans["Plus"].weekly.expect("week").low, 60.0);
         assert_eq!(reference.plans["Plus"].weekly.expect("week").high, 120.0);
+        assert!(reference.plans["Plus"].weekly.expect("week").high_known);
+        assert!(!reference.plans["Plus"].five_hour.expect("five hour").high_known);
         assert_eq!(reference.plans["Plus"].five_hour.expect("five hour").high, 20.0);
         assert!(reference.plans["Pro 100"].five_hour.is_none());
         assert!(parse_reference("use a different data format", "2026-11-25", "2026-12-05T00:00:00Z").is_none());
@@ -311,6 +330,16 @@ mod tests {
         assert_eq!(published_age_days("2026-11-25", today).unwrap(), 10);
         assert!(published_age_days("2026-10-01", today).unwrap() > MAX_REFERENCE_AGE_DAYS);
         assert!(published_age_days("not-a-date", today).is_err());
+        assert!(published_age_days("2026-10-21", today).unwrap() == MAX_REFERENCE_AGE_DAYS);
+        assert!(published_age_days("2026-10-20", today).unwrap() > MAX_REFERENCE_AGE_DAYS);
+        let reference = parse_reference(
+            r#"JSON.parse('[{"provider":"openai","plan":"Plus","model_en":"GPT-6 Sol","kind":"estimate","token_basis":"scenario","record_status":"current","archive":false,"conflict":false,"weekly_tokens":60}]')"#,
+            "2026-10-21",
+            "2026-12-05T00:00:00Z",
+        ).expect("dataset");
+        assert!(reference_is_fresh(&reference, today));
+        let stale = QuotaReference { published: "2026-10-20".into(), ..reference };
+        assert!(!reference_is_fresh(&stale, today));
     }
 
     #[tokio::test]

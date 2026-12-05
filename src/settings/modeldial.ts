@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { localeTag, t } from "../i18n";
-import type { ModelDialQuotaReference } from "../modeldialQuota";
+import { modelDialReferenceFresh, type ModelDialQuotaReference } from "../modeldialQuota";
 
 const links = {
   subscriptions: "https://modeldial.com/subscriptions",
@@ -117,7 +117,7 @@ function panel(title: string, source: string, sourceLabel: string, load: () => P
     if (detail.open && !requested) void fetchData();
   });
   refresh.addEventListener("click", () => void fetchData());
-  return { detail, body, tools };
+  return { detail, body, tools, status };
 }
 
 export function mountModelDialStats(
@@ -140,12 +140,21 @@ export function mountModelDialStats(
   let reference: ModelDialQuotaReference | null = null;
   let quotaPlan = "";
   const quotas = panel("modeldial.quotas", links.subscriptions, "modeldial.source", async () => {
-    reference = await invoke<ModelDialQuotaReference | null>("fetch_modeldial_quota");
-    if (!reference) throw new Error("ModelDial quotas unavailable");
+    const loaded = await invoke<ModelDialQuotaReference | null>("fetch_modeldial_quota");
+    if (!loaded || !modelDialReferenceFresh(loaded)) {
+      reference = null;
+      quotas.body.innerHTML = "";
+      throw new Error("ModelDial quotas unavailable");
+    }
+    reference = loaded;
     renderQuotas();
   });
   function renderQuotas() {
-    if (!reference) return;
+    if (!reference || !modelDialReferenceFresh(reference)) {
+      reference = null;
+      quotas.body.innerHTML = "";
+      return;
+    }
     const plans = Object.keys(reference.plans);
     if (!plans.includes(quotaPlan)) quotaPlan = plans[0];
     const current = reference.plans[quotaPlan];
@@ -165,6 +174,17 @@ export function mountModelDialStats(
       quotas.body.querySelector("select")?.focus();
     });
   }
+  const quotaFreshness = window.setInterval(() => {
+    if (!quotas.detail.isConnected) {
+      window.clearInterval(quotaFreshness);
+      return;
+    }
+    if (reference && !modelDialReferenceFresh(reference)) {
+      reference = null;
+      quotas.body.innerHTML = "";
+      quotas.status.textContent = t("modeldial.unavailable");
+    }
+  }, 60_000);
 
   let data: RadarData | null = null;
   let model = "";

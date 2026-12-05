@@ -6,7 +6,7 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("../src/modeldialQuota.ts", import.meta.url), "utf8");
 const compiled = ts.transpile(source, { module: ts.ModuleKind.ESNext });
-const { isModelDialQuotaMetric, modelDialRemaining, modelDialOptions, modelDialWindowId, supportsModelDial } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { isModelDialQuotaMetric, modelDialReferenceFresh, modelDialRemaining, modelDialOptions, modelDialWindowId, supportsModelDial } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const hour = 3_600_000;
 const reference = {
   published: "2026-11-25",
@@ -30,6 +30,7 @@ test("ModelDial remains a third-party reference and never becomes an implicit pl
   assert.deepEqual(modelDialRemaining(reference, "codex", 5 * hour, 25, "Plus"), {
     low: 75,
     high: 150,
+    highKnown: true,
     samples: 2,
     published: "2026-11-25",
     source: "ModelDial",
@@ -46,6 +47,19 @@ test("unknown, unrelated and out-of-range windows never produce an estimate", ()
   assert.equal(modelDialRemaining(reference, "claude", 168 * hour, 50, "Plus"), null);
   assert.equal(modelDialRemaining(reference, "codex", 168 * hour, 120, "Plus"), null);
   assert.equal(modelDialRemaining(reference, "codex", 168 * hour, 50, "Pro 500"), null);
+});
+
+test("unknown high bounds stay open and stale references are rejected", () => {
+  const openHigh = {
+    published: "2026-11-25",
+    plans: { Plus: { weekly: { low: 400, high: 400, high_known: false, samples: 1 } } },
+  };
+  assert.equal(modelDialRemaining(openHigh, "codex", 168 * hour, 50, "Plus").highKnown, false);
+  const lastFresh = Date.parse("2026-11-25T00:00:00Z");
+  assert.equal(modelDialReferenceFresh(openHigh, lastFresh + 45 * 86_400_000), true);
+  assert.equal(modelDialReferenceFresh(openHigh, lastFresh + 45 * 86_400_000 + 1), false);
+  assert.equal(modelDialReferenceFresh({ ...openHigh, published: "2026-12-31" }, lastFresh), false);
+  assert.equal(modelDialReferenceFresh(null, lastFresh), false);
 });
 
 test("options expose only exact provider windows for an explicit binding", () => {
@@ -73,6 +87,7 @@ test("the card keeps exact, third-party and local readings visibly separate", ()
     .filter((node) => ts.isFunctionDeclaration(node) && ["windowTokenEstimate", "fmtTokens", "fmtMoney"].includes(node.name?.text))
     .map((node) => node.getText(main)).join("\n");
   const context = vm.createContext({
+    modelDialReferenceFresh,
     modelDialRemaining,
     isModelDialQuotaMetric,
     modelDialWindowId,
@@ -91,7 +106,7 @@ test("the card keeps exact, third-party and local readings visibly separate", ()
   });
   vm.runInContext(ts.transpile(functions), context);
   const metric = { kind: "progress", label: "Weekly", period_ms: 168 * hour, used_percent: 67, resets_at: Date.now() + 5 * 86_400_000 };
-  assert.match(context.windowTokenEstimate(metric, "codex", "team").text, /spend.windowLocalSource/);
+  assert.equal(context.windowTokenEstimate(metric, "codex", "team"), null);
   const exact = context.windowTokenEstimate({ ...metric, usage: { unit: "tokens", used: 670, total: 1000 } }, "codex", "team");
   assert.equal(exact.text, "spend.windowExact 330");
   context.providerLayout = (id) => id === "codex"
@@ -101,7 +116,7 @@ test("the card keeps exact, third-party and local readings visibly separate", ()
   assert.equal(explicit.text, "spend.windowEstimate spend.modelDialSource 14.1M–156.8M");
   assert.match(explicit.tip, /spend.modelDialBoundTip 2026-11-25 Plus 7/);
   assert.equal(context.windowTokenEstimate(metric, "codex@other", "team"), null);
-  assert.match(context.windowTokenEstimate(metric, "codex", "unrecognized").text, /spend.windowLocalSource/);
+  assert.equal(context.windowTokenEstimate(metric, "codex", "unrecognized"), null);
 
   const enterprise = {
     ...metric,
@@ -111,4 +126,14 @@ test("the card keeps exact, third-party and local readings visibly separate", ()
     quota: { unit: "USD", used: 195.10, limit: 500 },
   };
   assert.equal(context.windowTokenEstimate(enterprise, "codex", "Enterprise"), null);
+});
+
+test("stale references clear every display path and bindings stay removable offline", () => {
+  const settings = readFileSync(new URL("../src/settings/modeldial.ts", import.meta.url), "utf8");
+  assert.match(settings, /if \(!loaded \|\| !modelDialReferenceFresh\(loaded\)\) \{[\s\S]*?quotas\.body\.innerHTML = "";/);
+  assert.match(settings, /if \(!reference \|\| !modelDialReferenceFresh\(reference\)\) \{[\s\S]*?quotas\.body\.innerHTML = "";/);
+  const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  assert.match(main, /const options = reference \? modelDialOptions\(reference, family, metric\.period_ms\) : \[\];/);
+  assert.match(main, /save\.disabled = rendered\.size === 0;/);
+  assert.doesNotMatch(main, /spend\.windowLocalSource|spend\.windowEstimateTip/);
 });

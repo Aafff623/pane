@@ -1,6 +1,7 @@
 interface Bounds {
   low: number;
   high: number;
+  high_known?: boolean;
   samples: number;
 }
 
@@ -22,6 +23,16 @@ export interface QuotaAmount {
 }
 
 export const WORKSPACE_SPENDING_LIMIT = "Workspace spending limit";
+const REFERENCE_MAX_AGE_MS = 45 * 24 * 3_600_000;
+
+export function modelDialReferenceFresh(
+  reference: ModelDialQuotaReference | null,
+  now = Date.now(),
+): reference is ModelDialQuotaReference {
+  if (!reference) return false;
+  const published = Date.parse(`${reference.published}T00:00:00Z`);
+  return Number.isFinite(published) && published <= now && now - published <= REFERENCE_MAX_AGE_MS;
+}
 
 const catalogPrefixes = new Map([
   ["claude", "Claude · "], ["antigravity", "Antigravity · "], ["zai", "GLM · "],
@@ -83,6 +94,7 @@ export function modelDialRemaining(
   return {
     low: referenceBounds.low * remaining,
     high: referenceBounds.high * remaining,
+    highKnown: referenceBounds.high_known !== false,
     samples: referenceBounds.samples,
     published: reference.published,
     source: reference.source ?? "ModelDial",

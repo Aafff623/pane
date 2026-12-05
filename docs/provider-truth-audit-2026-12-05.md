@@ -10,7 +10,7 @@ Refs [#127](https://github.com/Aafff623/pane/issues/127).
 2. ModelDial 的订阅页是第三方估算目录，不是厂商额度 API。2026-12-05 抓取到的 210 条 `current` 记录全部为 `kind=estimate`，没有 `Team`、`Business` 或 `Enterprise` 记录。
 3. ModelDial 官方 Skill 和 `/agent` 页面只发布评测榜与雷达 API，没有订阅额度接口。Pane 只能读取 Next.js bundle 中嵌入的数据，因此必须按不稳定外部输入处理。
 4. 已取消 Team/Business 自动借用 Plus 容量，取消 Enterprise 美元→Token 自动换算。ModelDial 只保留为用户在单个额度窗口手动绑定后的第三方参考。
-5. 第三方参考现在显示发布日期、样本数和“不是厂商额度”；超过 45 天直接拒绝，读取失败、页面改版或字段不足时回到本地推算或未知。
+5. 第三方参考现在显示发布日期、参考记录数和“不是厂商额度”；超过 45 天直接拒绝，读取失败、页面改版或字段不足时清除旧值并显示未知。没有同账号、同池、同窗口证据的本地容量推算已删除。
 6. 未验证事项仍明确保留：没有第二台真实设备时，不能声称完成厂商账号实测或 LAN 双机验收；没有对应权限时，不把文档中的兼容路径说成已测接口。
 
 ## 可信度分级
@@ -76,20 +76,23 @@ Refs [#127](https://github.com/Aafff623/pane/issues/127).
 | Enterprise 剩余美元 × 公开费率 × Token mix → Token | 企业合同价、模型构成、缓存和速度档位不固定，第三方 mix 不能作为账户容量 | 删除自动换算，只保留厂商返回的 USD 额度 |
 | 同一套餐不同模型容量合并 | ModelDial 区间来自不同模型负载，不是单一账户的确定容量 | 保留为带样本数的第三方区间；不再自动套用 |
 | 自动按套餐名称匹配 | 第三方样本和实际账号合同不能从名称证明一致 | 改为显式绑定；未绑定不显示第三方估算 |
-| bundle 解析失败自动沿用旧数据 | 旧数据没有来源/年龄提示会误导 | 超过 45 天拒绝；失败时回退本地推算或未知 |
+| bundle 解析失败自动沿用旧数据 | 旧数据没有来源/年龄提示会误导 | 超过 45 天拒绝；失败时清除旧值并显示未知 |
 
 ### 当前实现
 
-- `QuotaReference` 增加 `source`、`source_url`、`retrieved_at`；每个区间带 `samples`。
+- `QuotaReference` 增加 `source`、`source_url`、`retrieved_at`；每个区间带参考记录数 `samples`，缺失上界时标记 `high_known=false`，UI 显示为开放上界而不是精确单值。
 - 只接受 `kind=estimate` 且有 `token_basis` 的当前记录。
 - 从页面 HTML 和所有 Next chunk 提取数据，最多 40 个 chunk；解析失败不伪造数据。
-- 页面日期超过 45 天、日期无效或读取失败时返回不可用。
-- UI 的“官方实测”“ModelDial 参考”“本地推算”三种口径分开显示。
+- 页面日期超过 45 天、日期无效或读取失败时返回不可用；Rust 缓存命中与前端渲染都会重新校验 45 天年龄。
+- UI 的“厂商报告 Token 读数”“ModelDial 第三方参考”“未知”三种口径分开显示，不再提供自动本地容量推算。
 - 卡片来源弹窗不再有“自动匹配”；用户为具体账号/额度窗口手动选择参考，或保持不显示。
+- 来源弹窗在套餐不匹配时明确提示“跨套餐参考”，网站不可用时仍可清除已有绑定。
 
 ## Provider 清单
 
 下表按当前 `provider_catalog.rs` 的 79 个额度 family，以及 `src/providerCatalog.ts` 中仅用于本地花费的 `mcode` 生成。等级表示本轮能证实的通道类别；未列的旧接口细节以 [`provider-api-verification.md`](provider-api-verification.md) 和 [`providers.md`](providers.md) 为准。
+
+机器可维护的逐 family 索引在 [`provider-evidence.json`](provider-evidence.json)，记录读取入口、凭据类型、单位、窗口来源、来源等级、核验状态、推算策略和更新日期。`tests/provider-evidence.test.mjs` 会在新增或改动 Provider 时检查索引完整性；新增 family 没有证据会直接失败。
 
 | Family | Provider | 通道 | 等级 | 本轮可证实内容 | 容量估算 |
 | --- | --- | --- | --- | --- | --- |
@@ -146,8 +149,8 @@ Refs [#127](https://github.com/Aafff623/pane/issues/127).
 | bedrock | AWS Bedrock | API key 账单/余额接口 | B | SigV4 Cost Explorer；需账号权限 | 无容量估算 |
 | chutes | Chutes | API key 账单/余额接口 | B | subscription_usage 适配 | 无容量估算 |
 | deepgram | Deepgram | API key 账单/余额接口 | A | 官方 project balances | 无容量估算 |
-| deepl | DeepL | API key 账单/余额接口 | B | 账户 usage 适配；月周期为推断 | 无容量估算 |
-| serpapi | SerpApi | API key 账单/余额接口 | B | 官方返回套餐续期日；无重置时间时 30 天周期为推断 | 无容量估算 |
+| deepl | DeepL | API key 账单/余额接口 | B | 账户 usage 适配；不再写入推断的月周期 | 无容量估算 |
+| serpapi | SerpApi | API key 账单/余额接口 | B | 官方返回套餐续期日；不再写入推断的 30 天周期 | 无容量估算 |
 | stability | Stability AI | API key 账单/余额接口 | B | credits/balance 适配 | 无容量估算 |
 | kiro | Kiro | 订阅额度接口 | B | Kiro 客户端/套餐接口 | 无容量估算 |
 | openai-api | OpenAI API | API key 账单/余额接口 | A | Admin key → organization Costs API；不是订阅额度 | 无容量估算 |
@@ -179,8 +182,8 @@ Refs [#127](https://github.com/Aafff623/pane/issues/127).
 - ModelDial parser：拒绝非 `estimate`/无 `token_basis` 记录；增加来源、读取时间、样本数；拒绝 45 天以上数据；扩大 chunk 发现到 40 个并去重。
 - ModelDial 映射：删除 Team/Business → Plus、Enterprise USD→Token、自动套餐匹配。
 - DeepL/SerpApi：不再把推断的 30 天周期写入 `period_ms`；只显示厂商实际重置时间/详情中的续期日，避免把推断周期画成精确窗口。
-- UI：官方实测、第三方参考、本地推算分别标注；第三方参考只在用户显式选择时展示，并显示样本数。
-- 测试：覆盖“无自动映射”、手动绑定、样本数、来源元数据、Team 不借用 Plus、Enterprise 无自动换算。
+- UI：厂商报告 Token 读数、第三方参考、未知分别标注；第三方参考只在用户显式选择时展示，并显示参考记录数；跨套餐绑定明确提示，网站不可用时仍可解绑。
+- 测试：覆盖“无自动映射”、手动绑定、参考记录数、来源元数据、Team 不借用 Plus、Enterprise 无自动换算、45 天边界、失败/过期清除、逐 family 证据门禁。
 - 规范：新增 provider 数据真实性门禁，要求来源 URL、权限/凭据、计量单位、窗口、采集时间、样本/方法、失败行为和回归测试。
 
 逐厂商结果按上表处理：
