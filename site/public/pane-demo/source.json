@@ -8,7 +8,7 @@
     "src/appearancePreferences.ts": "916eb71484cf5b61bc19e446f4cc98710605c2143c09e87b2f88a10b997e6d6c",
     "src/assets/auth-avatar-robot.webp": "10289a3cc3e1e4fb4a434013183db5db9f3a8f075143afdea82cf2384e625879",
     "src/assets/brand/pane-mark.svg": "4d4c27c86050157d04f1a515b737c11fa6fee4f99b57781fb0178661a16eb721",
-    "src/assets/fonts/Geist-OFL.txt": "d13775b2801a4675cdfefc76dea5b417f033ac4bb8ff6c098a2ef61bc2bfc0a8",
+    "src/assets/fonts/Geist-OFL.txt": "055f91395bbf674dc6e1ef4a06ca5bd43d6080eb34dfb53be0831aa950457722",
     "src/assets/fonts/Geist-Variable.woff2": "2ffebe993e969069a9789d15164b7715d42491b5835516c5e3b935d5f81b05f1",
     "src/assets/icons/LICENSE.phosphor": "b5b1f1da112d18ea2147decfd48ddc1bf2b5aeb6c265381579340e95b15a2bb2",
     "src/assets/icons/arrow-counter-clockwise-regular.svg": "4eb160d5ae781107c674481ac081962e6bce6281a646129e6c3f960b9dd5dac6",
@@ -196,6 +196,6 @@
     "src/wallpaper.ts": "c74c49486afa106e064a0a4de991b61fe89f9607a6d404394973e34ebffddc59",
     "site/demo/bridge.ts": "1329cca83a85aec57e9417e9c6a217832fbbce0344dce1d4611b693d08dd4e5a",
     "site/scripts/build-demo.mjs": "1610a329d284df57d1df523b95dd7d253cbfdb5994ac2ee832df247aafcc1ae1",
-    "site/scripts/demo-sources.mjs": "77318a2b2bdbf371ce88ac4195c1da1c7eb723ddae36766f56628ef30e341a03"
+    "site/scripts/demo-sources.mjs": "6479eb361b52d66620b922c4e6b13d3d9ebad61799fa794434bb01f3ca006266"
   }
 }
