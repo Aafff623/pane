@@ -21,6 +21,7 @@ import { modelDialDiagnostics, mountModelDialStats } from "./settings/modeldial"
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
 import { MECHANISMS } from "./providerMechanisms";
 import { uiIcon, type UiIconName } from "./uiIcons";
+import { createMagpieRoutingPanel } from "./ui/magpieRoutingPanel";
 import { isNewerVersion } from "./versions";
 import { fitDashboardTypography, observeDashboardTypography } from "./responsiveTypography";
 import { overviewResetAt, overviewTextReading } from "./overviewTextMetrics";
@@ -5545,10 +5546,15 @@ function applyPopoverDragRegion(locked: boolean): void {
   }
 }
 
+const magpieRoutingPanel = createMagpieRoutingPanel();
+let showMagpieRouting = false;
+
 function renderTotalSpend(): string {
   if (!config.showTotalSpend) return "";
   const isFolded = isSpendFolded();
   const rtkMode = config.spendMetric === "rtk";
+  const routingToggle = `<button type="button" class="mini-btn mp-route-toggle" data-routing-toggle aria-pressed="${showMagpieRouting}">${uiIcon("columns")}${escapeHtml(t("routing.toggle"))}</button>`;
+  const routingBody = '<div class="card-panel" data-routing-panel></div>';
   const metricTabsHtml = `<div class="spend-metric-tabs" role="group" aria-label="${escapeHtml(t("spend.metricLabel"))}">
     ${(["cost", "tokens"] as const).map((metric) => `<button class="tab spend-metric-tab${config.spendMetric === metric ? " active" : ""}" data-spend-metric="${metric}">${escapeHtml(t(METRIC_NAMES[metric]))}</button>`).join("")}
     ${rtkMetricTabHtml()}
@@ -5586,8 +5592,9 @@ function renderTotalSpend(): string {
             <button class="tab spend-group-tab" data-spend-group="model">${escapeHtml(t("spend.byModel"))}</button>
           </div>
           ${metricTabsHtml}
+          ${routingToggle}
         </div>
-        <div class="card-panel"><p class="placeholder" style="margin:4px 0">${note}</p></div>`}
+        ${showMagpieRouting ? routingBody : `<div class="card-panel"><p class="placeholder" style="margin:4px 0">${note}</p></div>`}`}
       </article>`;
   }
 
@@ -5790,8 +5797,9 @@ function renderTotalSpend(): string {
           <button class="tab spend-group-tab${config.spendGrouping === "model" ? " active" : ""}" data-spend-group="model">${escapeHtml(t("spend.byModel"))}</button>
         </div>`}
         ${metricTabsHtml}
+        ${routingToggle}
       </div>`}
-      ${isFolded ? "" : `<div class="card-panel">
+      ${isFolded ? "" : showMagpieRouting ? routingBody : `<div class="card-panel">
         ${rtkMode ? body : body + creditRow}
       </div>`}
     </article>`;
@@ -13790,6 +13798,8 @@ function renderDashboard(): void {
   // top — a violent jump when switching an account near the bottom. Keep the
   // scroll and the focused tab across the rebuild.
   const scrollTop = el.scrollTop;
+  const routingHost = el.querySelector<HTMLElement>("[data-routing-panel]");
+  const focusedRoutingToggle = document.activeElement?.matches("[data-routing-toggle]");
   const groupBarScroll = el.querySelector<HTMLElement>(".overview-group-tabs")?.scrollLeft ?? 0;
   const focusedGroup = document.activeElement instanceof HTMLElement &&
     document.activeElement.matches("[data-overview-group], [data-overview-group-all]");
@@ -13804,6 +13814,10 @@ function renderDashboard(): void {
     renderQuotaOverview() +
     renderGroupedCards() +
     (rtkSetupOpen ? renderRtkSetup() : "");
+  const newRoutingHost = el.querySelector<HTMLElement>("[data-routing-panel]");
+  if (newRoutingHost && routingHost) newRoutingHost.replaceWith(routingHost);
+  magpieRoutingPanel.sync(newRoutingHost && (routingHost ?? newRoutingHost));
+  if (focusedRoutingToggle) el.querySelector<HTMLElement>("[data-routing-toggle]")?.focus({ preventScroll: true });
   el.scrollTop = scrollTop;
   const groupBar = el.querySelector<HTMLElement>(".overview-group-tabs");
   if (groupBar) {
@@ -23884,10 +23898,16 @@ async function openSettingsPanel(): Promise<void> {
     requestRender();
   };
   providersEl.addEventListener("click", (e) => {
+    if ((e.target as Element).closest("[data-routing-toggle]")) {
+      showMagpieRouting = !showMagpieRouting;
+      requestRender();
+      return;
+    }
     const button = (e.target as Element).closest<HTMLElement>("[data-spend-metric]");
     if (button) {
       const metric = button.dataset.spendMetric;
       if (metric !== "cost" && metric !== "tokens" && metric !== "rtk") return;
+      showMagpieRouting = false;
       if (metric === "rtk") {
         ensureRtkTargets(true);
         void refreshRtkNow();
@@ -23905,7 +23925,8 @@ async function openSettingsPanel(): Promise<void> {
     if (groupBtn) {
       const grouping = groupBtn.dataset.spendGroup;
       if (grouping !== "tool" && grouping !== "model") return;
-      if (config.spendGrouping === grouping) return;
+      if (config.spendGrouping === grouping && !showMagpieRouting) return;
+      showMagpieRouting = false;
       config.spendGrouping = grouping;
       void patchConfig({ spendGrouping: grouping });
       requestRender();
@@ -24683,6 +24704,7 @@ async function openSettingsPanel(): Promise<void> {
   // waiting out the rest of the refresh interval. The panel form skips
   // this — it renders no cards, and usage-updated keeps its cache warm.
   document.addEventListener("visibilitychange", () => {
+    magpieRoutingPanel.visibility(document.hidden);
     if (document.hidden && pendingFontGuide !== "skip") dismissWhatsNew?.(true);
     if (!document.hidden) renderScheduler.flush();
   });
@@ -24708,7 +24730,9 @@ async function openSettingsPanel(): Promise<void> {
     applyCodeFont();
     syncAppearanceSettingsControls();
   });
+  void listen("popover-hidden", () => magpieRoutingPanel.visibility(true));
   const popoverShown = listen("popover-shown", () => {
+    magpieRoutingPanel.visibility(false);
     void checkForUpdate();
     // Land back on the surface the popover was dismissed on: copying an API
     // key in another window and coming back should not cost the user their

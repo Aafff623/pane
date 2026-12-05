@@ -392,6 +392,7 @@ fn remember_popover_position(window: &tauri::WebviewWindow) {
 pub(crate) fn dismiss_popover(window: &tauri::WebviewWindow) {
     remember_popover_position(window);
     let _ = window.hide();
+    let _ = window.emit("popover-hidden", ());
     set_webview_memory_level(window, true);
 }
 

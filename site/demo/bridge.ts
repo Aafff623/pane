@@ -4,6 +4,7 @@
 // the project passed on the command line, so the demo always mirrors it.
 import { providerCatalog } from 'pane-source/providerCatalog';
 import { installDemoGuide } from './guide';
+import type { RoutingRead, RoutingAccount } from '../../src/magpieRouting';
 
 declare const __SOURCE_VERSION__: string;
 
@@ -13,6 +14,27 @@ const locale = params.get('lang') === 'en' ? 'en' : params.get('lang') === 'ru' 
 const version = __SOURCE_VERSION__;
 const paletteStorageKey = 'pane-demo.colorPalette';
 let keyboardDemoEnabled = false;
+
+function demoRouting(): RoutingRead {
+  const team: RoutingAccount = {
+    id: 'fixture-team', provider: 'codex', plan: 'Team', model: 'GPT-6', effort: 'high',
+    state: 'responded', exhausted: false,
+    quota: { used: 56, amount: null, limit: null, balance: null, unit: null, window: 'Weekly', reset: '2026-12-10T12:00:00Z' },
+  };
+  const enterprise: RoutingAccount = {
+    ...team, id: 'fixture-enterprise', plan: 'Enterprise', state: 'idle',
+    quota: { used: 40, amount: 200, limit: 500, balance: null, unit: 'USD', window: 'Monthly', reset: '2027-01-01T00:00:00Z' },
+  };
+  const claude: RoutingAccount = { ...team, id: 'fixture-claude', provider: 'claude', plan: 'Pro', model: 'Sonnet', effort: null, quota: null };
+  const group = { id: 'group/sample-development', name: 'Sample development' };
+  return {
+    status: 'ready', cursor: { pid: 1, seq: 2 }, reset: true, ids: [1, 2], groups: [group],
+    routes: [
+      { id: 2, seq: 2, observed: '2026-12-05T04:30:00Z', agent: 'codex', session: 'sample01', group, accounts: [team, enterprise, claude] },
+      { id: 1, seq: 1, observed: '2026-12-05T04:23:00Z', agent: 'claude', session: 'sample02', group, accounts: [claude] },
+    ],
+  };
+}
 
 // The demo mirrors the author's real floating window: same enabled families,
 // groups (🥚鸡蛋 / 🐑羊毛), notes, account pool and regular density.
@@ -307,6 +329,9 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
       break;
     }
     case 'fetch_spend_daily': result = daily; break;
+    case 'read_magpie_routing': result = args.cursor
+      ? { status: 'ready', cursor: args.cursor, reset: false, ids: [1, 2], routes: [], groups: null }
+      : demoRouting(); break;
     case 'fetch_modeldial_quota': result = {
       demo: true, published: '2026-12-04',
       plans: {

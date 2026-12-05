@@ -4547,6 +4547,57 @@ body.ui-scaled .popover {
   margin-bottom: 6px;
 }
 
+.mp-route-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-start: auto;
+}
+.mp-route-toggle[aria-pressed="true"] { color: var(--primary); background: var(--accent); }
+.mp-route-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-block-end: 8px; }
+[data-routing-panel] { font-size: 11px; }
+.mp-route-toolbar select { min-width: 0; max-width: 62%; }
+.mp-route-gateway { display: inline-block; color: var(--muted-foreground); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; }
+.mp-route-map { display: grid; grid-template-columns: minmax(0, 87px) minmax(0, 1fr); align-items: start; gap: 16px; }
+.mp-route-origin { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 7px 6px; font-weight: 600; }
+.mp-route-origin span { overflow-wrap: anywhere; }
+.mp-route-groups { display: grid; gap: 8px; min-width: 0; }
+.mp-route-group { position: relative; min-width: 0; padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--radius-btn); }
+.mp-route-group h4 { color: var(--foreground); font-size: 12px; margin: 0 0 4px; overflow-wrap: anywhere; }
+.mp-route-link { position: absolute; inset-inline-end: 100%; inset-block-start: 14px; width: 16px; height: 1px; background: var(--border); }
+.mp-route-group[data-live="true"] .mp-route-link { background: var(--primary); }
+@media (prefers-reduced-motion: no-preference) {
+  .mp-route-group[data-live="true"] .mp-route-link {
+    background: repeating-linear-gradient(90deg, var(--primary) 0 4px, transparent 4px 8px);
+    background-size: 8px 100%;
+    animation: mp-route-flow .65s linear infinite;
+  }
+}
+@keyframes mp-route-flow { to { background-position-x: 8px; } }
+.mp-route-provider { padding-block: 5px; }
+.mp-route-provider + .mp-route-provider { border-block-start: 1px solid var(--border); }
+.mp-route-brand { display: flex; align-items: center; gap: 6px; font-weight: 600; margin-bottom: 4px; }
+.mp-route-brand svg { display: block; width: 14px; height: 14px; }
+.mp-route-provider ul { list-style: none; padding: 0; margin: 0; }
+.mp-route-account { display: grid; grid-template-columns: minmax(0, 1.05fr) auto minmax(0, 1fr); align-items: start; gap: 4px 8px; padding-block: 4px; }
+.mp-route-model, .mp-route-detail { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.mp-route-model > span, .mp-route-detail { color: var(--muted-foreground); }
+.mp-route-status { white-space: nowrap; color: var(--muted-foreground); }
+.mp-route-status[data-state="waiting"] { color: var(--chart-blue-bright); }
+.mp-route-status:is([data-state="responding"], [data-state="responded"]) { color: var(--success-text); }
+.mp-route-status:is([data-state="fallback"], [data-state="cooldown"]) { color: var(--archive-text); }
+.mp-route-status[data-state="failed"] { color: var(--danger-text); }
+.mp-route-exhausted { color: var(--danger-text); }
+[data-routing-hidden] .mp-route-link { animation-play-state: paused; }
+.mp-route-provider details, .mp-route-catalog, .mp-route-message { color: var(--muted-foreground); }
+.mp-route-provider details > ul { color: var(--foreground); }
+.mp-route-catalog { margin-block-start: 8px; }
+.mp-route-catalog > div { display: flex; flex-wrap: wrap; gap: 5px; margin-block-start: 6px; }
+@media (max-width: 680px) {
+  .mp-route-account { grid-template-columns: minmax(0, 1fr) auto; }
+  .mp-route-detail { grid-column: 1 / -1; }
+}
+
 .total-spend .donut-total {
   font-size: 12px;
   letter-spacing: -0.02em;
