@@ -46,7 +46,7 @@ function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded:
   for (const route of routes) for (const account of route.accounts) {
     if (!providerRows.has(account.provider)) providerRows.set(account.provider, new Map());
     const items = providerRows.get(account.provider)!;
-    const key = JSON.stringify([account.id, route.session ?? route.id, account.model]);
+    const key = JSON.stringify([account.id, active(account) ? route.id : route.session ?? route.id, account.model]);
     if (!items.has(key)) items.set(key, { account, route });
   }
   const providers = [...providerRows].map(([provider, entries]) => {

@@ -1,4 +1,5 @@
 use reqwest::{redirect::Policy, Client, StatusCode};
+use rand_core::{OsRng, RngCore};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::LazyLock, time::Duration};
@@ -15,6 +16,11 @@ static CLIENT: LazyLock<Client> = LazyLock::new(|| {
         .expect("Magpie loopback HTTP client")
 });
 static LOCATION: tokio::sync::Mutex<Option<Location>> = tokio::sync::Mutex::const_new(None);
+static ALIAS_SALT: LazyLock<[u8; 32]> = LazyLock::new(|| {
+    let mut salt = [0; 32];
+    OsRng.fill_bytes(&mut salt);
+    salt
+});
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub(crate) struct Cursor {
@@ -179,7 +185,10 @@ fn display(value: &str) -> String {
 }
 
 fn alias(value: &str) -> String {
-    format!("{:x}", Sha256::digest(value.as_bytes()))[..16].to_string()
+    let mut digest = Sha256::new();
+    digest.update(*ALIAS_SALT);
+    digest.update(value.as_bytes());
+    format!("{:x}", digest.finalize())[..16].to_string()
 }
 
 fn project(route: TraceRoute) -> Route {
@@ -295,7 +304,7 @@ async fn poll(prior: Option<Cursor>) -> Result<Read, Read> {
     let trace = get::<Trace>(location.port, &format!("{TRACE}?after={after}")).await?;
     if trace.object != "trace" || trace.pid == 0 { return Err(Read::Unsupported); }
     if trace.pid != location.pid { return Err(Read::Unreachable); }
-    let reset = after == 0 || trace.seq < after;
+    let reset = after == 0 || trace.seq < after || (trace.ids.is_none() && trace.seq != after);
     let trace = if reset && after > 0 { get::<Trace>(location.port, TRACE).await? } else { trace };
     if trace.object != "trace" || trace.pid != location.pid { return Err(Read::Unreachable); }
     let groups = if reset {
