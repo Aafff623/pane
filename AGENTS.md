@@ -178,3 +178,14 @@ properties or a passing type check.**
 - Check `git status` + recent commits before editing; leave unrelated work-in-progress alone.
 - New features go on a `codex/<feature>` branch and merge back to `main` only after verification.
 - Destructive operations (delete/overwrite/clean) require the user's explicit confirmation first.
+
+## Provider data truth gate
+
+Before adding or changing any provider quota/capacity estimate:
+
+1. Record the first-party source URL, credential/permission needed, unit, reset window, observation time and whether the value is official, third-party, or locally inferred.
+2. Do not map one subscription tier to another (for example Team/Business to Plus) or convert enterprise currency to tokens unless the vendor documents the conversion. Otherwise omit the estimate.
+3. Third-party references stay optional and visibly dated. They must never be labelled as vendor quota, and stale or failed reads must fall back to unknown/local inference without rewriting collection time.
+4. Add a fixture or regression test for the measurement unit, unknown values, stale/failed source, and the user-visible provenance label.
+
+The current audit is [`docs/provider-truth-audit-2026-12-05.md`](docs/provider-truth-audit-2026-12-05.md). Prefer `未知` over a precise number without evidence.
