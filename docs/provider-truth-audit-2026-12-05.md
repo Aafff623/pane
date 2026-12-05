@@ -147,7 +147,7 @@ Refs [#127](https://github.com/Aafff623/pane/issues/127).
 | chutes | Chutes | API key 账单/余额接口 | B | subscription_usage 适配 | 无容量估算 |
 | deepgram | Deepgram | API key 账单/余额接口 | A | 官方 project balances | 无容量估算 |
 | deepl | DeepL | API key 账单/余额接口 | B | 账户 usage 适配；月周期为推断 | 无容量估算 |
-| serpapi | SerpApi | API key 账单/余额接口 | B | 账户 usage 适配 | 无容量估算 |
+| serpapi | SerpApi | API key 账单/余额接口 | B | 官方返回套餐续期日；无重置时间时 30 天周期为推断 | 无容量估算 |
 | stability | Stability AI | API key 账单/余额接口 | B | credits/balance 适配 | 无容量估算 |
 | kiro | Kiro | 订阅额度接口 | B | Kiro 客户端/套餐接口 | 无容量估算 |
 | openai-api | OpenAI API | API key 账单/余额接口 | A | Admin key → organization Costs API；不是订阅额度 | 无容量估算 |
