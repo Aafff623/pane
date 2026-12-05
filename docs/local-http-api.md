@@ -119,6 +119,9 @@ backward compatible.
 
 `/v2/limits` is the versioned contract for native clients such as AI Native
 Island. It is still loopback-only and unauthenticated, exactly like `/v1`.
+Authorized LAN clients use the separate pinned-TLS protocol in
+[LAN quota sharing](lan-quota-sharing.md); this loopback route is never
+forwarded to the network.
 
 ```json
 {
