@@ -23,6 +23,8 @@ GET http://127.0.0.1:6736/v1/doctor     # checks[{name, ok, classification, deta
 GET http://127.0.0.1:6736/v1/sources    # local spend sources: detected vs absent
 GET http://127.0.0.1:6736/v1/limits     # openusage.limits.v1 envelope (structured limits)
 GET http://127.0.0.1:6736/v1/limits/:id # exact card id, or every card in a family
+GET http://127.0.0.1:6736/v2/limits     # stable native-client envelope (openusage.limits.v2)
+GET http://127.0.0.1:6736/v2/limits/:id # exact card id, or every card in a family
 ```
 
 - `/v1/doctor` is the entry point: read `healthy`, then apply the
@@ -108,6 +110,66 @@ quota. The envelope has exactly four top-level fields:
   Error strings are URL-stripped by the same sanitizer as `/v1/providers`.
 - If port 6736 is already taken, the later process stays silent; `/v1/limits`
   is unavailable with the rest of the API.
+
+`/v1` remains frozen for existing clients. The quota branch now also keeps
+`resetsAt` and `windowSeconds` when those values exist; all additions are
+backward compatible.
+
+## Native client limits (`openusage.limits.v2`)
+
+`/v2/limits` is the versioned contract for native clients such as AI Native
+Island. It is still loopback-only and unauthenticated, exactly like `/v1`.
+
+```json
+{
+  "schema": "openusage.limits.v2",
+  "generatedAt": "2026-12-05T08:00:00Z",
+  "providers": [{
+    "providerId": "provider_<16 hex>",
+    "providerFamily": "codex",
+    "accountKey": "account_<16 hex>",
+    "accountLabel": "Team seat",
+    "productName": "Codex",
+    "plan": "Team",
+    "observedAt": "2026-12-05T07:59:30Z",
+    "cacheState": "live",
+    "stale": false,
+    "resources": [{
+      "resourceId": "res_<16 hex>",
+      "label": "Weekly",
+      "kind": "consumption",
+      "unit": "percent",
+      "used": 33,
+      "limit": 100,
+      "remaining": 67,
+      "utilization": 0.33,
+      "resetsAt": "2026-12-10T08:00:00Z",
+      "windowSeconds": 604800,
+      "observedAt": "2026-12-05T07:59:30Z",
+      "estimated": false
+    }]
+  }],
+  "errors": []
+}
+```
+
+- `generatedAt` is when this response was rendered. It is never a data
+  observation time.
+- `observedAt` comes from the last successful cached collection. It is
+  omitted when unknown. A restart, read, retry, or re-render never changes it.
+- `cacheState` is `live` (observed data that is not marked stale), `stale`
+  (last-good fallback), or `unknown`.
+- `accountKey` and `providerId` are stable opaque hashes. Raw card ids,
+  credential fragments, URLs and error text are absent.
+- `accountLabel` is the local user-facing card name. LAN projection must
+  replace it with an explicitly shared alias.
+- `resourceId` is stable while the account's resource label is unchanged.
+  The current provider model has no independent resource id.
+- `estimated` is explicit. Current readings are false; an implementation
+  that derives a reading must set true or omit the resource.
+- Different resources keep their own unit and window. Balances have no
+  fabricated percentage. Unknown values are omitted.
+- The sample is [`fixtures/openusage-limits-v2.example.json`](fixtures/openusage-limits-v2.example.json).
 
 ## Security posture
 

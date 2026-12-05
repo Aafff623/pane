@@ -7,6 +7,7 @@ use crate::providers::Snapshot;
 use serde_json::{json, Map, Value};
 
 pub const SCHEMA: &str = "openusage.limits.v1";
+pub const SCHEMA_V2: &str = "openusage.limits.v2";
 
 /// Exact card id first, otherwise every card in the same provider family.
 /// `/v1/usage/:id` keeps its exact-only behavior for macOS parity.
@@ -75,6 +76,12 @@ pub fn limits_payload(snapshots: &[Snapshot], generated_at: &str) -> Value {
                     row.insert("remaining".into(), json!(quota.used));
                     row.insert("available".into(), json!(quota.used > 0.0));
                 }
+                if let Some(resets_at) = effective_resets_at(metric) {
+                    row.insert("resetsAt".into(), json!(iso(resets_at)));
+                }
+                if let Some(period_ms) = metric.period_ms.filter(|period| *period > 0) {
+                    row.insert("windowSeconds".into(), json!(period_ms / 1000));
+                }
                 resources.insert(metric.label.clone(), Value::Object(row));
                 continue;
             }
@@ -130,6 +137,180 @@ pub fn limits_payload(snapshots: &[Snapshot], generated_at: &str) -> Value {
     }
     json!({
         "schema": SCHEMA,
+        "generatedAt": generated_at,
+        "providers": providers,
+        "errors": errors,
+    })
+}
+
+fn stable_id(prefix: &str, value: &str) -> String {
+    use sha2::Digest;
+    let mut digest = sha2::Sha256::new();
+    digest.update(prefix.as_bytes());
+    digest.update([0]);
+    digest.update(value.as_bytes());
+    format!("{prefix}_{:x}", digest.finalize())[..prefix.len() + 17].to_string()
+}
+
+fn observed_at(
+    snapshot: &Snapshot,
+    observed: &std::collections::HashMap<String, i64>,
+) -> Option<i64> {
+    observed.get(&snapshot.id).copied().filter(|value| *value > 0)
+}
+
+fn resource(
+    snapshot: &Snapshot,
+    metric: &crate::providers::Metric,
+    observed_at: Option<i64>,
+) -> Option<Value> {
+    let mut row = Map::new();
+    row.insert(
+        "resourceId".into(),
+        json!(stable_id("res", &format!("{}\0{}", snapshot.id, metric.label))),
+    );
+    row.insert("label".into(), json!(metric.label));
+    if let Some(at) = observed_at {
+        row.insert("observedAt".into(), json!(iso(at)));
+    }
+    row.insert("estimated".into(), json!(false));
+    if let Some(quota) = metric.quota.as_ref().filter(|quota| quota.valid()) {
+        row.insert(
+            "kind".into(),
+            json!(if quota.limit.is_some() {
+                "consumption"
+            } else {
+                "balance"
+            }),
+        );
+        row.insert("unit".into(), json!(quota.unit));
+        if quota.limit.is_some() {
+            let limit = quota.limit.unwrap_or(0.0);
+            row.insert("used".into(), json!(quota.used));
+            row.insert("limit".into(), json!(limit));
+            row.insert("remaining".into(), json!((limit - quota.used).max(0.0)));
+            if limit > 0.0 {
+                row.insert(
+                    "utilization".into(),
+                    json!((quota.used / limit).clamp(0.0, 1.0)),
+                );
+            }
+        } else {
+            row.insert("remaining".into(), json!(quota.used));
+            row.insert("available".into(), json!(quota.used > 0.0));
+        }
+        if let Some(resets_at) = effective_resets_at(metric) {
+            row.insert("resetsAt".into(), json!(iso(resets_at)));
+        }
+        if let Some(period_ms) = metric.period_ms.filter(|period| *period > 0) {
+            row.insert("windowSeconds".into(), json!(period_ms / 1000));
+        }
+        return Some(Value::Object(row));
+    }
+    if let Some(reading) = metric.usage.as_ref().filter(|reading| reading.valid()) {
+        row.insert("kind".into(), json!("consumption"));
+        row.insert("unit".into(), json!(reading.unit));
+        row.insert("used".into(), json!(reading.used));
+        if let Some(total) = reading.total.filter(|total| *total > 0.0) {
+            row.insert("limit".into(), json!(total));
+            row.insert("remaining".into(), json!((total - reading.used).max(0.0)));
+            row.insert(
+                "utilization".into(),
+                json!((reading.used / total).clamp(0.0, 1.0)),
+            );
+        }
+        if let Some(resets_at) = effective_resets_at(metric) {
+            row.insert("resetsAt".into(), json!(iso(resets_at)));
+        }
+        if let Some(period_ms) = metric.period_ms.filter(|period| *period > 0) {
+            row.insert("windowSeconds".into(), json!(period_ms / 1000));
+        }
+        return Some(Value::Object(row));
+    }
+    let used = metric.used_percent.and_then(finite)?.clamp(0.0, 100.0);
+    row.insert("kind".into(), json!("consumption"));
+    row.insert("unit".into(), json!("percent"));
+    row.insert("used".into(), json!(used));
+    row.insert("limit".into(), json!(100.0));
+    row.insert("remaining".into(), json!((100.0 - used).max(0.0)));
+    row.insert("utilization".into(), json!(used / 100.0));
+    if let Some(resets_at) = effective_resets_at(metric) {
+        row.insert("resetsAt".into(), json!(iso(resets_at)));
+    }
+    if let Some(period_ms) = metric.period_ms.filter(|period| *period > 0) {
+        row.insert("windowSeconds".into(), json!(period_ms / 1000));
+    }
+    Some(Value::Object(row))
+}
+
+/// Stable local contract for Pane and native clients. The card id never
+/// appears raw: providers carry an opaque account key, while the account
+/// label remains the user's local display label. LAN projection projects
+/// from this shape and never exposes this label by default.
+pub fn limits_v2_payload(
+    snapshots: &[Snapshot],
+    generated_at: &str,
+    observed: &std::collections::HashMap<String, i64>,
+) -> Value {
+    let mut providers = Vec::new();
+    let mut errors = Vec::new();
+    for snapshot in snapshots {
+        if snapshot.status != "ok" {
+            errors.push(json!({
+                "providerId": stable_id("provider", &snapshot.id),
+                "providerFamily": crate::provider_catalog::family_of(&snapshot.id),
+                "code": snapshot.status,
+            }));
+            continue;
+        }
+        let at = observed_at(snapshot, observed);
+        let resources: Vec<_> = snapshot
+            .metrics
+            .iter()
+            .filter_map(|metric| resource(snapshot, metric, at))
+            .collect();
+        if resources.is_empty() {
+            continue;
+        }
+        let family = crate::provider_catalog::family_of(&snapshot.id);
+        let product = crate::provider_catalog::provider_definition(&family)
+            .map(|provider| provider.display_name.to_string())
+            .unwrap_or_else(|| family.to_string());
+        let mut provider = Map::new();
+        provider.insert(
+            "providerId".into(),
+            json!(stable_id("provider", &snapshot.id)),
+        );
+        provider.insert("providerFamily".into(), json!(family));
+        provider.insert(
+            "accountKey".into(),
+            json!(stable_id("account", &snapshot.id)),
+        );
+        provider.insert(
+            "accountLabel".into(),
+            json!(crate::text_scrub::sanitize_text(&snapshot.name)),
+        );
+        provider.insert("productName".into(), json!(product));
+        provider.insert("plan".into(), json!(snapshot.plan));
+        if let Some(at) = at {
+            provider.insert("observedAt".into(), json!(iso(at)));
+        }
+        provider.insert(
+            "cacheState".into(),
+            json!(if snapshot.stale {
+                "stale"
+            } else if at.is_some() {
+                "live"
+            } else {
+                "unknown"
+            }),
+        );
+        provider.insert("stale".into(), json!(snapshot.stale));
+        provider.insert("resources".into(), json!(resources));
+        providers.push(Value::Object(provider));
+    }
+    json!({
+        "schema": SCHEMA_V2,
         "generatedAt": generated_at,
         "providers": providers,
         "errors": errors,
@@ -231,5 +412,74 @@ mod tests {
         let text_only = Snapshot::ok("x", "X", None, vec![Metric::text("Note", "hi".into())]);
         let payload = limits_payload(&[text_only], "2026-10-26T00:00:00Z");
         assert!(payload["providers"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn quota_window_keeps_reset_and_period_in_v1_and_v2() {
+        let mut metric = Metric::progress("Monthly", 20.0, None);
+        metric.resets_at = Some(1_790_000_000_000);
+        metric.period_ms = Some(2_592_000_000);
+        metric.quota = Some(crate::usage_units::QuotaReading {
+            unit: "usd".into(),
+            used: 20.0,
+            limit: Some(100.0),
+        });
+        let snapshot = Snapshot::ok("codex@a", "Codex", Some("Team".into()), vec![metric]);
+        let observed = std::collections::HashMap::from([("codex@a".into(), 1_789_999_000_000)]);
+        let v1 = limits_payload(std::slice::from_ref(&snapshot), "2026-12-05T00:00:00Z");
+        let v2 = limits_v2_payload(
+            &[snapshot],
+            "2026-12-05T00:00:00Z",
+            &observed,
+        );
+        let old = &v1["providers"]["codex@a"]["resources"]["Monthly"];
+        assert_eq!(old["windowSeconds"], 2_592_000);
+        assert_eq!(old["resetsAt"], "2026-09-21T14:13:20Z");
+        let row = &v2["providers"][0];
+        assert_eq!(row["providerFamily"], "codex");
+        assert_eq!(row["plan"], "Team");
+        assert_eq!(row["cacheState"], "live");
+        assert_eq!(row["observedAt"], "2026-09-21T13:56:40Z");
+        assert!(row["accountKey"].as_str().unwrap().starts_with("account_"));
+        assert!(row["resources"][0]["resourceId"].as_str().unwrap().starts_with("res_"));
+        assert_eq!(row["resources"][0]["windowSeconds"], 2_592_000);
+        assert_eq!(row["resources"][0]["estimated"], false);
+    }
+
+    #[test]
+    fn v2_keeps_unknown_observation_and_cache_time_apart() {
+        let snapshot = Snapshot::ok(
+            "codex",
+            "Codex",
+            Some("Plus".into()),
+            vec![Metric::progress("Weekly", 30.0, None)],
+        );
+        let payload = limits_v2_payload(
+            &[snapshot],
+            "2026-12-05T00:00:00Z",
+            &std::collections::HashMap::new(),
+        );
+        let row = &payload["providers"][0];
+        assert_eq!(payload["generatedAt"], "2026-12-05T00:00:00Z");
+        assert!(row.get("observedAt").is_none());
+        assert_eq!(row["cacheState"], "unknown");
+    }
+
+    #[test]
+    fn v2_ids_stay_stable_and_do_not_embed_card_ids() {
+        let snap = Snapshot::ok(
+            "onenewapi@private-key-hash",
+            "Site",
+            None,
+            vec![Metric::progress("Usage", 1.0, None)],
+        );
+        let payload = limits_v2_payload(
+            std::slice::from_ref(&snap),
+            "2026-12-05T00:00:00Z",
+            &std::collections::HashMap::new(),
+        );
+        let text = payload.to_string();
+        assert!(!text.contains("private-key-hash"));
+        assert_eq!(payload["providers"][0]["resources"].as_array().unwrap().len(), 1);
     }
 }
