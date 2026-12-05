@@ -1,5 +1,9 @@
-export interface RoutingCursor { pid: number; seq: number }
+export interface RoutingCursor { pid: number; seq: number; metadata_rev?: string; catalog_at?: number }
 export interface RoutingGroup { id: string; name: string }
+export interface RoutingConfiguration {
+  groups: (RoutingGroup & { members: string[]; dynamic: boolean })[];
+  picks: Record<string, string[]>;
+}
 export interface RoutingQuota {
   used: number | null;
   amount: number | null;
@@ -9,12 +13,13 @@ export interface RoutingQuota {
   window: string | null;
   reset: string | null;
 }
-export const routeStates = ["responding", "waiting", "fallback", "cooldown", "failed", "responded", "idle"] as const;
+export const routeStates = ["responding", "waiting", "fallback", "cooldown", "failed", "responded", "canceled", "unknownState", "idle"] as const;
 export interface RoutingAccount {
   id: string;
   provider: string;
   plan: string | null;
   model: string;
+  served_model?: string | null;
   effort: string | null;
   state: typeof routeStates[number];
   exhausted: boolean;
@@ -26,11 +31,12 @@ export interface RoutingTrace {
   observed: string;
   agent: string;
   session: string | null;
+  session_title?: string | null;
   group: RoutingGroup | null;
   accounts: RoutingAccount[];
 }
 export type RoutingRead =
-  | { status: "ready"; cursor: RoutingCursor; reset: boolean; ids: number[] | null; routes: RoutingTrace[]; groups: RoutingGroup[] | null }
+  | { status: "ready"; cursor: RoutingCursor; reset: boolean; ids: number[] | null; routes: RoutingTrace[]; groups: RoutingGroup[] | null; configuration?: RoutingConfiguration | null }
   | { status: "missing" | "stopped" | "unreachable" | "unsupported" | "hidden" };
 
 export function mergeRouting(
@@ -55,4 +61,43 @@ export function routingGroups(routes: Iterable<RoutingTrace>, harness: string) {
     groups.get(id)!.routes.push(route);
   }
   return groups.values();
+}
+
+export type RoutingRow = { account: RoutingAccount; route: RoutingTrace };
+
+export function activeRoute(account: RoutingAccount): boolean {
+  return account.state === "waiting" || account.state === "responding";
+}
+
+export function providerRoutingRows(routes: RoutingTrace[]) {
+  const providers = new Map<string, { live: RoutingRow[]; history: Map<string, RoutingRow> }>();
+  for (const route of [...routes].sort((left, right) => right.seq - left.seq)) {
+    const visited = new Set<string>();
+    for (const account of route.accounts) {
+      const key = JSON.stringify([account.provider, account.id, account.model]);
+      if (visited.has(key)) continue;
+      visited.add(key);
+      if (!providers.has(account.provider)) providers.set(account.provider, { live: [], history: new Map() });
+      const rows = providers.get(account.provider)!;
+      if (activeRoute(account)) rows.live.push({ account, route });
+      else {
+        const row = rows.history.get(key);
+        if (!row || row.account.state === "idle" && account.state !== "idle") rows.history.set(key, { account, route });
+      }
+    }
+  }
+  return [...providers].map(([provider, rows]) => {
+    const liveKeys = new Set(rows.live.map(({ account }) => JSON.stringify([provider, account.id, account.model])));
+    const history = [...rows.history].filter(([key]) => !liveKeys.has(key)).map(([, row]) => row);
+    return { provider, live: rows.live, history };
+  });
+}
+
+export function routingConnection(from: { x: number; y: number }, to: { x: number; y: number }): string {
+  const middle = from.x + (to.x - from.x) / 2;
+  return `M ${from.x} ${from.y} C ${middle} ${from.y}, ${middle} ${to.y}, ${to.x} ${to.y}`;
+}
+
+export function reconciledCatalog(previous: RoutingGroup[], reset: boolean, groups: RoutingGroup[] | null): RoutingGroup[] {
+  return groups ?? (reset ? [] : previous);
 }

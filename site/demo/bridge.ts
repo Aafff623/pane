@@ -17,21 +17,25 @@ let keyboardDemoEnabled = false;
 
 function demoRouting(): RoutingRead {
   const team: RoutingAccount = {
-    id: 'fixture-team', provider: 'codex', plan: 'Team', model: 'GPT-6', effort: 'high',
-    state: 'responded', exhausted: false,
+    id: 'a01823fixture', provider: 'codex', plan: 'Team', model: 'GPT-6', effort: 'high',
+    state: 'responding', exhausted: false,
     quota: { used: 56, amount: null, limit: null, balance: null, unit: null, window: 'Weekly', reset: '2026-12-10T12:00:00Z' },
   };
   const enterprise: RoutingAccount = {
-    ...team, id: 'fixture-enterprise', plan: 'Enterprise', state: 'idle',
+    ...team, id: 'e52017fixture', plan: 'Enterprise', state: 'fallback',
     quota: { used: 40, amount: 200, limit: 500, balance: null, unit: 'USD', window: 'Monthly', reset: '2027-01-01T00:00:00Z' },
   };
-  const claude: RoutingAccount = { ...team, id: 'fixture-claude', provider: 'claude', plan: 'Pro', model: 'Sonnet', effort: null, quota: null };
+  const claude: RoutingAccount = { ...team, id: 'fixture-claude', provider: 'claude', plan: 'Pro', model: 'Sonnet', state: 'waiting', effort: null, quota: null };
   const group = { id: 'group/sample-development', name: 'Sample development' };
+  const other = { id: 'group/sample-testing', name: 'Sample testing' };
   return {
-    status: 'ready', cursor: { pid: 1, seq: 2 }, reset: true, ids: [1, 2], groups: [group],
+    status: 'ready', cursor: { pid: 1, seq: 4 }, reset: true, ids: [1, 2, 3, 4], groups: [group, other],
+    configuration: { groups: [{ ...group, members: ['codex/GPT-6', 'claude/Sonnet'], dynamic: false }], picks: { codex: [group.id] } },
     routes: [
-      { id: 2, seq: 2, observed: '2026-12-05T04:30:00Z', agent: 'codex', session: 'sample01', group, accounts: [team, enterprise, claude] },
-      { id: 1, seq: 1, observed: '2026-12-05T04:23:00Z', agent: 'claude', session: 'sample02', group, accounts: [claude] },
+      { id: 4, seq: 4, observed: '2026-12-05T04:30:00Z', agent: 'codex', session: 'sample01', session_title: 'Review a change', group, accounts: [team, enterprise, claude] },
+      { id: 3, seq: 3, observed: '2026-12-05T04:29:00Z', agent: 'codex', session: 'sample02', session_title: 'Check keyboard navigation', group, accounts: [{ ...team, state: 'waiting' }, { ...team, id: 'other-team', state: 'idle' }] },
+      { id: 2, seq: 2, observed: '2026-12-05T04:27:00Z', agent: 'codex', session: 'sample03', group: other, accounts: [{ ...team, state: 'responded' }] },
+      { id: 1, seq: 1, observed: '2026-12-05T04:23:00Z', agent: 'claude', session: 'sample04', group, accounts: [claude] },
     ],
   };
 }
@@ -330,7 +334,7 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
     }
     case 'fetch_spend_daily': result = daily; break;
     case 'read_magpie_routing': result = args.cursor
-      ? { status: 'ready', cursor: args.cursor, reset: false, ids: [1, 2], routes: [], groups: null }
+      ? { ...demoRouting(), cursor: args.cursor, reset: false, routes: [], groups: null }
       : demoRouting(); break;
     case 'fetch_modeldial_quota': result = {
       demo: true, published: '2026-12-04',

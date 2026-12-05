@@ -1,8 +1,11 @@
-use reqwest::{redirect::Policy, Client, StatusCode};
 use rand_core::{OsRng, RngCore};
+use reqwest::{redirect::Policy, Client, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::LazyLock, time::Duration};
+
+#[path = "magpie_routing_metadata.rs"]
+mod metadata;
 
 const TRACE: &str = "/v1/magpie/trace";
 const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -22,16 +25,19 @@ static ALIAS_SALT: LazyLock<[u8; 32]> = LazyLock::new(|| {
     salt
 });
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Cursor {
     pid: u32,
     seq: u64,
+    metadata_rev: String,
+    catalog_at: i64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Location {
     port: u16,
     pid: u32,
+    executable: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -43,6 +49,7 @@ pub(crate) enum Read {
         ids: Option<Vec<u64>>,
         routes: Vec<Route>,
         groups: Option<Vec<Group>>,
+        configuration: Option<metadata::Configuration>,
     },
     Missing,
     Stopped,
@@ -73,6 +80,7 @@ struct TraceRoute {
     seq: u64,
     time: String,
     agent: String,
+    model: Option<String>,
     session: Option<String>,
     group: Option<TraceGroup>,
     #[serde(default)]
@@ -83,6 +91,11 @@ struct TraceRoute {
     tries: Vec<Attempt>,
     #[serde(default)]
     done: bool,
+    #[serde(default)]
+    canceled: bool,
+    status: Option<u16>,
+    #[serde(default, deserialize_with = "error_kind")]
+    error: ErrorKind,
 }
 
 #[derive(Deserialize)]
@@ -110,7 +123,6 @@ struct Seat {
     unit: Option<String>,
     used_window: Option<String>,
     used_renews: Option<String>,
-    restarts: Option<String>,
     rest: Option<serde::de::IgnoredAny>,
 }
 
@@ -119,6 +131,7 @@ struct Seat {
 struct Attempt {
     id: String,
     model: Option<String>,
+    served: Option<String>,
     effort: Option<String>,
     #[serde(default)]
     done: bool,
@@ -126,8 +139,53 @@ struct Attempt {
     ttft: Option<u64>,
     first_text: Option<u64>,
     first_reasoning: Option<u64>,
+    #[serde(default, deserialize_with = "error_kind")]
+    error: ErrorKind,
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum ErrorKind {
+    #[default]
+    None,
+    Canceled,
+    Other,
+}
+
+fn error_kind<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ErrorKind, D::Error> {
+    Ok(match Option::<String>::deserialize(input)?.as_deref() {
+        None | Some("") => ErrorKind::None,
+        Some("the agent canceled the request") => ErrorKind::Canceled,
+        Some(_) => ErrorKind::Other,
+    })
+}
+
+#[derive(Deserialize)]
+struct ActivitySnapshot {
+    cursor: String,
+    routes: Vec<Activity>,
+}
+
+#[derive(Deserialize)]
+struct Activity {
+    id: String,
+    agent: String,
+    attempt: usize,
+    phase: String,
+}
+
+impl ActivitySnapshot {
+    fn responding(&self, route: &TraceRoute) -> bool {
+        self.cursor
+            .split_once(':')
+            .is_some_and(|(epoch, seq)| !epoch.is_empty() && seq.parse::<u64>().is_ok())
+            && self.routes.iter().any(|row| {
+                u64::from_str_radix(&row.id, 36).ok() == Some(route.id)
+                    && row.agent == route.agent
+                    && row.attempt == route.tries.len()
+                    && row.phase == "responding"
+            })
+    }
+}
 #[derive(Deserialize)]
 struct Models {
     #[serde(default)]
@@ -153,6 +211,7 @@ pub(crate) struct Route {
     observed: String,
     agent: String,
     session: Option<String>,
+    session_title: Option<String>,
     group: Option<Group>,
     accounts: Vec<Account>,
 }
@@ -163,6 +222,7 @@ struct Account {
     provider: String,
     plan: Option<String>,
     model: String,
+    served_model: Option<String>,
     effort: Option<String>,
     state: &'static str,
     exhausted: bool,
@@ -181,7 +241,11 @@ struct Quota {
 }
 
 fn display(value: &str) -> String {
-    value.chars().filter(|ch| !ch.is_control()).take(140).collect()
+    value
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(140)
+        .collect()
 }
 
 fn alias(value: &str) -> String {
@@ -191,84 +255,235 @@ fn alias(value: &str) -> String {
     format!("{:x}", digest.finalize())[..16].to_string()
 }
 
-fn project(route: TraceRoute) -> Route {
-    let accounts = route.order.into_iter().chain(route.left).map(|seat| {
-        let attempt = route.tries.iter().rev().find(|attempt| attempt.id == seat.id);
-        let state = match attempt {
-            Some(attempt) if attempt.done => {
-                if attempt.status.is_some_and(|code| (200..300).contains(&code)) {
-                    "responded"
-                } else if !route.done || route.tries.last().is_some_and(|last| last.id != seat.id) {
-                    "fallback"
-                } else {
-                    "failed"
-                }
+fn project(
+    route: TraceRoute,
+    activity: Option<&ActivitySnapshot>,
+    titles: &metadata::Titles,
+) -> Route {
+    let responding = !route.done && activity.is_some_and(|feed| feed.responding(&route));
+    let candidates: Vec<_> = route.order.iter().chain(&route.left).collect();
+    let matched: Vec<_> = route
+        .tries
+        .iter()
+        .map(|attempt| {
+            let mut found = candidates.iter().copied().filter(|seat| {
+                seat.id == attempt.id
+                    && attempt
+                        .model
+                        .as_deref()
+                        .filter(|model| !model.is_empty())
+                        .is_none_or(|model| model == seat.model)
+            });
+            let first = found.next()?;
+            found.next().is_none().then_some(first)
+        })
+        .collect();
+    let mut accounts: Vec<_> = candidates
+        .iter()
+        .map(|seat| {
+            let selected = matched.iter().rposition(|candidate| {
+                candidate.is_some_and(|candidate| {
+                    candidate.id == seat.id
+                        && candidate.model == seat.model
+                        && candidate.provider == seat.provider
+                })
+            });
+            let attempt = selected.map(|index| &route.tries[index]);
+            let state = selected
+                .map(|index| attempt_state(&route, index, responding))
+                .unwrap_or_else(|| {
+                    if seat.rest.is_some() {
+                        "cooldown"
+                    } else {
+                        "idle"
+                    }
+                });
+            Account {
+                id: alias(&seat.id),
+                provider: display(&seat.provider),
+                plan: seat.plan.as_deref().map(display),
+                model: display(&seat.model),
+                served_model: attempt
+                    .and_then(|attempt| attempt.served.as_deref())
+                    .filter(|model| !model.is_empty() && *model != seat.model)
+                    .map(display),
+                effort: attempt
+                    .and_then(|attempt| attempt.effort.as_deref())
+                    .or(seat.fixed.as_deref())
+                    .map(display),
+                state,
+                exhausted: seat.known && seat.used.is_some_and(|value| value >= 100.0)
+                    || seat.balance.is_some_and(|value| value <= 0.0),
+                quota: (seat.known || seat.balance.is_some()).then(|| Quota {
+                    used: seat.used,
+                    amount: seat.amount,
+                    limit: seat.limit,
+                    balance: seat.balance,
+                    unit: seat.unit.as_deref().map(display),
+                    window: seat.used_window.as_deref().map(display),
+                    reset: seat.used_renews.clone(),
+                }),
             }
-            Some(_) if route.done => "idle",
-            Some(attempt) if [attempt.ttft, attempt.first_text, attempt.first_reasoning].into_iter().flatten().any(|time| time > 0) => "responding",
-            Some(_) => "waiting",
-            None if seat.rest.is_some() || seat.restarts.is_some() => "cooldown",
-            None => "idle",
-        };
-        Account {
-            id: alias(&seat.id),
-            provider: display(&seat.provider),
-            plan: seat.plan.as_deref().map(display),
-            model: display(attempt.and_then(|attempt| attempt.model.as_deref()).unwrap_or(&seat.model)),
-            effort: attempt.and_then(|attempt| attempt.effort.as_deref()).or(seat.fixed.as_deref()).map(display),
-            state,
-            exhausted: seat.known && seat.used.is_some_and(|value| value >= 100.0)
-                || seat.balance.is_some_and(|value| value <= 0.0),
-            quota: (seat.known || seat.balance.is_some()).then(|| Quota {
-                used: seat.used,
-                amount: seat.amount,
-                limit: seat.limit,
-                balance: seat.balance,
-                unit: seat.unit.as_deref().map(display),
-                window: seat.used_window.as_deref().map(display),
-                reset: seat.used_renews,
-            }),
+        })
+        .collect();
+    for (index, attempt) in route.tries.iter().enumerate() {
+        if matched[index].is_some() {
+            continue;
         }
-    }).collect();
+        accounts.push(Account {
+            id: alias(&attempt.id),
+            provider: String::new(),
+            plan: None,
+            model: attempt.model.as_deref().map(display).unwrap_or_default(),
+            served_model: attempt
+                .served
+                .as_deref()
+                .filter(|model| !model.is_empty())
+                .map(display),
+            effort: attempt.effort.as_deref().map(display),
+            state: attempt_state(&route, index, responding),
+            exhausted: false,
+            quota: None,
+        });
+    }
+    if route.tries.is_empty() {
+        let state = if route.canceled
+            || route.status == Some(499) && route.error == ErrorKind::Canceled
+        {
+            "canceled"
+        } else if !route.done {
+            "waiting"
+        } else if route.error != ErrorKind::None || route.status.is_some_and(|code| code >= 400) {
+            "failed"
+        } else {
+            "unknownState"
+        };
+        accounts.push(Account {
+            id: alias(&format!("unassigned:{}", route.id)),
+            provider: String::new(),
+            plan: None,
+            model: route.model.as_deref().map(display).unwrap_or_default(),
+            served_model: None,
+            effort: None,
+            state,
+            exhausted: false,
+            quota: None,
+        });
+    }
+    let session_title = (route.agent == "codex")
+        .then(|| {
+            route
+                .session
+                .as_deref()
+                .and_then(|session| titles.get(session))
+                .map(|title| display(title))
+        })
+        .flatten();
     Route {
         id: route.id,
         seq: route.seq,
         observed: route.time,
         agent: display(&route.agent),
-        session: route.session.filter(|id| !id.is_empty()).as_deref().map(alias),
+        session: route
+            .session
+            .filter(|id| !id.is_empty())
+            .as_deref()
+            .map(alias),
+        session_title,
         group: route.group.map(|group| Group {
-            id: group.scoped.filter(|id| !id.is_empty()).unwrap_or_else(|| format!("group/{}", group.id)),
+            id: group
+                .scoped
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| format!("group/{}", group.id)),
             name: display(&group.name),
         }),
         accounts,
     }
 }
 
+fn attempt_state(route: &TraceRoute, index: usize, responding: bool) -> &'static str {
+    let attempt = &route.tries[index];
+    let last = index + 1 == route.tries.len();
+    let terminal = last && route.done;
+    if terminal
+        && (route.canceled || route.status == Some(499) && route.error == ErrorKind::Canceled)
+        || attempt.status == Some(499) && attempt.error == ErrorKind::Canceled
+    {
+        return "canceled";
+    }
+    if attempt.done || terminal {
+        let failure = attempt.error != ErrorKind::None
+            || attempt.status.is_some_and(|code| code >= 400)
+            || terminal
+                && (route.error != ErrorKind::None || route.status.is_some_and(|code| code >= 400));
+        if failure || !last {
+            return if terminal { "failed" } else { "fallback" };
+        }
+        return if terminal
+            && route
+                .status
+                .or(attempt.status)
+                .is_some_and(|code| (200..300).contains(&code))
+        {
+            "responded"
+        } else {
+            "unknownState"
+        };
+    }
+    if route.done {
+        return "unknownState";
+    }
+    if last
+        && (responding
+            || [attempt.ttft, attempt.first_text, attempt.first_reasoning]
+                .into_iter()
+                .flatten()
+                .any(|time| time > 0))
+    {
+        return "responding";
+    }
+    "waiting"
+}
 async fn get<T: DeserializeOwned>(port: u16, path: &str) -> Result<T, Read> {
-    let mut response = CLIENT.get(format!("http://127.0.0.1:{port}{path}"))
-        .send().await.map_err(|_| Read::Unreachable)?;
-    if matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+    let mut response = CLIENT
+        .get(format!("http://127.0.0.1:{port}{path}"))
+        .send()
+        .await
+        .map_err(|_| Read::Unreachable)?;
+    if matches!(
+        response.status(),
+        StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ) {
         return Err(Read::Unsupported);
     }
-    if !response.status().is_success() || response.content_length().is_some_and(|len| len > MAX_BODY as u64) {
+    if !response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|len| len > MAX_BODY as u64)
+    {
         return Err(Read::Unreachable);
     }
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| Read::Unreachable)? {
-        if data.len() + chunk.len() > MAX_BODY { return Err(Read::Unreachable); }
+        if data.len() + chunk.len() > MAX_BODY {
+            return Err(Read::Unreachable);
+        }
         data.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&data).map_err(|_| Read::Unsupported)
 }
 
 fn installed() -> bool {
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| dirs::home_dir().map(|home| home.join(".config")));
     config.is_some_and(|path| path.join("magpie").join("settings.json").is_file())
         || std::env::var_os("PATH").is_some_and(|path| {
             std::env::split_paths(&path).any(|path| {
-                ["magpie", "magpie.exe", "magpie-windows-amd64.exe"].iter().any(|exe| path.join(exe).is_file())
+                ["magpie", "magpie.exe", "magpie-windows-amd64.exe"]
+                    .iter()
+                    .any(|exe| path.join(exe).is_file())
             })
         })
 }
@@ -278,14 +493,27 @@ async fn discover() -> Result<Location, Read> {
         let pids = crate::platform::list_processes(&["magpie", "Magpie"]);
         let listeners = (!pids.is_empty()).then(crate::platform::listening_loopback_ports);
         (pids, listeners.unwrap_or_default())
-    }).await.map_err(|_| Read::Unreachable)?;
+    })
+    .await
+    .map_err(|_| Read::Unreachable)?;
     if pids.is_empty() {
-        return Err(if installed() { Read::Stopped } else { Read::Missing });
+        return Err(if installed() {
+            Read::Stopped
+        } else {
+            Read::Missing
+        });
     }
     for process in pids {
         for &port in listeners.get(&process.pid).into_iter().flatten() {
-            if get::<Gateway>(port, "/").await.is_ok_and(|gateway| gateway.name == "magpie" && gateway.pid == process.pid) {
-                return Ok(Location { port, pid: process.pid });
+            if get::<Gateway>(port, "/")
+                .await
+                .is_ok_and(|gateway| gateway.name == "magpie" && gateway.pid == process.pid)
+            {
+                return Ok(Location {
+                    port,
+                    pid: process.pid,
+                    executable: process.executable.clone(),
+                });
             }
         }
     }
@@ -294,33 +522,97 @@ async fn discover() -> Result<Location, Read> {
 
 async fn poll(prior: Option<Cursor>) -> Result<Read, Read> {
     let mut cached = LOCATION.lock().await;
-    let location = match (*cached, prior) {
-        (Some(location), Some(cursor)) if location.pid == cursor.pid => location,
+    let location = match (&*cached, prior.as_ref()) {
+        (Some(location), Some(cursor)) if location.pid == cursor.pid => location.clone(),
         _ => discover().await?,
     };
-    *cached = Some(location);
+    *cached = Some(location.clone());
     drop(cached);
-    let after = prior.filter(|cursor| cursor.pid == location.pid).map_or(0, |cursor| cursor.seq);
+    let executable = location.executable;
+    let port = location.port;
+    let local = tokio::task::spawn_blocking(move || metadata::read(executable.as_deref(), port))
+        .await
+        .map_err(|_| Read::Unreachable)?;
+    let after = prior
+        .as_ref()
+        .filter(|cursor| cursor.pid == location.pid && cursor.metadata_rev == local.revision)
+        .map_or(0, |cursor| cursor.seq);
     let trace = get::<Trace>(location.port, &format!("{TRACE}?after={after}")).await?;
-    if trace.object != "trace" || trace.pid == 0 { return Err(Read::Unsupported); }
-    if trace.pid != location.pid { return Err(Read::Unreachable); }
+    if trace.object != "trace" || trace.pid == 0 {
+        return Err(Read::Unsupported);
+    }
+    if trace.pid != location.pid {
+        return Err(Read::Unreachable);
+    }
     let reset = after == 0 || trace.seq < after || (trace.ids.is_none() && trace.seq != after);
-    let trace = if reset && after > 0 { get::<Trace>(location.port, TRACE).await? } else { trace };
-    if trace.object != "trace" || trace.pid != location.pid { return Err(Read::Unreachable); }
-    let groups = if reset {
-        get::<Models>(location.port, "/v1/models").await.ok().map(|models| {
-            models.data.into_iter().filter_map(|model| {
-                model.id.strip_prefix("group/")?;
-                Some(Group { id: display(&model.id), name: display(model.display_name.as_deref().unwrap_or(&model.id)) })
-            }).collect()
-        })
-    } else { None };
+    let trace = if reset && after > 0 {
+        get::<Trace>(location.port, TRACE).await?
+    } else {
+        trace
+    };
+    if trace.object != "trace" || trace.pid != location.pid {
+        return Err(Read::Unreachable);
+    }
+    let activity = if trace
+        .routes
+        .iter()
+        .any(|route| !route.done && !route.tries.is_empty())
+    {
+        let snapshot = get::<ActivitySnapshot>(location.port, "/v1/magpie/route-events/snapshot")
+            .await
+            .ok();
+        if !get::<Gateway>(location.port, "/")
+            .await
+            .is_ok_and(|gateway| gateway.name == "magpie" && gateway.pid == location.pid)
+        {
+            return Err(Read::Unreachable);
+        }
+        snapshot
+    } else {
+        None
+    };
+    let now = chrono::Utc::now().timestamp();
+    let catalog_at = prior.as_ref().map_or(0, |cursor| cursor.catalog_at);
+    let refresh_catalog = reset || !(0..30).contains(&(now.saturating_sub(catalog_at)));
+    let groups = if refresh_catalog {
+        Some(
+            get::<Models>(location.port, "/v1/models")
+                .await
+                .ok()
+                .map(|models| {
+                    models
+                        .data
+                        .into_iter()
+                        .filter_map(|model| {
+                            model.id.strip_prefix("group/")?;
+                            Some(Group {
+                                id: display(&model.id),
+                                name: display(model.display_name.as_deref().unwrap_or(&model.id)),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )
+    } else {
+        None
+    };
     Ok(Read::Ready {
-        cursor: Cursor { seq: trace.seq, pid: location.pid },
+        cursor: Cursor {
+            seq: trace.seq,
+            pid: location.pid,
+            metadata_rev: local.revision,
+            catalog_at: if refresh_catalog { now } else { catalog_at },
+        },
         reset,
         ids: trace.ids,
-        routes: trace.routes.into_iter().map(project).collect(),
+        routes: trace
+            .routes
+            .into_iter()
+            .map(|route| project(route, activity.as_ref(), &local.titles))
+            .collect(),
         groups,
+        configuration: local.configuration,
     })
 }
 
@@ -349,22 +641,122 @@ mod tests {
                 {"id":"second","done":true,"status":200,"effort":"high"}
             ]
         })).unwrap();
-        let output = serde_json::to_value(project(route)).unwrap();
+        let output = serde_json::to_value(project(route, None, &Default::default())).unwrap();
         let text = output.to_string();
-        assert!(!text.contains("synthetic-sensitive") && !text.contains("example.invalid") && !text.contains("prompt"));
+        assert!(
+            !text.contains("synthetic-sensitive")
+                && !text.contains("example.invalid")
+                && !text.contains("prompt")
+        );
         assert_eq!(output["group"]["id"], "office/group/test");
         assert_eq!(output["accounts"][0]["state"], "fallback");
-        assert_eq!(output["accounts"][0]["quota"]["limit"].as_f64(), Some(500.0));
+        assert_eq!(
+            output["accounts"][0]["quota"]["limit"].as_f64(),
+            Some(500.0)
+        );
         assert_eq!(output["accounts"][1]["state"], "responded");
         assert!(output["accounts"][1]["quota"].is_null());
+    }
+
+    #[test]
+    fn same_seat_fallback_preserves_each_models_quota_and_served_alias() {
+        let fixture = serde_json::json!({
+            "id": 37, "seq": 4, "time": "2026-12-05T04:00:00Z", "agent": "codex", "session":"local",
+            "done":true, "status":200, "order":[
+                {"id":"same","provider":"test","model":"first","known":true,"used":90},
+                {"id":"same","provider":"test","model":"second","known":true,"used":10}
+            ], "tries":[{"id":"same","model":"first","done":true,"status":429},
+                       {"id":"same","model":"second","served":"actual","done":true,"status":200}]
+        });
+        let titles = metadata::Titles::from([("local".into(), "Synthetic title".into())]);
+        let row = project(
+            serde_json::from_value(fixture.clone()).unwrap(),
+            None,
+            &titles,
+        );
+        assert_eq!(row.session_title.as_deref(), Some("Synthetic title"));
+        assert_eq!(row.accounts[0].state, "fallback");
+        assert_eq!(row.accounts[0].quota.as_ref().unwrap().used, Some(90.0));
+        assert_eq!(row.accounts[1].state, "responded");
+        assert_eq!(row.accounts[1].served_model.as_deref(), Some("actual"));
+        assert_eq!(row.accounts[1].quota.as_ref().unwrap().used, Some(10.0));
+
+        let mut ambiguous = fixture;
+        ambiguous["tries"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("model");
+        let row = project(serde_json::from_value(ambiguous).unwrap(), None, &titles);
+        assert_eq!(row.accounts[1].state, "idle");
+        assert!(row.accounts[2].provider.is_empty());
+        assert!(row.accounts[2].quota.is_none());
+    }
+
+    #[test]
+    fn first_content_only_affects_exact_active_attempt_and_terminal_states_win() {
+        let mut fixture = serde_json::json!({
+            "id":37, "seq":4, "time":"2026-12-05T04:00:00Z", "agent":"codex", "contentAt":99,
+            "order":[{"id":"a","provider":"test","model":"m","restarts":"2026-12-06T00:00:00Z"},
+                     {"id":"b","provider":"test","model":"m","rest":{}}],
+            "tries":[{"id":"a","model":"m","status":200}]
+        });
+        let activity: ActivitySnapshot = serde_json::from_value(serde_json::json!({
+            "cursor":"fixture:2","routes":[{"id":"11","agent":"codex","attempt":1,"phase":"responding"}]
+        })).unwrap();
+        let titles = Default::default();
+        let state = |fixture, activity| {
+            project(serde_json::from_value(fixture).unwrap(), activity, &titles)
+        };
+        assert_eq!(state(fixture.clone(), None).accounts[0].state, "waiting");
+        let row = state(fixture.clone(), Some(&activity));
+        assert_eq!(row.accounts[0].state, "responding");
+        assert_eq!(row.accounts[1].state, "cooldown");
+        fixture["id"] = 38.into();
+        assert_eq!(
+            state(fixture.clone(), Some(&activity)).accounts[0].state,
+            "waiting"
+        );
+        fixture["done"] = true.into();
+        fixture["tries"][0]["done"] = true.into();
+        fixture["status"] = 200.into();
+        assert_eq!(state(fixture.clone(), None).accounts[0].state, "responded");
+        fixture["tries"][0]["error"] = "private upstream error".into();
+        let failed = state(fixture.clone(), None);
+        assert_eq!(failed.accounts[0].state, "failed");
+        assert!(!serde_json::to_string(&failed)
+            .unwrap()
+            .contains("private upstream error"));
+        fixture["canceled"] = true.into();
+        assert_eq!(state(fixture.clone(), None).accounts[0].state, "canceled");
+        fixture["tries"] = serde_json::json!([]);
+        let before_assignment = state(fixture, None);
+        assert_eq!(before_assignment.accounts[0].state, "idle");
+        assert_eq!(before_assignment.accounts[2].state, "canceled");
     }
 
     #[tokio::test]
     #[ignore = "requires a running local Magpie"]
     async fn reads_installed_magpie() {
-        let Read::Ready { cursor, routes, .. } = read(None).await else { panic!("Magpie trace unavailable") };
-        let agents = routes.iter().map(|route| route.agent.as_str()).collect::<std::collections::BTreeSet<_>>();
-        println!("Observed {} requests across {} harnesses", routes.len(), agents.len());
+        let Read::Ready {
+            cursor,
+            routes,
+            configuration,
+            ..
+        } = read(None).await
+        else {
+            panic!("Magpie trace unavailable")
+        };
+        let agents = routes
+            .iter()
+            .map(|route| route.agent.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        let titled = routes
+            .iter()
+            .filter(|route| route.session_title.is_some())
+            .count();
+        println!("Observed {} requests across {} harnesses, {} title matches, {} configured groups, {} configured harnesses",
+            routes.len(), agents.len(), titled, configuration.as_ref().map_or(0, |value| value.groups.len()),
+            configuration.as_ref().map_or(0, |value| value.picks.len()));
         assert!(matches!(read(Some(cursor)).await, Read::Ready { .. }));
     }
 }

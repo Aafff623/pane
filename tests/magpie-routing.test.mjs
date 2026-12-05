@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mergeRouting, routingGroups } from "../src/magpieRouting.ts";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+import { mergeRouting, routingGroups, providerRoutingRows, reconciledCatalog, routingConnection } from "../src/magpieRouting.ts";
 
 const route = (id, seq, agent, group, session) => ({ id, seq, agent, group, session, accounts: [], observed: "" });
 const group = { id: "group/normal", name: "Normal" };
@@ -28,4 +31,64 @@ test("same group groups concurrent sibling sessions while independent harnesses 
   const codex = [...routingGroups(rows, "codex")];
   assert.deepEqual(codex.map((entry) => entry.routes.map((item) => item.id)), [[5], [4], [2, 1]]);
   assert.deepEqual([...routingGroups(rows, "claude")].flatMap((entry) => entry.routes.map((item) => item.id)), [3]);
+});
+
+test("live requests stay separate while idle and historical sessions collapse by account and model", () => {
+  const account = (id, state, model = "m") => ({ id, state, model, provider: "codex", plan: "Team" });
+  const history = { ...route(1, 1, "codex", group, "first"), accounts: [account("a", "responded"), account("b", "idle")] };
+  const recent = { ...route(2, 2, "codex", group, "second"), accounts: [account("a", "idle"), account("b", "failed"), account("b", "responded", "m2")] };
+  const firstLive = { ...route(3, 3, "codex", group, "same"), accounts: [account("a", "waiting")] };
+  const secondLive = { ...route(4, 4, "codex", group, "same"), accounts: [account("a", "responding")] };
+  const [provider] = providerRoutingRows([history, recent, firstLive, secondLive]);
+  assert.deepEqual(provider.live.map(({ route }) => route.id), [4, 3]);
+  assert.deepEqual(provider.history.map(({ account }) => [account.id, account.model, account.state]), [["b", "m", "failed"], ["b", "m2", "responded"]]);
+});
+
+test("catalog retains unchanged results, clears empty or invalid updates and discards previous process on reset", () => {
+  assert.deepEqual(reconciledCatalog([group], false, null), [group]);
+  assert.deepEqual(reconciledCatalog([group], false, []), []);
+  assert.deepEqual(reconciledCatalog([group], true, null), []);
+  const next = { id: "group/new", name: "New" };
+  assert.deepEqual(reconciledCatalog([group], true, [next]), [next]);
+});
+
+test("connections converge from the same Harness and end at each measured group", () => {
+  assert.equal(routingConnection({ x: 90, y: 15 }, { x: 120, y: 25 }), "M 90 15 C 105 15, 105 25, 120 25");
+  assert.equal(routingConnection({ x: 90, y: 15 }, { x: 120, y: 400 }), "M 90 15 C 105 15, 105 400, 120 400");
+});
+
+test("hiding cancels scheduled polls, rejects in-flight results, and resumes from a full snapshot", async () => {
+  const source = readFileSync(new URL("../src/ui/magpieRoutingPanel.ts", import.meta.url), "utf8")
+    .replace(/^import .*;\r?\n/gm, "").replace("export function ", "function ");
+  const timers = new Map();
+  const inflight = [];
+  const document = { hidden: false, activeElement: null };
+  const context = vm.createContext({
+    document, ResizeObserver: class { disconnect() {} },
+    t: (key) => key, routingGroups, mergeRouting, reconciledCatalog,
+    invoke: (_command, { cursor }) => new Promise((resolve) => inflight.push({ cursor, resolve })),
+    setTimeout: (callback) => { const token = Symbol(); timers.set(token, callback); return token; },
+    clearTimeout: (token) => timers.delete(token),
+  });
+  const panel = vm.runInContext(`${ts.transpile(source)}\ncreateMagpieRoutingPanel()`, context);
+  const host = {
+    dataset: {}, innerHTML: "", contains: () => false, querySelector: () => null, querySelectorAll: () => [],
+    addEventListener() {}, toggleAttribute() {},
+  };
+  const tick = () => new Promise(setImmediate);
+  panel.sync(host);
+  assert.equal(inflight.length, 1);
+  panel.visibility(true);
+  inflight.shift().resolve({ status: "missing" });
+  await tick();
+  assert.equal(timers.size, 0);
+  assert.match(host.innerHTML, /routing.loading/);
+  panel.visibility(false);
+  assert.equal(inflight[0].cursor, null);
+  inflight.shift().resolve(update([], [], true));
+  await tick();
+  assert.equal(timers.size, 1);
+  assert.match(host.innerHTML, /routing.empty/);
+  panel.sync(null);
+  assert.equal(timers.size, 0);
 });
