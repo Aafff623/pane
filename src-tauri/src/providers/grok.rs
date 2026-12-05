@@ -639,6 +639,7 @@ fn metrics_from_tokens(tokens: Vec<ResetToken>) -> Vec<Metric> {
             usage: None,
             daily_usage: None,
             quota: None,
+            unlimited_quota_unit: None,
             pace: None,
         })
         .collect()

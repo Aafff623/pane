@@ -175,6 +175,7 @@ fn metrics_from(spec: &ApiKeySpec, doc: &Value) -> Result<Vec<Metric>, String> {
         if spec.family == "deepl" && limit >= 1_000_000_000_000.0 {
             return Ok(vec![Metric::text(spec.label, format!("{used} characters used"))
                 .with_usage(spec.unit, used, None)
+                .with_unlimited_quota(spec.unit)
                 .with_reset(reset, period)]);
         }
         let percent = if limit > 0.0 { (used / limit) * 100.0 } else { 100.0 };

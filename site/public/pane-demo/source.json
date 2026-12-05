@@ -140,11 +140,11 @@
     "src/credentialPolicy.ts": "46120e3b6fdaf3d06f2dfa29e18add664b95e85b8226c4a74840df679e036d0c",
     "src/fontOnboarding.ts": "0d33710665d69d85c3afde70665331d73c053b6561275ea47afe4e5cb6544027",
     "src/fontPacks.ts": "ee1fc37b7923fa6d68b731739f52595c8655c53cb2a8412d193ab52d24daa01b",
-    "src/i18n.ts": "2235bf58ae4503db9e002a44ab15dd704e2bf9ed85d924bc51301414166c5b19",
+    "src/i18n.ts": "5a9c20b124779fb3e739a732bb33c850939628f7faf2870b9af4d191d0d39b80",
     "src/inkEffects.ts": "5344d46ecf31720a7b23b22872de5d3304c6382883740e278683854c03bde193",
     "src/keyAvailability.ts": "075240b3eed6b1e5a6ad04dff0122c7426a8c78117ee3bde5c912a9b67d6e48f",
     "src/liquidGlass.ts": "4ef28b1933a47f7d1941c8792fb72e83305dcfdd2db8cdcfcd55da4c413a8869",
-    "src/main.ts": "8ea9fe9de59d82240d372f93bcb3c6d0e41450a32084ff47363bcacc512a09f5",
+    "src/main.ts": "f13baff46563eddabfdee6b8eae2bb997380fd9f81b71229cd21c6e05d1b1c80",
     "src/modeldialQuota.ts": "815a01cd3d1c712b7ad8dc8c69dc324be343db5e7da4baf41099ba189dd53672",
     "src/onboardingState.ts": "fefb3586d3a51da530ae097f6ceec6719d6ee7efc24ba8697775ce2a5828302b",
     "src/oneNewApiCards.ts": "a61d1f7325cef94e18a3e4408434f8fd568f84e27c7854a9098d4476627ce09c",
@@ -163,6 +163,8 @@
     "src/settings/controls.ts": "2de1f3da74a4fa7a0cc285f73be505ab69b1d5f6ab6302c508082aad7912fdd4",
     "src/settings/fontPicker.ts": "8bfcbc01dc2c061012edeef22281d9903b4d8db05ef7cff86366c3a78a9db7fe",
     "src/settings/item.ts": "742896ef282e9332e9e30b8ba2556142553d0b967e042d8e26523cfba4ade7c0",
+    "src/settings/lanShare.css": "20d4749027ea77bfc60a60c8f8d5865775f2bd0508efd312b9592f932694e2e3",
+    "src/settings/lanShare.ts": "01da0d421faf659ca5f737f66fd4195ff4900f0c58fa611eb03047baf3f202c0",
     "src/settings/modeldial.ts": "c9070a54dee3eb684dd85d5a15d4e8b4b149fa116f02e6b8f4fb882dd07171b7",
     "src/settings/search.ts": "211bf5a98bc0ca6503002f9555ddb697ac52766801db9bbbe07632d658ac0c80",
     "src/settings/section.ts": "b401056faf884c091f0274c325572abe188397dcdcfaaa00a40c4aa5f979595b",
@@ -194,6 +196,6 @@
     "src/wallpaper.ts": "c74c49486afa106e064a0a4de991b61fe89f9607a6d404394973e34ebffddc59",
     "site/demo/bridge.ts": "24f8056d2bf05affeb004555de36eb0db3919b6dc766f0db645482fdcb6ddb5d",
     "site/scripts/build-demo.mjs": "1610a329d284df57d1df523b95dd7d253cbfdb5994ac2ee832df247aafcc1ae1",
-    "site/scripts/demo-sources.mjs": "77318a2b2bdbf371ce88ac4195c1da1c7eb723ddae36766f56628ef30e341a03"
+    "site/scripts/demo-sources.mjs": "ff92afbb77ed2d6be25f5dcefa7232417e0db1f440b570ff73326ccb24dba462"
   }
 }
