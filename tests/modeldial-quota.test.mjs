@@ -6,7 +6,7 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("../src/modeldialQuota.ts", import.meta.url), "utf8");
 const compiled = ts.transpile(source, { module: ts.ModuleKind.ESNext });
-const { modelDialEnterpriseRemaining, modelDialRemaining, modelDialOptions, modelDialWindowId, remainingWorkspaceUsd, supportsModelDial } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialRemaining, modelDialOptions, modelDialWindowId, supportsModelDial } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const hour = 3_600_000;
 const reference = {
   published: "2026-11-25",
@@ -87,13 +87,13 @@ test("unknown tiers can bind a matching window without mixing providers or quota
 test("the card uses the ModelDial interval for a Team account at 33% remaining", () => {
   const main = ts.createSourceFile("main.ts", readFileSync(new URL("../src/main.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
   const functions = main.statements
-    .filter((node) => ts.isFunctionDeclaration(node) && ["enterpriseWorkspaceUsd", "isModelDialQuotaMetric", "windowTokenEstimate", "fmtTokens", "fmtMoney"].includes(node.name?.text))
+    .filter((node) => ts.isFunctionDeclaration(node) && ["windowTokenEstimate", "fmtTokens", "fmtMoney"].includes(node.name?.text))
     .map((node) => node.getText(main)).join("\n");
   const context = vm.createContext({
     modelDialRemaining,
     modelDialEnterpriseRemaining,
-    remainingWorkspaceUsd,
-    WORKSPACE_SPENDING_LIMIT: "Workspace spending limit",
+    enterpriseWorkspaceUsd,
+    isModelDialQuotaMetric,
     modelDialWindowId,
     supportsModelDial,
     providerFamily: () => "codex",

@@ -18,7 +18,15 @@ export interface QuotaAmount {
   limit?: number | null;
 }
 
-export function remainingWorkspaceUsd(quota: QuotaAmount | null | undefined): number | null {
+export const WORKSPACE_SPENDING_LIMIT = "Workspace spending limit";
+
+export function enterpriseWorkspaceUsd(
+  family: string,
+  plan: string | null | undefined,
+  metric: { label: string; quota?: QuotaAmount | null },
+): number | null {
+  if (family !== "codex" || plan?.toLowerCase() !== "enterprise" || metric.label !== WORKSPACE_SPENDING_LIMIT) return null;
+  const quota = metric.quota;
   if (!quota || quota.unit.toLowerCase() !== "usd" || typeof quota.limit !== "number"
     || !Number.isFinite(quota.limit) || quota.limit <= 0 || !Number.isFinite(quota.used) || quota.used < 0) return null;
   return Math.max(0, quota.limit - quota.used);
@@ -67,6 +75,16 @@ export function modelDialOptions(reference: ModelDialQuotaReference, family: str
 export function modelDialWindowId(label: string, period: number | null): string | null {
   const window = referenceWindow(period);
   return window ? `${window}|${label}` : null;
+}
+
+export function isModelDialQuotaMetric(
+  family: string,
+  metric: { kind: string; label: string; period_ms: number | null; used_percent: number | null; usage?: { unit: string } | null },
+): boolean {
+  if (metric.kind !== "progress" || metric.used_percent === null || !referenceWindow(metric.period_ms)) return false;
+  if (metric.usage && !["percent", "requests", "credits"].includes(metric.usage.unit)) return false;
+  if (family === "antigravity" && /^Claude/i.test(metric.label)) return false;
+  return !/\b(spend|budget|balance|search|extra|bonus)\b/i.test(metric.label);
 }
 
 export function modelDialPlan(family: string, reportedPlan: string | null | undefined) {

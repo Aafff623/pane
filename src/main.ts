@@ -16,7 +16,7 @@ import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding }
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
 import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
-import { modelDialEnterpriseRemaining, modelDialOptions, modelDialRemaining, modelDialWindowId, remainingWorkspaceUsd, supportsModelDial, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
+import { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialOptions, modelDialRemaining, modelDialWindowId, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
 import { modelDialDiagnostics, mountModelDialStats } from "./settings/modeldial";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
 import { MECHANISMS } from "./providerMechanisms";
@@ -944,7 +944,6 @@ const SPEND_KEYS: [string, SpendTab][] = [
   ["Last 30 Days", "last30"],
 ];
 const TREND_KEY = "Usage Trend";
-const WORKSPACE_SPENDING_LIMIT = "Workspace spending limit";
 const DIVIDER = "__ondemand__";
 
 const STALE_MS = 60 * 1000;
@@ -2635,18 +2634,6 @@ function usageHeatTone(used: number): "" | "warn" | "low" {
   if (used >= 90) return "low";
   if (used >= 50) return "warn";
   return "";
-}
-
-function isModelDialQuotaMetric(family: string, metric: Metric): boolean {
-  if (metric.kind !== "progress" || metric.used_percent === null || !modelDialWindowId(metric.label, metric.period_ms)) return false;
-  if (metric.usage && !["percent", "requests", "credits"].includes(metric.usage.unit)) return false;
-  if (family === "antigravity" && /^Claude/i.test(metric.label)) return false;
-  return !/\b(spend|budget|balance|search|extra|bonus)\b/i.test(metric.label);
-}
-
-function enterpriseWorkspaceUsd(family: string, plan: string | null | undefined, metric: Metric): number | null {
-  return family === "codex" && plan?.toLowerCase() === "enterprise" && metric.label === WORKSPACE_SPENDING_LIMIT
-    ? remainingWorkspaceUsd(metric.quota) : null;
 }
 
 function windowTokenEstimate(
