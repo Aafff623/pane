@@ -110,6 +110,8 @@ pub struct Metric {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<crate::usage_units::QuotaReading>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlimited_quota_unit: Option<crate::usage_units::UsageUnit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pace: Option<crate::pace::Pace>,
 }
 
@@ -133,6 +135,7 @@ impl Metric {
             usage: None,
             daily_usage: None,
             quota: None,
+            unlimited_quota_unit: None,
             pace: None,
         }
     }
@@ -151,8 +154,14 @@ impl Metric {
             usage: None,
             daily_usage: None,
             quota: None,
+            unlimited_quota_unit: None,
             pace: None,
         }
+    }
+
+    pub fn with_unlimited_quota(mut self, unit: crate::usage_units::UsageUnit) -> Self {
+        self.unlimited_quota_unit = Some(unit);
+        self
     }
 
     pub fn with_reset(mut self, resets_at: Option<i64>, period_ms: Option<i64>) -> Self {
@@ -201,6 +210,10 @@ pub struct Snapshot {
     pub error: Option<String>,
     pub metrics: Vec<Metric>,
     pub stale: bool,
+    /// Wall-clock time of the vendor read that produced these numbers.
+    /// `None` means the resource cannot prove when it was observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<i64>,
     /// True when this snapshot came from the boot-time disk cache
     /// (cached_usage): the frontend renders a neutral "cached · refreshing"
     /// chip instead of the failure-driven ⚠ — a warm start is not a fault.
@@ -242,6 +255,7 @@ impl Snapshot {
             error: None,
             metrics,
             stale: false,
+            observed_at: None,
             boot_cache: false,
             warning: None,
             dashboard_url: None,
@@ -262,6 +276,7 @@ impl Snapshot {
             error: Some(hint.into()),
             metrics: vec![],
             stale: false,
+            observed_at: None,
             boot_cache: false,
             warning: None,
             dashboard_url: None,
@@ -282,6 +297,7 @@ impl Snapshot {
             error: Some(message),
             metrics: vec![],
             stale: false,
+            observed_at: None,
             boot_cache: false,
             warning: None,
             dashboard_url: None,
@@ -317,6 +333,7 @@ impl Snapshot {
             error: Some(hint.into()),
             metrics,
             stale: false,
+            observed_at: None,
             boot_cache: false,
             warning: None,
             dashboard_url: None,
@@ -334,6 +351,21 @@ impl Snapshot {
     pub fn with_limited(mut self, kind: &str) -> Self {
         self.limited = Some(kind.to_string());
         self
+    }
+
+    pub fn with_observed_at(mut self, observed_at: Option<i64>) -> Self {
+        self.observed_at = observed_at.filter(|value| *value > 0);
+        self
+    }
+}
+
+/// Stamp a fresh read with its observation time. Cached snapshots keep the
+/// timestamp they were originally read at and must never be restamped.
+pub(crate) fn stamp_observations(snapshots: &mut [Snapshot], now_ms: i64) {
+    for snapshot in snapshots {
+        if snapshot.status == "ok" && snapshot.observed_at.is_none() {
+            snapshot.observed_at = Some(now_ms);
+        }
     }
 }
 

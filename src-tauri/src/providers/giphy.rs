@@ -93,8 +93,12 @@ pub async fn snapshot() -> Snapshot {
     // for the 30-minute stats TTL.
     if snap.status == "ok" {
         if let Some(token) = token {
+            let mut reading = snap.clone();
+            if reading.observed_at.is_none() {
+                reading.observed_at = Some(chrono::Utc::now().timestamp_millis());
+            }
             *cache().lock().unwrap_or_else(|e| e.into_inner()) =
-                Some((token, Instant::now(), snap.clone()));
+                Some((token, Instant::now(), reading));
         }
     }
     snap

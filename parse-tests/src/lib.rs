@@ -3,6 +3,10 @@
 //! the app ships, so an assertion that passes here is an assertion about
 //! production code.
 
+pub(crate) fn snapshot_observation_times() -> std::collections::HashMap<String, i64> {
+    std::collections::HashMap::new()
+}
+
 #[path = "../../src-tauri/src/account_index.rs"]
 pub mod account_index;
 
