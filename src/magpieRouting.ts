@@ -94,6 +94,35 @@ export function providerRoutingRows(routes: RoutingTrace[]) {
   });
 }
 
+export function routingAccountRows(routes: RoutingTrace[]) {
+  const latest = routes.reduce((seq, route) => Math.max(seq, route.seq), -1);
+  const activeRequests = new Set(routes.filter((route) => route.accounts.some(activeRoute)).map((route) => route.id));
+  const accounts = new Map<string, { rows: RoutingRow[]; live: RoutingRow[]; paths: RoutingRow[] }>();
+  for (const provider of providerRoutingRows(routes)) {
+    for (const reading of [...provider.live, ...provider.history]) {
+      const { account, route } = reading;
+      const key = JSON.stringify([account.provider, account.id]);
+      const entry = accounts.get(key) ?? { rows: [], live: [], paths: [] };
+      accounts.set(key, entry);
+      entry.rows.push(reading);
+      if (activeRoute(account)) entry.live.push(reading);
+      if (activeRoute(account) || activeRequests.has(route.id) || route.seq === latest) entry.paths.push(reading);
+    }
+  }
+  return [...accounts].map(([key, entry]) => ({ key, ...entry }));
+}
+
+export function routingSessions(rows: RoutingRow[]) {
+  const sessions = new Map<string, RoutingRow[]>();
+  for (const row of rows) {
+    const key = row.route.session ? `session:${row.route.session}` : `request:${row.route.id}`;
+    const requests = sessions.get(key) ?? [];
+    sessions.set(key, requests);
+    requests.push(row);
+  }
+  return sessions.values();
+}
+
 export function routingConnection(from: { x: number; y: number }, to: { x: number; y: number }): string {
   const middle = from.x + (to.x - from.x) / 2;
   return `M ${from.x} ${from.y} C ${middle} ${from.y}, ${middle} ${to.y}, ${to.x} ${to.y}`;

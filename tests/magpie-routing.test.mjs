@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { mergeRouting, routingGroups, providerRoutingRows, reconciledCatalog, routingConnection, routingAgents, configurationEvidence } from "../src/magpieRouting.ts";
+import { mergeRouting, routingGroups, providerRoutingRows, routingAccountRows, routingSessions, reconciledCatalog, routingConnection, routingAgents, configurationEvidence } from "../src/magpieRouting.ts";
 
 const route = (id, seq, agent, group, session) => ({ id, seq, agent, group, session, accounts: [], observed: "" });
 const group = { id: "group/normal", name: "Normal" };
@@ -42,6 +42,26 @@ test("live requests stay separate while idle and historical sessions collapse by
   const [provider] = providerRoutingRows([history, recent, firstLive, secondLive]);
   assert.deepEqual(provider.live.map(({ route }) => route.id), [4, 3]);
   assert.deepEqual(provider.history.map(({ account }) => [account.id, account.model, account.state]), [["b", "m", "failed"], ["b", "m2", "responded"]]);
+});
+
+test("account rows group by provider and account while keeping concurrent request states and session identity", () => {
+  const account = (provider, state) => ({ id: "shared", provider, state, model: "model" });
+  const request = (id, session, ...accounts) => ({
+    ...route(id, id, "codex", group, session), accounts, session_title: "Same title",
+  });
+  const rows = routingAccountRows([
+    request(1, "older", account("other", "failed")),
+    request(2, "first", account("codex", "waiting")),
+    request(3, "first", account("codex", "responding"), account("claude", "fallback")),
+    request(4, "second", account("codex", "waiting")),
+    request(5, null, account("codex", "waiting")),
+    request(6, null, account("codex", "responding")),
+  ]);
+  const codex = rows.find(({ rows: readings }) => readings[0].account.provider === "codex");
+  assert.equal(rows.length, 3);
+  assert.deepEqual([...routingSessions(codex.live)].map((requests) => requests.map(({ route }) => route.id)), [[6], [5], [4], [3, 2]]);
+  assert.deepEqual(rows.find((entry) => entry.rows[0].account.provider === "claude").paths.map(({ account }) => account.state), ["fallback"]);
+  assert.deepEqual(rows.find((entry) => entry.rows[0].account.provider === "other").paths, []);
 });
 
 test("catalog retains unchanged results, clears empty or invalid updates and discards previous process on reset", () => {
