@@ -6,7 +6,7 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("../src/modeldialQuota.ts", import.meta.url), "utf8");
 const compiled = ts.transpile(source, { module: ts.ModuleKind.ESNext });
-const { isModelDialQuotaMetric, modelDialReferenceFresh, modelDialRemaining, modelDialOptions, modelDialWindowId, supportsModelDial } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { isModelDialQuotaMetric, modelDialQuotaOutcome, modelDialReferenceFresh, modelDialRemaining, modelDialOptions, modelDialWindowId, quotaRange, supportsModelDial } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const hour = 3_600_000;
 const reference = {
   published: "2026-11-25",
@@ -56,10 +56,30 @@ test("unknown high bounds stay open and stale references are rejected", () => {
   };
   assert.equal(modelDialRemaining(openHigh, "codex", 168 * hour, 50, "Plus").highKnown, false);
   const lastFresh = Date.parse("2026-11-25T00:00:00Z");
-  assert.equal(modelDialReferenceFresh(openHigh, lastFresh + 45 * 86_400_000), true);
-  assert.equal(modelDialReferenceFresh(openHigh, lastFresh + 45 * 86_400_000 + 1), false);
+  assert.equal(modelDialReferenceFresh(openHigh, Date.parse("2027-01-09T00:00:00Z")), true);
+  assert.equal(modelDialReferenceFresh(openHigh, Date.parse("2027-01-10T00:00:00Z")), false);
   assert.equal(modelDialReferenceFresh({ ...openHigh, published: "2026-12-31" }, lastFresh), false);
   assert.equal(modelDialReferenceFresh(null, lastFresh), false);
+});
+
+test("quota ranges keep open and exhausted bounds honest", () => {
+  const format = (value) => `${value}`;
+  assert.equal(quotaRange({ low: 60, high: 120, high_known: true }, format), "60–120");
+  assert.equal(quotaRange({ low: 60, high: 120, high_known: false }, format), "60+");
+  assert.equal(quotaRange({ low: 60, high: 60, high_known: true }, format), "60");
+  assert.equal(quotaRange({ low: 0, high: 0, high_known: false }, format), "0");
+});
+
+test("a successful quota load followed by a rejection clears the previous reference", () => {
+  const now = Date.parse("2026-12-05T12:00:00Z");
+  const loaded = modelDialQuotaOutcome({ status: "fulfilled", value: reference }, now);
+  assert.equal(loaded.clear, false);
+  assert.equal(loaded.reference, reference);
+  const rejected = modelDialQuotaOutcome({ status: "rejected" }, now);
+  assert.equal(rejected.clear, true);
+  assert.equal(rejected.reference, null);
+  const stale = modelDialQuotaOutcome({ status: "fulfilled", value: { ...reference, published: "2025-01-01" } }, now);
+  assert.equal(stale.clear, true);
 });
 
 test("options expose only exact provider windows for an explicit binding", () => {
@@ -87,8 +107,9 @@ test("the card keeps exact, third-party and local readings visibly separate", ()
     .filter((node) => ts.isFunctionDeclaration(node) && ["windowTokenEstimate", "fmtTokens", "fmtMoney"].includes(node.name?.text))
     .map((node) => node.getText(main)).join("\n");
   const context = vm.createContext({
-    modelDialReferenceFresh,
+    modelDialReferenceFresh: (value, now = Date.parse("2026-12-05T12:00:00Z")) => modelDialReferenceFresh(value, now),
     modelDialRemaining,
+    quotaRange,
     isModelDialQuotaMetric,
     modelDialWindowId,
     supportsModelDial,
@@ -130,10 +151,14 @@ test("the card keeps exact, third-party and local readings visibly separate", ()
 
 test("stale references clear every display path and bindings stay removable offline", () => {
   const settings = readFileSync(new URL("../src/settings/modeldial.ts", import.meta.url), "utf8");
-  assert.match(settings, /if \(!loaded \|\| !modelDialReferenceFresh\(loaded\)\) \{[\s\S]*?quotas\.body\.innerHTML = "";/);
+  assert.match(settings, /modelDialQuotaOutcome\(result\)/);
+  assert.match(settings, /if \(next\.clear\) \{[\s\S]*?quotas\.body\.innerHTML = "";/);
   assert.match(settings, /if \(!reference \|\| !modelDialReferenceFresh\(reference\)\) \{[\s\S]*?quotas\.body\.innerHTML = "";/);
   const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
   assert.match(main, /const options = reference \? modelDialOptions\(reference, family, metric\.period_ms\) : \[\];/);
   assert.match(main, /save\.disabled = rendered\.size === 0;/);
+  assert.match(main, /hasSavedReference \|\| shownSnapshot\?\.metrics\.some/);
+  assert.match(main, /data-modeldial-clear/);
+  assert.match(main, /modeldial\.crossPlanSelected/);
   assert.doesNotMatch(main, /spend\.windowLocalSource|spend\.windowEstimateTip/);
 });

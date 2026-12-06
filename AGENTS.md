@@ -189,4 +189,4 @@ Before adding or changing any provider quota/capacity estimate:
 4. Do not infer account capacity from local spend unless the same account, pool and window are proven and the trend is measured. Without that evidence, show unknown.
 5. Add a fixture or regression test for the measurement unit, unknown values, stale/failed source, and the user-visible provenance label.
 
-The current audit is [`docs/provider-truth-audit-2026-12-05.md`](docs/provider-truth-audit-2026-12-05.md). Every family also needs an entry in [`docs/provider-evidence.json`](docs/provider-evidence.json); `tests/provider-evidence.test.mjs` fails when a new family is added without evidence. Prefer `未知` over a precise number without evidence.
+The current audit is [`docs/provider-truth-audit-2026-12-05.md`](docs/provider-truth-audit-2026-12-05.md). Every family also needs an entry in [`docs/provider-evidence.json`](docs/provider-evidence.json) with its real adapter function, test state and contract hash; `tests/provider-evidence.test.mjs` fails when a new family, auth channel, endpoint, unit or window changes without updated evidence. Prefer `未知` over a precise number without evidence.

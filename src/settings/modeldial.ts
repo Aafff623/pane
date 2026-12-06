@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { localeTag, t } from "../i18n";
-import { modelDialReferenceFresh, type ModelDialQuotaReference } from "../modeldialQuota";
+import { modelDialQuotaOutcome, modelDialReferenceFresh, quotaRange, type ModelDialQuotaReference } from "../modeldialQuota";
 
 const links = {
   subscriptions: "https://modeldial.com/subscriptions",
@@ -140,13 +140,17 @@ export function mountModelDialStats(
   let reference: ModelDialQuotaReference | null = null;
   let quotaPlan = "";
   const quotas = panel("modeldial.quotas", links.subscriptions, "modeldial.source", async () => {
-    const loaded = await invoke<ModelDialQuotaReference | null>("fetch_modeldial_quota");
-    if (!loaded || !modelDialReferenceFresh(loaded)) {
+    const result = await invoke<ModelDialQuotaReference | null>("fetch_modeldial_quota").then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      () => ({ status: "rejected" as const }),
+    );
+    const next = modelDialQuotaOutcome(result);
+    if (next.clear) {
       reference = null;
       quotas.body.innerHTML = "";
       throw new Error("ModelDial quotas unavailable");
     }
-    reference = loaded;
+    reference = next.reference;
     renderQuotas();
   });
   function renderQuotas() {
@@ -165,7 +169,7 @@ export function mountModelDialStats(
     ] as const;
     quotas.body.innerHTML = `<label class="modeldial-choice"><span>${escape(t("modeldial.plan"))}</span>
       <select>${plans.map((plan) => `<option${plan === quotaPlan ? " selected" : ""}>${escape(plan)}</option>`).join("")}</select></label>
-      <dl class="modeldial-readings">${readings.map(([key, amount]) => `<div><dt>${escape(t(key))}</dt><dd>${amount ? `≈ ${escape(tokens(amount.low))}${amount.low === amount.high ? "" : `–${escape(tokens(amount.high))}`} Token · ${escape(t("modeldial.samples", { n: amount.samples }))}` : "—"}</dd></div>`).join("")}</dl>
+      <dl class="modeldial-readings">${readings.map(([key, amount]) => `<div><dt>${escape(t(key))}</dt><dd>${amount ? `≈ ${escape(quotaRange(amount, tokens))} Token · ${escape(t("modeldial.samples", { n: amount.samples }))}` : "—"}</dd></div>`).join("")}</dl>
       <p class="modeldial-meta">${escape(reference.demo ? t("modeldial.demo") : t("modeldial.quotaNote", { date: reference.published }))}</p>`;
     const select = quotas.body.querySelector("select")!;
     select.addEventListener("change", () => {

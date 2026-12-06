@@ -81,7 +81,7 @@ fn add_bounds(bounds: &mut Option<Bounds>, low: Option<f64>, high: Option<f64>) 
         Some(previous) => Bounds {
             low: previous.low.min(low),
             high: previous.high.max(high),
-            high_known: previous.high_known || high_known,
+            high_known: previous.high_known && high_known,
             samples: previous.samples.saturating_add(1),
         },
         None => Bounds { low, high, high_known, samples: 1 },
@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(reference.plans["Plus"].weekly.expect("week").samples, 2);
         assert_eq!(reference.plans["Plus"].weekly.expect("week").low, 60.0);
         assert_eq!(reference.plans["Plus"].weekly.expect("week").high, 120.0);
-        assert!(reference.plans["Plus"].weekly.expect("week").high_known);
+        assert!(!reference.plans["Plus"].weekly.expect("week").high_known);
         assert!(!reference.plans["Plus"].five_hour.expect("five hour").high_known);
         assert_eq!(reference.plans["Plus"].five_hour.expect("five hour").high, 20.0);
         assert!(reference.plans["Pro 100"].five_hour.is_none());
@@ -322,6 +322,15 @@ mod tests {
         let argon = &reference.plans["Antigravity · AI Pro · Argon"];
         assert_eq!(argon.weekly.expect("week").low, 100.0);
         assert!(argon.five_hour.is_none());
+    }
+
+    #[test]
+    fn reports_a_closed_upper_bound_only_when_every_record_has_one() {
+        let script = r#"JSON.parse('[{"provider":"openai","plan":"Plus","model_en":"GPT-6 Sol","kind":"estimate","token_basis":"scenario","record_status":"current","archive":false,"conflict":false,"weekly_tokens":60,"weekly_tokens_high":80},{"provider":"openai","plan":"Plus","model_en":"GPT-6.1 Terra","kind":"estimate","token_basis":"scenario","record_status":"current","archive":false,"conflict":false,"weekly_tokens":100,"weekly_tokens_high":120}]')"#;
+        let reference = parse_reference(script, "2026-11-25", "2026-12-05T00:00:00Z").expect("dataset");
+        let weekly = reference.plans["Plus"].weekly.expect("week");
+        assert!(weekly.high_known);
+        assert_eq!(weekly.high, 120.0);
     }
 
     #[test]

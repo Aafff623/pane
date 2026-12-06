@@ -92,7 +92,7 @@ Refs [#127](https://github.com/Aafff623/pane/issues/127).
 
 下表按当前 `provider_catalog.rs` 的 79 个额度 family，以及 `src/providerCatalog.ts` 中仅用于本地花费的 `mcode` 生成。等级表示本轮能证实的通道类别；未列的旧接口细节以 [`provider-api-verification.md`](provider-api-verification.md) 和 [`providers.md`](providers.md) 为准。
 
-机器可维护的逐 family 索引在 [`provider-evidence.json`](provider-evidence.json)，记录读取入口、凭据类型、单位、窗口来源、来源等级、核验状态、推算策略和更新日期。`tests/provider-evidence.test.mjs` 会在新增或改动 Provider 时检查索引完整性；新增 family 没有证据会直接失败。
+机器可维护的逐 family 索引在 [`provider-evidence.json`](provider-evidence.json)，记录读取入口、凭据类型（可多通道）、单位、窗口来源、来源等级、核验状态、推算策略和更新日期。每条证据还固定到真实 adapter 文件与函数、测试文件（或明确 `unverified`）和额度契约哈希；`tests/provider-evidence.test.mjs` 会在新增 Provider、遗漏 adapter/test、认证口径矛盾或 endpoint/单位/窗口发生变化却未更新证据时失败。
 
 | Family | Provider | 通道 | 等级 | 本轮可证实内容 | 容量估算 |
 | --- | --- | --- | --- | --- | --- |
