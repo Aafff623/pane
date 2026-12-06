@@ -597,7 +597,6 @@ fn route(method: &tiny_http::Method, url: &str) -> (u16, String) {
                     crate::limits::limits_v2_payload(
                         &snaps,
                         &now_iso(),
-                        &crate::snapshot_observation_times(),
                     )
                     .to_string(),
                 )
@@ -615,7 +614,6 @@ fn route(method: &tiny_http::Method, url: &str) -> (u16, String) {
                         crate::limits::limits_v2_payload(
                             &selected,
                             &now_iso(),
-                            &crate::snapshot_observation_times(),
                         )
                         .to_string(),
                     )
@@ -821,6 +819,46 @@ mod tests {
         assert!(v2["providers"].is_array());
         assert!(v2_body.contains("account_"));
         assert!(!v2_body.contains("onenewapi@abc"));
+    }
+
+    #[test]
+    fn v2_observation_time_comes_from_the_published_snapshot() {
+        use chrono::TimeZone;
+        let first = Snapshot::ok(
+            "codex",
+            "Codex",
+            Some("Plus".into()),
+            vec![Metric::progress("Weekly", 20.0, None)],
+        )
+        .with_observed_at(Some(
+            chrono::Utc
+                .with_ymd_and_hms(2026, 12, 5, 12, 0, 0)
+                .unwrap()
+                .timestamp_millis(),
+        ));
+        publish(&[first]);
+        let (status, body) = route(&tiny_http::Method::Get, "/v2/limits");
+        assert_eq!(status, 200);
+        let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(payload["providers"][0]["observedAt"], "2026-12-05T12:00:00Z");
+
+        let second = Snapshot::ok(
+            "codex",
+            "Codex",
+            Some("Plus".into()),
+            vec![Metric::progress("Weekly", 30.0, None)],
+        )
+        .with_observed_at(Some(
+            chrono::Utc
+                .with_ymd_and_hms(2026, 12, 5, 13, 0, 0)
+                .unwrap()
+                .timestamp_millis(),
+        ));
+        publish(&[second]);
+        let (_, body) = route(&tiny_http::Method::Get, "/v2/limits");
+        let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(payload["providers"][0]["observedAt"], "2026-12-05T13:00:00Z");
+        assert_eq!(payload["providers"][0]["resources"][0]["used"], 30.0);
     }
 
     #[test]

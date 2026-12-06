@@ -66,6 +66,15 @@ fn projection_limits_resources_and_fields_per_grant() {
     let mut invalid = first.clone();
     invalid["providers"][0]["privateUrl"] = json!("https://private.invalid");
     assert!(!protocol::valid_snapshot(&invalid));
+
+    let mut rescoped = inventory();
+    rescoped["providers"][0]["resources"][0]["resourceId"] =
+        json!("res_ffffffffffffffff");
+    assert_eq!(projection::project(&rescoped, &grant)["providers"], json!([]));
+
+    let mut unshareable = inventory();
+    unshareable["providers"][0]["resources"][0]["shareable"] = json!(false);
+    assert_eq!(projection::project(&unshareable, &grant)["providers"], json!([]));
 }
 
 #[test]

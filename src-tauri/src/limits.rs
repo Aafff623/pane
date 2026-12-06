@@ -152,23 +152,12 @@ pub(crate) fn stable_id(prefix: &str, value: &str) -> String {
     format!("{prefix}_{:x}", digest.finalize())[..prefix.len() + 17].to_string()
 }
 
-fn observed_at(
-    snapshot: &Snapshot,
-    observed: &std::collections::HashMap<String, i64>,
-) -> Option<i64> {
-    observed.get(&snapshot.id).copied().filter(|value| *value > 0)
-}
-
 fn resource(
     snapshot: &Snapshot,
     metric: &crate::providers::Metric,
     observed_at: Option<i64>,
 ) -> Option<Value> {
     let mut row = Map::new();
-    row.insert(
-        "resourceId".into(),
-        json!(stable_id("res", &format!("{}\0{}", snapshot.id, metric.label))),
-    );
     row.insert("label".into(), json!(metric.label));
     if let Some(at) = observed_at {
         row.insert("observedAt".into(), json!(iso(at)));
@@ -187,7 +176,7 @@ fn resource(
         if let Some(period_ms) = metric.period_ms.filter(|period| *period > 0) {
             row.insert("windowSeconds".into(), json!(period_ms / 1000));
         }
-        return Some(Value::Object(row));
+        return finish_resource(row, snapshot, metric);
     }
     if let Some(quota) = metric.quota.as_ref().filter(|quota| quota.valid()) {
         row.insert(
@@ -220,7 +209,7 @@ fn resource(
         if let Some(period_ms) = metric.period_ms.filter(|period| *period > 0) {
             row.insert("windowSeconds".into(), json!(period_ms / 1000));
         }
-        return Some(Value::Object(row));
+        return finish_resource(row, snapshot, metric);
     }
     if let Some(reading) = metric.usage.as_ref().filter(|reading| reading.valid()) {
         row.insert("kind".into(), json!("consumption"));
@@ -240,7 +229,7 @@ fn resource(
         if let Some(period_ms) = metric.period_ms.filter(|period| *period > 0) {
             row.insert("windowSeconds".into(), json!(period_ms / 1000));
         }
-        return Some(Value::Object(row));
+        return finish_resource(row, snapshot, metric);
     }
     let used = metric.used_percent.and_then(finite)?.clamp(0.0, 100.0);
     row.insert("kind".into(), json!("consumption"));
@@ -255,6 +244,33 @@ fn resource(
     if let Some(period_ms) = metric.period_ms.filter(|period| *period > 0) {
         row.insert("windowSeconds".into(), json!(period_ms / 1000));
     }
+    finish_resource(row, snapshot, metric)
+}
+
+/// A grant is bound to the pool semantics, not the display label alone.
+/// Unit, window, kind and the structured usage scope all participate, so a
+/// vendor renaming or re-scoping a pool invalidates the old grant instead of
+/// silently exposing a different resource. Values and reset times stay out:
+/// normal consumption and renewals must not change identity.
+fn finish_resource(
+    mut row: Map<String, Value>,
+    snapshot: &Snapshot,
+    metric: &crate::providers::Metric,
+) -> Option<Value> {
+    let kind = row.get("kind")?.as_str()?.to_string();
+    let unit = row.get("unit")?.to_string();
+    let window = row.get("windowSeconds").and_then(Value::as_i64).unwrap_or(0);
+    let scope = metric.usage.as_ref().map(|usage| usage.scope.as_str()).unwrap_or("");
+    let unlimited = row.get("unlimited").and_then(Value::as_bool).unwrap_or(false);
+    let identity = format!(
+        "{}\0{}\0{}\0{}\0{}\0{}",
+        snapshot.id, metric.label, kind, unit, window, scope
+    );
+    row.insert("resourceId".into(), json!(stable_id("res", &identity)));
+    row.insert(
+        "shareable".into(),
+        json!(kind == "balance" || window > 0 || unlimited || !scope.trim().is_empty()),
+    );
     Some(Value::Object(row))
 }
 
@@ -265,7 +281,6 @@ fn resource(
 pub fn limits_v2_payload(
     snapshots: &[Snapshot],
     generated_at: &str,
-    observed: &std::collections::HashMap<String, i64>,
 ) -> Value {
     let mut providers = Vec::new();
     let mut errors = Vec::new();
@@ -278,7 +293,7 @@ pub fn limits_v2_payload(
             }));
             continue;
         }
-        let at = observed_at(snapshot, observed);
+        let at = snapshot.observed_at.filter(|value| *value > 0);
         let mut labels = std::collections::HashMap::new();
         for metric in &snapshot.metrics {
             *labels.entry(metric.label.as_str()).or_insert(0usize) += 1;
@@ -439,11 +454,7 @@ mod tests {
         let unlimited = Metric::text("Extra credits", "Unlimited".into())
             .with_unlimited_quota(crate::usage_units::UsageUnit::Credits);
         let snapshot = Snapshot::ok("codex", "Codex", Some("Plus".into()), vec![unlimited]);
-        let payload = limits_v2_payload(
-            &[snapshot],
-            "2026-12-05T08:00:00Z",
-            &std::collections::HashMap::from([("codex".into(), 1_765_000_000_000)]),
-        );
+        let payload = limits_v2_payload(&[snapshot], "2026-12-05T08:00:00Z");
         let row = &payload["providers"][0]["resources"][0];
         assert_eq!(row["unit"], "credits");
         assert_eq!(row["unlimited"], true);
@@ -462,13 +473,10 @@ mod tests {
             limit: Some(100.0),
         });
         let snapshot = Snapshot::ok("codex@a", "Codex", Some("Team".into()), vec![metric]);
-        let observed = std::collections::HashMap::from([("codex@a".into(), 1_789_999_000_000)]);
+        let mut snapshot = snapshot;
+        snapshot.observed_at = Some(1_789_999_000_000);
         let v1 = limits_payload(std::slice::from_ref(&snapshot), "2026-12-05T00:00:00Z");
-        let v2 = limits_v2_payload(
-            &[snapshot],
-            "2026-12-05T00:00:00Z",
-            &observed,
-        );
+        let v2 = limits_v2_payload(&[snapshot], "2026-12-05T00:00:00Z");
         let old = &v1["providers"]["codex@a"]["resources"]["Monthly"];
         assert_eq!(old["windowSeconds"], 2_592_000);
         assert_eq!(old["resetsAt"], "2026-09-21T14:13:20Z");
@@ -491,11 +499,7 @@ mod tests {
             Some("Plus".into()),
             vec![Metric::progress("Weekly", 30.0, None)],
         );
-        let payload = limits_v2_payload(
-            &[snapshot],
-            "2026-12-05T00:00:00Z",
-            &std::collections::HashMap::new(),
-        );
+        let payload = limits_v2_payload(&[snapshot], "2026-12-05T00:00:00Z");
         let row = &payload["providers"][0];
         assert_eq!(payload["generatedAt"], "2026-12-05T00:00:00Z");
         assert!(row.get("observedAt").is_none());
@@ -510,13 +514,48 @@ mod tests {
             None,
             vec![Metric::progress("Usage", 1.0, None)],
         );
-        let payload = limits_v2_payload(
-            std::slice::from_ref(&snap),
-            "2026-12-05T00:00:00Z",
-            &std::collections::HashMap::new(),
-        );
+        let payload = limits_v2_payload(std::slice::from_ref(&snap), "2026-12-05T00:00:00Z");
         let text = payload.to_string();
         assert!(!text.contains("private-key-hash"));
         assert_eq!(payload["providers"][0]["resources"].as_array().unwrap().len(), 1);
+    }
+
+    fn resource_id(metric: crate::providers::Metric) -> String {
+        let snapshot = Snapshot::ok("codex@a", "Codex", None, vec![metric]);
+        let payload = limits_v2_payload(&[snapshot], "2026-12-05T00:00:00Z");
+        payload["providers"][0]["resources"][0]["resourceId"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn resource_identity_tracks_pool_semantics_but_not_values_or_resets() {
+        let base = Metric::progress("Weekly", 20.0, None)
+            .with_reset(Some(1_790_000_000_000), Some(604_800_000));
+        let original = resource_id(base.clone());
+        let consumed = Metric::progress("Weekly", 80.0, None)
+            .with_reset(Some(1_800_000_000_000), Some(604_800_000));
+        assert_eq!(resource_id(consumed), original, "values and resets are not identity");
+        let other_window = Metric::progress("Weekly", 20.0, None)
+            .with_reset(Some(1_790_000_000_000), Some(86_400_000));
+        assert_ne!(resource_id(other_window), original, "window is identity");
+        let other_unit = Metric::progress("Weekly", 20.0, None)
+            .with_reset(Some(1_790_000_000_000), Some(604_800_000))
+            .with_usage(crate::usage_units::UsageUnit::Tokens, 20.0, Some(100.0));
+        assert_ne!(resource_id(other_unit), original, "unit is identity");
+        let scoped = Metric::progress("Weekly", 20.0, None)
+            .with_reset(Some(1_790_000_000_000), Some(604_800_000))
+            .with_usage(crate::usage_units::UsageUnit::Percent, 20.0, Some(100.0))
+            .with_usage_scope("pool-a".into());
+        let other_scope = Metric::progress("Weekly", 20.0, None)
+            .with_reset(Some(1_790_000_000_000), Some(604_800_000))
+            .with_usage(crate::usage_units::UsageUnit::Percent, 20.0, Some(100.0))
+            .with_usage_scope("pool-b".into());
+        assert_ne!(resource_id(scoped), resource_id(other_scope), "scope is identity");
+        let unknown_pool = Metric::progress("Weekly", 20.0, None);
+        let snapshot = Snapshot::ok("codex@a", "Codex", None, vec![unknown_pool]);
+        let payload = limits_v2_payload(&[snapshot], "2026-12-05T00:00:00Z");
+        assert_eq!(payload["providers"][0]["resources"][0]["shareable"], false);
     }
 }

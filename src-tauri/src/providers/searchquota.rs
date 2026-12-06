@@ -62,7 +62,11 @@ fn remember_ok(id: &str, snap: &Snapshot) {
                 let prefix = format!("{service}:");
                 map.retain(|key, _| !key.starts_with(&prefix));
             }
-            map.insert(id.into(), (Instant::now(), snap.clone()));
+            let mut reading = snap.clone();
+            if reading.observed_at.is_none() {
+                reading.observed_at = Some(chrono::Utc::now().timestamp_millis());
+            }
+            map.insert(id.into(), (Instant::now(), reading));
         }
     }
 }
@@ -721,8 +725,8 @@ async fn brave_fetch_key(key: &str) -> Result<BraveKeyQuota, String> {
 /// Multi-key Brave: every key gets its own 12h probe-cache slot (a
 /// dedicated quota cache, since the payload is numbers, not a Snapshot),
 /// so the snapshot aggregates without re-spending queries on each tick.
-fn brave_quota_cache() -> &'static Mutex<HashMap<String, (Instant, BraveKeyQuota)>> {
-    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, (Instant, BraveKeyQuota)>>> =
+fn brave_quota_cache() -> &'static Mutex<HashMap<String, (Instant, i64, BraveKeyQuota)>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, (Instant, i64, BraveKeyQuota)>>> =
         std::sync::OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -735,20 +739,24 @@ async fn brave_fetch(keys: &[Keyed]) -> Result<Snapshot, String> {
     let mut per_key: Vec<Metric> = Vec::new();
     let mut first_error: Option<String> = None;
     let mut ok_count = 0usize;
+    let mut observed_at: Option<i64> = None;
     for k in keys {
         let slot = credential_slot("brave", &k.key);
         let cached = brave_quota_cache().lock().ok().and_then(|m| {
             m.get(&slot)
-                .and_then(|(at, q)| cached_brave_quota(q, at.elapsed()))
+                .and_then(|(at, observed, q)| {
+                    cached_brave_quota(q, at.elapsed()).map(|quota| (quota, *observed))
+                })
         });
-        let quota = match cached {
-            Some(q) => q,
+        let (quota, observed) = match cached {
+            Some(cached) => cached,
             None => match brave_fetch_key(&k.key).await {
                 Ok(q) => {
+                    let now = chrono::Utc::now().timestamp_millis();
                     if let Ok(mut m) = brave_quota_cache().lock() {
-                        m.insert(slot, (Instant::now(), q.clone()));
+                        m.insert(slot, (Instant::now(), now, q.clone()));
                     }
-                    q
+                    (q, now)
                 }
                 Err(e) => {
                     per_key.push(Metric::text(&k.label, e.clone()).with_available(false));
@@ -759,6 +767,7 @@ async fn brave_fetch(keys: &[Keyed]) -> Result<Snapshot, String> {
                 }
             },
         };
+        observed_at = Some(observed_at.map_or(observed, |oldest| oldest.min(observed)));
         ok_count += 1;
         if quota.limit == 0.0 {
             unlimited_count += 1;
@@ -801,7 +810,7 @@ async fn brave_fetch(keys: &[Keyed]) -> Result<Snapshot, String> {
     };
     let mut metrics = vec![headline.with_reset(reset, None)];
     metrics.extend(per_key);
-    Ok(Snapshot::ok("brave", "Brave Search", None, metrics))
+    Ok(Snapshot::ok("brave", "Brave Search", None, metrics).with_observed_at(observed_at))
 }
 
 #[cfg(test)]
