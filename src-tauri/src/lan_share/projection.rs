@@ -155,18 +155,8 @@ pub fn inventory() -> Result<Value, String> {
             snapshot
         })
         .collect();
-    let times = published
-        .iter()
-        .map(|entry| {
-            let id = match &entry.identity {
-                Identity::Account(key) => format!("{}\0{key}", entry.snapshot.id),
-                Identity::Relay { identity, .. } => format!("{}\0{identity}", entry.snapshot.id),
-            };
-            (id, entry.observed)
-        })
-        .collect();
     let generated_at = chrono::Utc::now().to_rfc3339();
-    let mut result = limits::limits_v2_payload(&rows, &generated_at, &times);
+    let mut result = limits::limits_v2_payload(&rows, &generated_at);
     if let Some(providers) = result["providers"].as_array_mut() {
         for provider in providers {
             let family = provider["providerFamily"]
@@ -225,6 +215,9 @@ pub fn project(inventory: &Value, grant: &Grant) -> Value {
         };
         let mut resources = Vec::new();
         for resource in provider["resources"].as_array().into_iter().flatten() {
+            if resource["shareable"] == false {
+                continue;
+            }
             let Some(resource_id) = resource["resourceId"].as_str() else {
                 continue;
             };

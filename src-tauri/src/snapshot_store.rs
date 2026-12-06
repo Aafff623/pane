@@ -361,10 +361,16 @@ pub(crate) fn merge_snapshot(
     }
     if snapshot.status == "ok" && !restored_wallet {
         failures.remove(&snapshot.id);
+        let observed_at = snapshot
+            .observed_at
+            .or_else(|| cache.get(&snapshot.id).map(|previous| previous.at))
+            .filter(|value| *value > 0)
+            .unwrap_or(now_ms);
+        snapshot.observed_at = Some(observed_at);
         cache.insert(
             snapshot.id.clone(),
             CachedSnap {
-                at: now_ms,
+                at: observed_at,
                 snap: snapshot.clone(),
             },
         );
@@ -385,6 +391,9 @@ pub(crate) fn merge_snapshot(
             }
         }
         return (true, readings, daily);
+    }
+    if snapshot.status == "ok" && restored_wallet {
+        snapshot.observed_at = None;
     }
     if snapshot.status == "error" {
         let streak = failures.entry(snapshot.id.clone()).or_default();
@@ -491,6 +500,33 @@ mod tests {
     }
 
     #[test]
+    fn a_cache_hit_keeps_the_original_observation_time() {
+        let mut fresh = Snapshot::ok(
+            "searchquota",
+            "Search",
+            None,
+            vec![Metric::progress("Monthly", 10.0, None)],
+        );
+        crate::providers::stamp_observations(std::slice::from_mut(&mut fresh), 12 * 3_600_000);
+        let mut cache = HashMap::new();
+        let mut failures = HashMap::new();
+        merge_snapshot(&mut fresh, &mut cache, &mut failures, 12 * 3_600_000);
+        assert_eq!(cache["searchquota"].at, 12 * 3_600_000);
+
+        let cached_hit = fresh.clone();
+        assert_eq!(cached_hit.observed_at, Some(12 * 3_600_000));
+        merge_snapshot(&mut fresh, &mut cache, &mut failures, 13 * 3_600_000);
+        let mut cached_hit = cached_hit;
+        merge_snapshot(&mut cached_hit, &mut cache, &mut failures, 13 * 3_600_000);
+        assert_eq!(
+            cache["searchquota"].at,
+            12 * 3_600_000,
+            "a cached read must not be restamped"
+        );
+        assert_eq!(cached_hit.observed_at, Some(12 * 3_600_000));
+    }
+
+    #[test]
     fn wallet_fallback_does_not_extend_the_old_balance_lifetime() {
         let mut cache = HashMap::new();
         let mut failures = HashMap::new();
@@ -507,10 +543,12 @@ mod tests {
             None,
             vec![Metric::progress("Session", 20.0, None)],
         );
+        plan.observed_at = Some(STALE_GRACE_MS + 2_000);
         plan.warning = Some("wallet timeout".into());
         assert!(!merge_snapshot(&mut plan, &mut cache, &mut failures, STALE_GRACE_MS + 2_000).0);
         assert_eq!(plan.metrics.len(), 2);
         assert!(plan.stale);
+        assert!(plan.observed_at.is_none(), "mixed fresh and restored rows are unknown");
         assert_eq!(cache["kimi"].at, 1_000);
     }
 

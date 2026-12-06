@@ -196,6 +196,7 @@ pub fn valid_snapshot(snapshot: &serde_json::Value) -> bool {
                                             "available",
                                             "estimated",
                                             "unlimited",
+                                            "shareable",
                                         ],
                                     ) && opaque_id(&resource["resourceId"], "res_")
                                         && resources_seen.insert(resource["resourceId"].as_str())
@@ -225,6 +226,7 @@ pub fn valid_snapshot(snapshot: &serde_json::Value) -> bool {
                                         && resource.get("available").is_none_or(Value::is_boolean)
                                         && resource["estimated"].is_boolean()
                                         && resource.get("unlimited").is_none_or(Value::is_boolean)
+                                        && resource.get("shareable").is_none_or(Value::is_boolean)
                                 })
                         })
                 })

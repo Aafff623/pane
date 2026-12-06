@@ -1378,19 +1378,6 @@ fn last_ok() -> &'static Mutex<HashMap<String, CachedSnap>> {
     })
 }
 
-/// Last successful observation time by stable card id, for the external
-/// limits contract. A request date is never substituted for this value.
-pub(crate) fn snapshot_observation_times() -> HashMap<String, i64> {
-    last_ok()
-        .lock()
-        .map(|map| {
-            map.iter()
-                .map(|(id, entry)| (id.clone(), entry.at))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// The plan (subscription tier) of the last good snapshot for a family —
 /// Codex reports team, Copilot reports Pro (Student), Antigravity reports
 /// Google AI Pro, Grok reports X Premium/SuperGrok. Reads the in-memory
@@ -3046,6 +3033,7 @@ async fn run_usage_fetch_inner_mode(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
+        providers::stamp_observations(&mut all, now_ms);
         if let Ok(mut map) = cache.lock() {
             retain_current_key_accounts(&mut all, &expected_key_identities);
             let mut dirty = false;

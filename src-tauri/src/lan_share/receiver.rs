@@ -72,6 +72,13 @@ fn key(id: &str) -> String {
     crate::secretstore::token_key(&format!("lan-share/receiver/{id}"))
 }
 
+#[derive(Clone, Copy)]
+enum CredentialState {
+    Found,
+    Missing,
+    Unavailable,
+}
+
 #[derive(Default)]
 struct Sources {
     entries: HashMap<String, Source>,
@@ -85,7 +92,21 @@ fn sources() -> &'static Mutex<Sources> {
     SOURCES.get_or_init(|| Mutex::new(load()))
 }
 
+fn credential_state(id: &str) -> CredentialState {
+    match crate::secretstore::get(&key(id)) {
+        crate::secretstore::Secret::Found(value) if protocol::valid_secret(&value) => {
+            CredentialState::Found
+        }
+        crate::secretstore::Secret::Missing => CredentialState::Missing,
+        _ => CredentialState::Unavailable,
+    }
+}
+
 fn load() -> Sources {
+    load_with(credential_state)
+}
+
+fn load_with(credential: impl Fn(&str) -> CredentialState) -> Sources {
     let file = match std::fs::File::open(path()) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Sources::default(),
@@ -98,12 +119,23 @@ fn load() -> Sources {
     };
     let max = (MAX_BYTES + 16_384) * MAX_GRANTS;
     let mut body = Vec::new();
-    let entries = file
+    if file
         .take((max + 1) as u64)
         .read_to_end(&mut body)
         .ok()
-        .filter(|size| *size <= max)
-        .and_then(|_| serde_json::from_slice::<HashMap<String, Source>>(&body).ok())
+        .is_none_or(|size| size > max)
+    {
+        return Sources {
+            corrupt: true,
+            ..Sources::default()
+        };
+    }
+    parse_sources(&body, credential)
+}
+
+fn parse_sources(body: &[u8], credential: impl Fn(&str) -> CredentialState) -> Sources {
+    let entries = serde_json::from_slice::<HashMap<String, Source>>(body)
+        .ok()
         .filter(|entries| {
             entries.len() <= MAX_GRANTS
                 && entries.iter().all(|(id, source)| {
@@ -126,11 +158,26 @@ fn load() -> Sources {
     match entries {
         Some(mut entries) => {
             for source in entries.values_mut() {
+                let state = credential(&source.id);
                 source.status = if let Some(terminal) = source.terminal {
                     source.snapshot = None;
                     source.synced_at = None;
                     source.due = i64::MAX;
                     terminal.status()
+                } else if matches!(state, CredentialState::Missing) {
+                    // A missing credential means this source can never be
+                    // refreshed again. Treat it as revoked on load so an old
+                    // disk snapshot cannot reappear after a failed terminal
+                    // persist.
+                    source.terminal = Some(Terminal::Revoked);
+                    source.snapshot = None;
+                    source.synced_at = None;
+                    source.due = i64::MAX;
+                    "revoked"
+                } else if matches!(state, CredentialState::Unavailable) {
+                    // The vault is locked or unavailable, not the grant.
+                    // Keep the last validated snapshot, but never call it live.
+                    "credential_error"
                 } else if source.snapshot.is_some() {
                     "cached"
                 } else {
@@ -225,6 +272,7 @@ async fn update(entry: Source) {
     };
     let now = protocol::now();
     let terminal = entry.expires_at <= now || matches!(&status, Err("expired" | "revoked"));
+    let mut terminal_reason = None;
     if !terminal {
         if let Err(status) = &status {
             if let Some(current) = state.entries.get_mut(&entry.id) {
@@ -256,17 +304,25 @@ async fn update(entry: Source) {
             source.snapshot = None;
             source.synced_at = None;
             source.due = i64::MAX;
-            crate::secretstore::remove(&key(&source.id));
+            terminal_reason = Some(reason);
         }
     }
     if persist(&next).is_ok() {
         state.entries = next;
+        if terminal_reason.is_some() {
+            let _ = crate::secretstore::remove_checked(&key(&entry.id));
+        }
     } else if let Some(current) = state.entries.get_mut(&entry.id) {
         current.status = "cache_error";
         current.due = now + 90_000;
         if terminal {
             current.snapshot = None;
             current.synced_at = None;
+            current.terminal = terminal_reason;
+            // The grant is already known terminal. Remove the credential so
+            // a restart cannot re-enable the old disk snapshot even though
+            // this persist failed.
+            let _ = crate::secretstore::remove_checked(&key(&entry.id));
         }
     }
 }
@@ -415,4 +471,73 @@ pub async fn share_remove_source(id: String) -> Result<(), String> {
         crate::secretstore::remove_checked(&key(&id)).map_err(|_| "share_vault_unavailable")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn cached_source(snapshot: Value) -> Source {
+        let now = protocol::now();
+        Source {
+            id: protocol::identifier().unwrap(),
+            label: "Source".into(),
+            address: "192.168.1.2:6740".parse().unwrap(),
+            certificate: String::new(),
+            grant_id: protocol::identifier().unwrap(),
+            expires_at: now + 60_000,
+            synced_at: Some(now),
+            snapshot: Some(snapshot),
+            terminal: None,
+            status: "",
+            due: 0,
+        }
+    }
+
+    fn body(source: Source) -> Vec<u8> {
+        serde_json::to_vec(&HashMap::from([(source.id.clone(), source)])).unwrap()
+    }
+
+    #[test]
+    fn a_missing_credential_never_resurrects_an_untrusted_cached_snapshot() {
+        let snapshot = json!({
+            "schema": "openusage.limits.v2",
+            "generatedAt": "2026-12-05T08:00:00Z",
+            "providers": [],
+            "errors": [],
+        });
+        let body = body(cached_source(snapshot.clone()));
+
+        let missing = parse_sources(&body, |_| CredentialState::Missing);
+        let row = missing.entries.values().next().unwrap();
+        assert!(row.snapshot.is_none(), "missing credential must hide the cache");
+        assert!(row.synced_at.is_none());
+        assert!(matches!(row.terminal, Some(Terminal::Revoked)));
+        assert_eq!(row.status, "revoked");
+
+        let unavailable = parse_sources(&body, |_| CredentialState::Unavailable);
+        let row = unavailable.entries.values().next().unwrap();
+        assert!(row.snapshot.is_some(), "vault lock is not a revocation");
+        assert_eq!(row.status, "credential_error");
+
+        let terminal = parse_sources(&body, |_| CredentialState::Found);
+        assert_eq!(terminal.entries.values().next().unwrap().status, "cached");
+    }
+
+    #[test]
+    fn a_terminal_marker_hides_even_a_stale_disk_snapshot() {
+        let mut source = cached_source(json!({
+            "schema": "openusage.limits.v2",
+            "generatedAt": "2026-12-05T08:00:00Z",
+            "providers": [],
+            "errors": [],
+        }));
+        source.terminal = Some(Terminal::Revoked);
+        let parsed = parse_sources(&body(source), |_| CredentialState::Found);
+        let row = parsed.entries.values().next().unwrap();
+        assert!(row.snapshot.is_none());
+        assert!(row.synced_at.is_none());
+        assert_eq!(row.status, "revoked");
+    }
 }
