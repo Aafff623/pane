@@ -23,7 +23,7 @@ export interface QuotaAmount {
 }
 
 export const WORKSPACE_SPENDING_LIMIT = "Workspace spending limit";
-const REFERENCE_MAX_AGE_MS = 45 * 24 * 3_600_000;
+const REFERENCE_MAX_AGE_DAYS = 45;
 
 export function modelDialReferenceFresh(
   reference: ModelDialQuotaReference | null,
@@ -31,7 +31,32 @@ export function modelDialReferenceFresh(
 ): reference is ModelDialQuotaReference {
   if (!reference) return false;
   const published = Date.parse(`${reference.published}T00:00:00Z`);
-  return Number.isFinite(published) && published <= now && now - published <= REFERENCE_MAX_AGE_MS;
+  if (!Number.isFinite(published) || published > now) return false;
+  const date = new Date(now);
+  const today = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+  const ageDays = Math.round((today - published) / 86_400_000);
+  return ageDays >= 0 && ageDays <= REFERENCE_MAX_AGE_DAYS;
+}
+
+export function quotaRange(
+  bounds: { low: number; high: number; high_known?: boolean },
+  format: (value: number) => string,
+): string {
+  const low = format(bounds.low);
+  const high = format(bounds.high);
+  if (bounds.low === 0 && bounds.high === 0) return low;
+  if (bounds.high_known === false) return `${low}+`;
+  return low === high ? low : `${low}–${high}`;
+}
+
+export function modelDialQuotaOutcome(
+  result: { status: "fulfilled"; value: ModelDialQuotaReference | null } | { status: "rejected" },
+  now = Date.now(),
+): { reference: ModelDialQuotaReference | null; clear: boolean } {
+  if (result.status === "fulfilled" && modelDialReferenceFresh(result.value, now)) {
+    return { reference: result.value, clear: false };
+  }
+  return { reference: null, clear: true };
 }
 
 const catalogPrefixes = new Map([

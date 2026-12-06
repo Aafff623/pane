@@ -16,7 +16,7 @@ import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding }
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
 import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
-import { isModelDialQuotaMetric, modelDialOptions, modelDialReferenceFresh, modelDialRemaining, modelDialWindowId, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
+import { isModelDialQuotaMetric, modelDialOptions, modelDialReferenceFresh, modelDialRemaining, modelDialWindowId, quotaRange, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
 import { modelDialDiagnostics, mountModelDialStats } from "./settings/modeldial";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
 import { MECHANISMS } from "./providerMechanisms";
@@ -2655,11 +2655,10 @@ function windowTokenEstimate(
     ? modelDialRemaining(modelDialQuota, family, m.period_ms, m.used_percent, selected)
     : null;
   if (reference) {
-    const low = fmtTokens(reference.low);
-    const high = fmtTokens(reference.high);
-    const amount = reference.highKnown
-      ? (low === high ? low : `${low}–${high}`)
-      : t("spend.windowAtLeast", { n: low });
+    const amount = quotaRange(
+      { low: reference.low, high: reference.high, high_known: reference.highKnown },
+      fmtTokens,
+    );
     return {
       text: t("spend.windowEstimate", {
         source: modelDialQuota?.demo ? t("modeldial.demoSource") : t("spend.modelDialSource"),
@@ -8530,8 +8529,9 @@ function openGroupMenu(
     ?? accountAnchor?.dataset.cardPin?.split("|")[1];
   const shownId = contextAccount ?? anchor.closest<HTMLElement>("[data-shown-account]")?.dataset.shownAccount ?? cardId;
   const shownSnapshot = lastSnapshots.find((snapshot) => snapshot.id === shownId);
+  const hasSavedReference = Object.keys(providerLayout(shownId).modelDialReferences?.windows ?? {}).length > 0;
   const canBindReference = supportsModelDial(family)
-    && shownSnapshot?.metrics.some((metric) => isModelDialQuotaMetric(family, metric));
+    && (hasSavedReference || shownSnapshot?.metrics.some((metric) => isModelDialQuotaMetric(family, metric)));
   const noteId = isOverview ? family : cardId;
   const name = notedName(noteId, providerDisplayName(family));
   const menuButton = (action: string, title: string, icon: UiIconName, submenu = false) =>
@@ -19980,15 +19980,19 @@ async function openCardTokenReference(snapshot: Snapshot): Promise<void> {
     <div class="group-menu-title">${escapeHtml(t("modeldial.cardSource"))}</div>
     <p class="settings-note">${escapeHtml(t("modeldial.cardSourceHint", { provider: providerDisplayName(family), plan: snapshot.plan ?? "—" }))}</p>
     <div data-modeldial-windows></div>
+    <p class="settings-note" data-modeldial-cross-plan hidden></p>
     <p class="modeldial-meta" role="status">${escapeHtml(t("stats.loading"))}</p>
     <div class="modeldial-actions">
-      <button type="button" class="mini-btn">${escapeHtml(t("customize.done"))}</button>
+      <button type="button" class="mini-btn" data-modeldial-clear hidden>${escapeHtml(t("modeldial.clearBinding"))}</button>
+      <button type="button" class="mini-btn" data-modeldial-done>${escapeHtml(t("customize.done"))}</button>
       <button type="submit" class="mini-btn" disabled>${escapeHtml(t("settings.save"))}</button>
     </div>`;
   const status = dialog.querySelector<HTMLElement>("[role=status]")!;
   const fields = dialog.querySelector<HTMLElement>("[data-modeldial-windows]")!;
+  const crossPlanNote = dialog.querySelector<HTMLElement>("[data-modeldial-cross-plan]")!;
+  const clear = dialog.querySelector<HTMLButtonElement>("[data-modeldial-clear]")!;
   const save = dialog.querySelector<HTMLButtonElement>('[type="submit"]')!;
-  dialog.querySelector('[type="button"]')!.addEventListener("click", shell.close);
+  dialog.querySelector("[data-modeldial-done]")!.addEventListener("click", shell.close);
   shell.host.append(dialog);
   shell.focusFirst();
 
@@ -20019,18 +20023,37 @@ async function openCardTokenReference(snapshot: Snapshot): Promise<void> {
       select.add(new Option(`${savedValue} · ${t("modeldial.unavailable")}`, savedValue));
     }
     select.value = savedValue ?? "";
+    select.addEventListener("change", updateCrossPlanNote);
     label.append(name, select);
     fields.append(label);
   }
   const planLabel = snapshot.plan ?? "";
-  const crossPlan = reference && rendered.size > 0
-    && !Object.keys(reference.plans).some((plan) => plan.toLowerCase() === planLabel.toLowerCase());
-  if (crossPlan) {
-    const note = document.createElement("p");
-    note.className = "settings-note";
-    note.textContent = t("modeldial.crossPlanNote", { plan: planLabel });
-    fields.append(note);
+  function planMatches(selected: string): boolean {
+    return selected.split(" · ").some((part) => part.toLowerCase() === planLabel.toLowerCase());
   }
+  function updateCrossPlanNote(): void {
+    const selected = [...fields.querySelectorAll<HTMLSelectElement>("select[data-modeldial-window]")]
+      .map((select) => select.value)
+      .find((value) => value && !planMatches(value));
+    crossPlanNote.hidden = !selected;
+    if (selected) crossPlanNote.textContent = t("modeldial.crossPlanSelected", { plan: planLabel, selected });
+  }
+  updateCrossPlanNote();
+  clear.hidden = !saved;
+  clear.addEventListener("click", async () => {
+    clear.disabled = true;
+    const layout = config.layout ?? { providerOrder: [], providers: {} };
+    const entry = { ...providerLayout(snapshot.id) };
+    delete entry.modelDialReferences;
+    try {
+      await patchConfig({ layout: { ...layout, providers: { ...layout.providers, [snapshot.id]: entry } } });
+      requestRender();
+      shell.close();
+    } catch {
+      status.textContent = t("modeldial.referenceSaveFailed");
+      clear.disabled = false;
+    }
+  });
   status.textContent = reference
     ? rendered.size
       ? `${t("modeldial.referenceDate", { date: reference.published })} · ${t("modeldial.thirdParty")}`
