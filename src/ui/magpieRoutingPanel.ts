@@ -48,22 +48,29 @@ function readingDetail({ account, route }: RoutingRow): string {
 function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded: Set<string>): string {
   const accounts = routingAccountRows(routes);
   const groupState = stateOrder.find((state) => accounts.some(({ paths }) => paths.some(({ account }) => account.state === state))) ?? "idle";
-  const rows = accounts.map(({ key, rows, live, paths }) => {
+  const providers = new Map<string, { name: string; icon: string; rows: string[] }>();
+  for (const { key, rows, live, paths } of accounts) {
     const state = stateOrder.find((state) => paths.some(({ account }) => account.state === state));
     const primary = paths.find(({ account }) => account.state === state) ?? rows[0];
     const { account } = primary;
     const { provider } = account;
-    const icon = providerVisual(provider)?.iconSvg ?? uiIcon("key");
-    const name = providerCatalog.find((entry) => entry.familyId === provider)?.displayName ?? (provider || t("routing.unknownProvider"));
-    const identity = [name, account.plan, account.id.slice(0, 6)].filter(Boolean).join(" · ");
+    const providerKey = provider || key;
+    let section = providers.get(providerKey);
+    if (!section) {
+      const icon = providerVisual(provider)?.iconSvg ?? uiIcon("key");
+      const name = providerCatalog.find((entry) => entry.familyId === provider)?.displayName ?? (provider || t("routing.unknownProvider"));
+      section = { name, icon, rows: [] };
+      providers.set(providerKey, section);
+    }
+    const shortId = account.id.slice(0, 6);
+    const identity = account.plan ? `${account.plan} · ${shortId}` : t("routing.account", { id: shortId });
     const quota = quotaText(account);
     const disclosure = JSON.stringify([primary.route.agent, group?.id, key]);
     const connections = [...new Set(paths.map(({ account, route }) => `${route.agent}\0${account.state}`))]
       .map((entry) => entry.split("\0"));
-    return `<li class="mp-route-account" data-state="${state ?? "idle"}">
+    section.rows.push(`<li class="mp-route-account" data-state="${state ?? "idle"}">
       <details class="mp-route-reading" data-mp-disclosure="${escapeHtml(disclosure)}"${expanded.has(disclosure) ? " open" : ""}>
         <summary class="mp-route-account-head" data-mp-paths="${escapeHtml(JSON.stringify(connections))}">
-          <span class="mp-route-brand" aria-hidden="true">${icon}</span>
           <strong class="mp-route-cut" title="${escapeHtml(identity)}">${escapeHtml(identity)}</strong>
           <span class="mp-route-status" data-state="${account.state}">${escapeHtml(stateLabel(account.state))}</span>
           <span class="mp-route-model mp-route-cut" title="${escapeHtml(accountModel(account))}">${escapeHtml(accountModel(account))}</span>
@@ -77,12 +84,17 @@ function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded:
         const title = [caption, ...requestLabels].join(" · ");
         return `<li><span class="mp-route-cut" title="${escapeHtml(title)}">${escapeHtml(caption)}</span><span class="mp-route-session-states" role="img" aria-label="${escapeHtml(requestLabels.join(" · "))}">${requests.map(({ account: current }) => `<span class="mp-route-session-dot" data-state="${current.state}"></span>`).join("")}</span></li>`;
       }).join("")}</ul>` : ""}
-    </li>`;
-  }).join("");
+    </li>`);
+  }
+  const sections = [...providers.values()].map(({ name, icon, rows }) => `
+    <li class="mp-route-provider">
+      <h5 class="mp-route-provider-head"><span class="mp-route-brand" aria-hidden="true">${icon}</span><span class="mp-route-cut" title="${escapeHtml(name)}">${escapeHtml(name)}</span></h5>
+      <ul class="mp-route-accounts">${rows.join("")}</ul>
+    </li>`).join("");
   const name = group?.name ?? t("routing.direct");
   return `<section class="mp-route-group" data-state="${groupState}" data-mp-agents="${escapeHtml(JSON.stringify([...new Set(routes.map((route) => route.agent))]))}">
     <h4 class="mp-route-cut" title="${escapeHtml(name)}">${escapeHtml(name)}</h4>
-    ${rows ? `<ul class="mp-route-accounts">${rows}</ul>` : `<p class="mp-route-message">${escapeHtml(t("routing.unknown"))}</p>`}
+    ${sections ? `<ul class="mp-route-providers">${sections}</ul>` : `<p class="mp-route-message">${escapeHtml(t("routing.unknown"))}</p>`}
   </section>`;
 }
 
