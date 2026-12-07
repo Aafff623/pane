@@ -18,6 +18,7 @@ export const routeStates = ["responding", "waiting", "fallback", "cooldown", "fa
 export interface RoutingAccount {
   id: string;
   key: string;
+  label: string | null;
   provider: string;
   plan: string | null;
   model: string;

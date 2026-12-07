@@ -96,7 +96,7 @@ test("catalog visibility never creates a Harness and separate local bindings sta
 
 test("hiding cancels scheduled polls, rejects in-flight results, and resumes from a full snapshot", async () => {
   const source = readFileSync(new URL("../src/ui/magpieRoutingPanel.ts", import.meta.url), "utf8")
-    .replace(/^import .*;\r?\n/gm, "").replace("export function ", "function ");
+    .replace(/^import .*;\r?\n/gm, "").replace(/\bexport\s+/g, "");
   const timers = new Map();
   const inflight = [];
   const document = { hidden: false, activeElement: null };
