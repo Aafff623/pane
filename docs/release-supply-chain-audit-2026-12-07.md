@@ -20,11 +20,11 @@ Refs v0.13.8 release hardening. 本文件记录 v0.13.7 安装包的供应链证
 用户报告 `Trojan.Win32.Wofith.rge`。本次核查能确认的只有：
 
 - 官方安装包完整、摘要与 Release 记录一致，且来自 CI 构建。
-- 安装包未做 Authenticode 签名。
+- 安装包和内层 `pane.exe`（`EAF02199815BD627B6C8EA1F39302DA3C43B3B5EBF3C55CC05EBD5CAD607FBC5`）都未做 Authenticode 签名。
 - 本机没有安装卡巴斯基产品，无法复现该告警。
-- VirusTotal 网页查询返回 reCAPTCHA（HTTP 429）；Kaspersky OpenTIP 与 MetaDefender 的公开查询接口返回 401；本机 Microsoft Defender 扫描被跳过。
+- VirusTotal 对安装器和内层 exe 都显示 `Item not found`（未收录）；Kaspersky OpenTIP 对两者都返回 `No search results`；本机 Microsoft Defender 扫描被跳过。截图和查询记录见 `.scratch/v0.13.8/kaspersky-evidence.md`。
 
-现有证据不足以认定这是误报，也不足以认定安装包被感染。下一步需要拿到卡巴斯基的检测对象（安装器本身还是解包后的 `Pane.exe`）、检测版本和完整路径，再按哈希查询 VirusTotal / OpenTIP。不得建议用户关闭杀毒软件。
+现有证据不足以认定这是误报，也不足以认定安装包被感染。公开情报库没有样本，说明告警来自本地扫描或尚未共享的样本。下一步需要拿到卡巴斯基的检测对象（安装器本身还是解包后的 `pane.exe`）、检测版本和完整路径，再按对应哈希查询 VirusTotal / OpenTIP。不得建议用户关闭杀毒软件。
 
 ## 低成本签名方案
 
