@@ -4,9 +4,11 @@ mod adaptive_interval;
 mod account_token_lock;
 mod identity_guard;
 mod limits;
+mod lan_share;
 mod login_commands;
 mod onenewapi_commands;
 mod meter_samples;
+mod magpie_routing;
 mod modeldial_quota;
 mod modeldial_radar;
 mod skill_usage;
@@ -2595,6 +2597,9 @@ async fn run_usage_fetch_inner_mode(
         expected_key_identities.entry(definition.family_id.into()).or_default();
     }
     expected_key_identities.extend(account_index::managed_identities());
+    if let Some(identity) = providers::claude::default_identity() {
+        expected_key_identities.insert("claude".into(), identity);
+    }
     let mut futs: Vec<(String, BoxedSnap)> = base
         .into_iter()
         .filter(|(id, _)| {
@@ -2749,6 +2754,7 @@ async fn run_usage_fetch_inner_mode(
         }
     }
     let mut expected_onenewapi_generations = HashMap::new();
+    let mut expected_share_relay_identities = HashMap::new();
     let onenewapi_generation_before = commands::mutation_generation();
     let onenewapi_active_before = commands::active_mutations();
     if !disabled.iter().any(|d| d == "onenewapi") {
@@ -2763,6 +2769,7 @@ async fn run_usage_fetch_inner_mode(
             if stable {
                 let clients = providers::onenewapi::refresh_clients(&cards);
                 for card in cards {
+                    expected_share_relay_identities.insert(card.id.clone(), lan_share::relay_identity(&card));
                     let client = clients
                         .get(&card.origin)
                         .cloned()
@@ -3026,6 +3033,7 @@ async fn run_usage_fetch_inner_mode(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
+        providers::stamp_observations(&mut all, now_ms);
         if let Ok(mut map) = cache.lock() {
             retain_current_key_accounts(&mut all, &expected_key_identities);
             let mut dirty = false;
@@ -3116,6 +3124,7 @@ async fn run_usage_fetch_inner_mode(
         let current_disabled = effective_disabled_list(&config_with_defaults(load_config()));
         all.retain(|snapshot| !card_is_disabled(&snapshot.id, &current_disabled));
     }
+    lan_share::publish(&all, &expected_key_identities, &expected_onenewapi_generations, &expected_share_relay_identities);
     httpapi::publish(&all);
 
     let mut failed_providers = std::collections::BTreeSet::new();
@@ -3323,6 +3332,12 @@ async fn fetch_modeldial_quota() -> Option<modeldial_quota::QuotaReference> {
 #[tauri::command]
 async fn fetch_modeldial_radar() -> modeldial_radar::Radar {
     modeldial_radar::fetch().await
+}
+
+#[tauri::command]
+async fn read_magpie_routing(app: tauri::AppHandle, cursor: Option<magpie_routing::Cursor>, background: Option<bool>) -> magpie_routing::Read {
+    if background.unwrap_or(false) || main_popover_visible(&app) { magpie_routing::read(cursor).await }
+    else { magpie_routing::Read::Hidden }
 }
 
 #[tauri::command]
@@ -4459,6 +4474,9 @@ fn retain_current_key_accounts(snapshots: &mut Vec<providers::Snapshot>, expecte
         identities
     }).collect();
     current.extend(account_index::managed_identities());
+    if let Some(identity) = providers::claude::default_identity() {
+        current.insert("claude".into(), identity);
+    }
     snapshot_store::retain_account_identities(snapshots, expected, &current);
 }
 
@@ -5089,6 +5107,15 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            lan_share::share_state,
+            lan_share::share_start,
+            lan_share::share_stop,
+            lan_share::share_preview,
+            lan_share::share_invite,
+            lan_share::share_revoke,
+            lan_share::receiver::share_add_source,
+            lan_share::receiver::share_remove_source,
+            lan_share::receiver::share_sources,
             keyvault_list,
             keyvault_add,
             keyvault_remove,
@@ -5232,6 +5259,7 @@ pub fn run() {
             get_config,
             fetch_modeldial_quota,
             fetch_modeldial_radar,
+            read_magpie_routing,
             proxy_status,
             set_config,
             system_ui_locale,
@@ -5266,6 +5294,7 @@ pub fn run() {
             sensenova_oauth_finish
         ])
         .setup(|app| {
+            lan_share::start_receiver();
             // Identity migration (#105) moved autostart to the new product
             // name but never deleted `Run\Pane`; a machine with an older
             // install kept booting it and re-offering the update it had

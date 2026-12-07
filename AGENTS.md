@@ -6,7 +6,7 @@
 ## Critical: always read first
 **Full startup guide → [`docs/dev-startup.md`](docs/dev-startup.md)**
 **Verified engineering facts → [`docs/project-facts.md`](docs/project-facts.md)** — scope, code paths, hard constraints, failure modes, credential/vault semantics.
-**Task tracker → [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md)** — tickets live under `.scratch/` (Matt-configured 2026-10-11; the old `TODO.md` board is retired — git history and a local `temp/` archive only). Handoff parcels in `temp/handoff/` may still cite old `T-XXXX` IDs as historical links.
+**Collaboration → [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md)** — GitHub Issues and Draft PRs are the shared record for Chat and Work. Use `.scratch/` for Matt Pocock implementation specs and tickets linked to their Issue.
 
 ## TL;DR startup sequence (local development only)
 
@@ -139,7 +139,7 @@ properties or a passing type check.**
 - **Canonical startup guide**: `docs/dev-startup.md`. This file only summarizes it.
 - **README.md** Features/Providers copy can lag the code — trust `src/main.ts` + `src-tauri/src/provider_catalog.rs` over README.
 - **Local-only, never commit**: `.codegraph/` (auto-syncs at turn end — don't hand-sync), `.agents/mcp.json`, and the **entire `temp/` tree** (boundary docs `temp/README.md` / `temp/AGENTS.md` included — they stay on disk locally but are untracked).
-- **Task tracker**: the issue-tracker authority is [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) — local markdown under `.scratch/` (since 2026-10-11; triage labels in `docs/agents/triage-labels.md`, domain docs in `docs/agents/domain.md`). The old `TODO.md` board was **retired on 2026-10-11**: it is archived locally at `temp/board-archive-20261011-TODO.md` (untracked) and its one open ticket was migrated into `.scratch/` — do not recreate it or mirror between the two systems. Handoff parcels still live in `temp/handoff/` and cite task IDs; there is no index file (newest handoff = latest filename timestamp).
+- **Task tracker**: use the [GitHub handoff workflow](docs/agents/issue-tracker.md). Keep keys, private account information, and sensitive local settings out of commits, issues, PRs, and attachments.
 - **Resolved (2026-09-05, amended 2026-10-11)**: `AGENTS.md`, `docs/dev-startup.md` and the governance assets (`CLAUDE.md`, `CONTEXT.md`) are tracked in Git; the `temp/` contract files were untracked on 2026-10-11 (owner decision: the whole `temp/` tree is local-only, remote has no `temp/` at all); the one-off `run_test.cmd` launcher moved to `temp/scripts/` (local-only).
 
 ## Secrets (persist on receipt)
@@ -168,7 +168,7 @@ properties or a passing type check.**
    NOT in the CodeQL matrix (left to cargo-audit, separate decision).
 5. **UI acceptance is done by the user personally.** Agents deliver build/test evidence plus a short acceptance checklist — never claim "done and verified" from code reading alone.
 6. Non-trivial changes get a code-review pass plus a redundancy/simplifier scan before delivery, then re-test.
-7. **Release authorization gate** — local implementation and validation must finish first; the user must personally perform UI acceptance and give explicit authorization in the conversation. Until both conditions are present, do not create a release, tag, commit, or push. A build, port check, screenshot, or agent opinion is not user acceptance.
+7. **Delivery permissions** — for an assigned Issue, Work may commit, push its independent development branch and create or update its linked Draft PR without per-action approval. Merging to `main`, pushing release tags or publishing a Release requires the Owner's personal acceptance and explicit authorization.
 8. **Release format** — every published release must follow [`docs/release-format.md`](docs/release-format.md): theme headline + download matrix table (system × architecture, with real sizes) on top, then `## 新增` / `## 变更` / `## 修复` sections written per the wording rules. `CHANGELOG.md` is the single source of content and is reconciled before tagging. `release.yml` must pass the body via `--notes-file`; bare `--generate-notes` (compare-link-only body) is a release-process defect.
    **Two release modes, decided by the tag alone**: `v0.8.4` = formal (becomes GitHub Latest — updater, website download, winget and the CN mirror all follow it); `v0.9.0-rc.1` (a hyphen in the version) = preview (same installers, marked pre-release, so no auto-update, no website download, no winget, no mirror — share the link with testers). Details and the version-number policy: release-format §6.
 
@@ -176,5 +176,17 @@ properties or a passing type check.**
 
 - Never invent endpoints, file paths, response shapes, or UI copy — read the code first; anything unverifiable gets marked `待确认` in [`docs/project-facts.md`](docs/project-facts.md).
 - Check `git status` + recent commits before editing; leave unrelated work-in-progress alone.
-- New features go on a `codex/<feature>` branch and merge back to `main` only after verification.
+- Start on `codex/<feature>` and deliver for review through a linked Draft PR.
 - Destructive operations (delete/overwrite/clean) require the user's explicit confirmation first.
+
+## Provider data truth gate
+
+Before adding or changing any provider quota/capacity estimate:
+
+1. Record the first-party source URL, credential/permission needed, unit, reset window, observation time and whether the value is vendor-reported, third-party, or unknown.
+2. Do not map one subscription tier to another (for example Team/Business to Plus) or convert enterprise currency to tokens unless the vendor documents the conversion. Otherwise omit the estimate.
+3. Third-party references stay optional and visibly dated. They must never be labelled as vendor quota, and stale or failed reads must fall back to unknown without keeping the old value or rewriting collection time.
+4. Do not infer account capacity from local spend unless the same account, pool and window are proven and the trend is measured. Without that evidence, show unknown.
+5. Add a fixture or regression test for the measurement unit, unknown values, stale/failed source, and the user-visible provenance label.
+
+The current audit is [`docs/provider-truth-audit-2026-12-05.md`](docs/provider-truth-audit-2026-12-05.md). Every family also needs an entry in [`docs/provider-evidence.json`](docs/provider-evidence.json) with its real adapter function, test state and contract hash; `tests/provider-evidence.test.mjs` fails when a new family, auth channel, endpoint, unit or window changes without updated evidence. Prefer `未知` over a precise number without evidence.

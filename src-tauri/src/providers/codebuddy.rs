@@ -1017,7 +1017,8 @@ pub(crate) fn credits_face_metrics(face: &CreditsFace) -> Vec<Metric> {
         .with_reset(face.reset_ms, None);
         metrics.push(meter);
     } else if face.unlimited {
-        metrics.push(Metric::text("Credits", "Unlimited".to_string()));
+        metrics.push(Metric::text("Credits", "Unlimited".to_string())
+            .with_unlimited_quota(crate::usage_units::UsageUnit::Credits));
     } else {
         // No total to meter against — the honest degrade is plain numbers.
         metrics.push(Metric::text("Credits", format!("{:.0} credits left", face.remain)));

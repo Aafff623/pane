@@ -9,6 +9,8 @@ Open an issue before writing code — especially for new providers or
 features. It saves you from building something that won't be merged.
 Bug reports with reproduction steps are always welcome.
 
+For Chat and Work handoffs, follow the [GitHub collaboration workflow](docs/agents/issue-tracker.md).
+
 ## Security issues
 
 Never in public issues — use [SECURITY.md](SECURITY.md) (GitHub private

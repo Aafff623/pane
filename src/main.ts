@@ -16,11 +16,13 @@ import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding }
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
 import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
-import { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialOptions, modelDialRemaining, modelDialWindowId, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
+import { isModelDialQuotaMetric, modelDialOptions, modelDialReferenceFresh, modelDialRemaining, modelDialWindowId, quotaRange, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
 import { modelDialDiagnostics, mountModelDialStats } from "./settings/modeldial";
+import { mountLanShare, refreshLanShare } from "./settings/lanShare";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
 import { MECHANISMS } from "./providerMechanisms";
 import { uiIcon, type UiIconName } from "./uiIcons";
+import { createMagpieRoutingPanel, type RoutingQuotaPresentation } from "./ui/magpieRoutingPanel";
 import { isNewerVersion } from "./versions";
 import { fitDashboardTypography, observeDashboardTypography } from "./responsiveTypography";
 import { overviewResetAt, overviewTextReading } from "./overviewTextMetrics";
@@ -643,6 +645,7 @@ interface Config {
   showTrend: boolean;
   resetExact: boolean;
   timeFormat: "auto" | "12" | "24";
+  routingAccountNotes?: Record<string, string>;
   layout: Layout | null;
   appearance: "system" | "light" | "dark";
   colorPalette: ColorPalette;
@@ -731,6 +734,7 @@ const FRONTEND_CONFIG_KEYS = [
   "showTrend",
   "resetExact",
   "timeFormat",
+  "routingAccountNotes",
   "layout",
   "appearance",
   "colorPalette",
@@ -1343,22 +1347,23 @@ function readModelDialQuota(): Promise<ModelDialQuotaReference | null> {
   pendingModelDialRead = invoke<ModelDialQuotaReference | null>("fetch_modeldial_quota")
     .catch(() => null)
     .then((reference) => {
-      nextModelDialRead = Date.now() + (reference ? 60 : 15) * 60_000;
-      if (modelDialQuota !== reference) {
-        modelDialQuota = reference;
+      const fresh = modelDialReferenceFresh(reference) ? reference : null;
+      nextModelDialRead = Date.now() + (fresh ? 60 : 15) * 60_000;
+      if (modelDialQuota !== fresh) {
+        modelDialQuota = fresh;
         requestRender();
       }
-      return reference;
+      return fresh;
     }).finally(() => { pendingModelDialRead = undefined; });
   return pendingModelDialRead;
 }
 
 async function refreshModelDialQuota(): Promise<void> {
-  if (Date.now() < nextModelDialRead || !lastSnapshots.some((snapshot) =>
-    snapshot.status === "ok" && supportsModelDial(providerFamily(snapshot.id))
-      && snapshot.metrics.some((metric) => isModelDialQuotaMetric(providerFamily(snapshot.id), metric)
-        || enterpriseWorkspaceUsd(providerFamily(snapshot.id), snapshot.plan, metric) !== null)
-  )) return;
+  const hasExplicitReference = lastSnapshots.some((snapshot) => {
+    const references = providerLayout(snapshot.id).modelDialReferences;
+    return snapshot.status === "ok" && Boolean(references && Object.keys(references.windows ?? {}).length);
+  });
+  if (Date.now() < nextModelDialRead || !hasExplicitReference) return;
   await readModelDialQuota();
 }
 let lastRtkSavings: RtkSavings | null = null;
@@ -2640,75 +2645,33 @@ function windowTokenEstimate(
   m: Metric,
   providerId?: string,
   plan?: string | null,
-): { text: string; tip: string; separateRow?: boolean } | null {
+): { text: string; tip: string } | null {
   if (m.usage && m.usage.unit === "tokens" && typeof m.usage.total === "number" && m.usage.total > 0) {
     const left = Math.max(0, m.usage.total - m.usage.used);
     return { text: t("spend.windowExact", { n: fmtTokens(left) }), tip: t("spend.windowExactTip") };
   }
   const family = providerId ? providerFamily(providerId) : "";
-  const workspaceUsd = enterpriseWorkspaceUsd(family, plan, m);
-  if (workspaceUsd !== null) {
-    const reference = modelDialEnterpriseRemaining(modelDialQuota, workspaceUsd);
-    if (!reference) return null;
-    const low = fmtTokens(reference.low);
-    const high = fmtTokens(reference.high);
-    return {
-      text: t("spend.windowEstimate", { source: "ModelDial", n: low === high ? low : `${low}–${high}` }),
-      tip: t("spend.modelDialEnterpriseTip", { remaining: fmtMoney(workspaceUsd), date: reference.published }),
-      separateRow: true,
-    };
-  }
   const windowId = modelDialWindowId(m.label, m.period_ms);
   const bindings = providerId ? providerLayout(providerId).modelDialReferences : undefined;
   const selected = windowId && bindings && bindings.reportedPlan === (plan ?? null) ? bindings.windows?.[windowId] : undefined;
   const reference = providerId && supportsModelDial(family) && isModelDialQuotaMetric(family, m)
-    ? modelDialRemaining(modelDialQuota, family, plan, m.label, m.period_ms, m.used_percent, selected)
+    && modelDialQuota && modelDialReferenceFresh(modelDialQuota)
+    ? modelDialRemaining(modelDialQuota, family, m.period_ms, m.used_percent, selected)
     : null;
   if (reference) {
-    const low = fmtTokens(reference.low);
-    const high = fmtTokens(reference.high);
+    const amount = quotaRange(
+      { low: reference.low, high: reference.high, high_known: reference.highKnown },
+      fmtTokens,
+    );
     return {
-      text: t("spend.windowEstimate", { source: modelDialQuota?.demo ? t("modeldial.demoSource") : "ModelDial", n: low === high ? low : `${low}–${high}` }),
-      tip: selected
-        ? t("spend.modelDialBoundTip", { date: reference.published, plan: selected })
-        : t(reference.usesPlusProxy ? "spend.modelDialPlusTip" : "spend.modelDialTip", { date: reference.published }),
+      text: t("spend.windowEstimate", {
+        source: modelDialQuota?.demo ? t("modeldial.demoSource") : t("spend.modelDialSource"),
+        n: amount,
+      }),
+      tip: t("spend.modelDialBoundTip", { date: reference.published, plan: selected ?? "", samples: reference.samples }),
     };
   }
-  if (!providerId || !m.period_ms || m.period_ms < 86_400_000 || m.resets_at == null) return null;
-  const percent = m.used_percent;
-  if (percent == null || percent <= 1 || percent >= 99) return null;
-  const scoped = lastSpend.find((row) => row.id === providerId && row.id !== family);
-  const otherAccount = lastSnapshots.some((snapshot) => snapshot.id !== providerId
-    && providerFamily(snapshot.id) === family);
-  const spend = scoped ?? (!otherAccount ? lastSpend.find((row) => row.id === family) : undefined);
-  if (!spend) return null;
-  const start = m.resets_at - m.period_ms;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  if (start >= today.getTime()) return null;
-  const firstFull = new Date(start);
-  firstFull.setHours(24, 0, 0, 0);
-  const covered = Math.max(
-    0,
-    Math.floor((today.getTime() - firstFull.getTime()) / 86_400_000) + 1,
-  );
-  if (covered <= 0) return null;
-  let tokens = 0;
-  let days = 0;
-  for (let k = 0; k < Math.min(covered, 29); k += 1) {
-    const value = spend.trend[29 - k] ?? 0;
-    if (value > 0) {
-      tokens += value;
-      days += 1;
-    }
-  }
-  if (tokens <= 0 || days <= 0) return null;
-  const left = tokens * ((100 - percent) / percent);
-  if (!Number.isFinite(left) || left <= 0) return null;
-  return {
-    text: t("spend.windowEstimate", { source: t("spend.windowLocalSource"), n: fmtTokens(left) }),
-    tip: t("spend.windowEstimateTip", { days, used: Math.round(percent) }),
-  };
+  return null;
 }
 
 /// A 28px sparkline of the current window's remaining percentage plus the
@@ -2786,7 +2749,7 @@ function renderMetric(m: Metric, providerId?: string, plan?: string | null): str
     const estimateHtml = windowEstimate
       ? `<span class="window-estimate" title="${escapeHtml(windowEstimate.tip)}">${escapeHtml(windowEstimate.text)}</span>`
       : "";
-    const detailHtml = [resetHtml, detailText ? escapeHtml(detailText) : "", windowEstimate?.separateRow ? "" : estimateHtml]
+    const detailHtml = [resetHtml, detailText ? escapeHtml(detailText) : "", estimateHtml]
       .filter(Boolean)
       .join(" · ");
     const footTitle = [resetPlain, detailText, windowEstimate?.text].filter(Boolean).join(" · ");
@@ -2846,7 +2809,6 @@ function renderMetric(m: Metric, providerId?: string, plan?: string | null): str
           <span class="left-val clickable" data-flip="usage" title="${escapeHtml(headlineAlt)}">${headline}</span>
           <span class="detail" title="${escapeHtml(footTitle)}">${detailHtml}</span>
         </div>
-        ${windowEstimate?.separateRow ? `<div class="metric-token-reference">${estimateHtml}</div>` : ""}
       </div>`;
   }
   // Action row (reset credits): exact expiry, plus a Use button only when
@@ -5545,10 +5507,82 @@ function applyPopoverDragRegion(locked: boolean): void {
   }
 }
 
+/// Magpie reports a single quota window per seat and its `who` for API keys is
+/// a masked key, not Pane's account email. Reuse Pane's own snapshots so the
+/// route row names the same account and shows both 5h and 7d readings.
+function routingSnapshot(account: import("./magpieRouting").RoutingAccount): Snapshot | undefined {
+  const provider = account.provider;
+  const label = account.label ?? "";
+  const snapshots = lastSnapshots.filter((snapshot) => providerFamily(snapshot.id) === provider);
+  if (label.includes("@")) {
+    const [local, rest] = label.split("@");
+    const head = local.replace(/\*+$/, "");
+    const domain = rest.split(" · ")[0];
+    const [domainHead, domainTail] = domain.split("***");
+    const suffix = domainTail ?? "";
+    const matched = snapshots.find((snapshot) =>
+      snapshot.name.includes(head)
+      && (suffix
+        ? snapshot.name.includes(`@${domainHead}`) && snapshot.name.endsWith(suffix)
+        : snapshot.name.includes(domain)));
+    if (matched) return matched;
+    // The default Codex login is named just "Codex" and has no email in its
+    // snapshot name. Its seat still carries the email, so use that provider's
+    // default snapshot rather than dropping the 5h/7d readings.
+    return snapshots.find((snapshot) => snapshot.id === provider);
+  }
+  if (label.startsWith("sk-")) {
+    const tail = label.includes("…") ? label.split("…").pop()! : label.slice(-4);
+    const entry = (accountsCache.get(provider) ?? []).find((row) => row.maskedKey?.endsWith(tail));
+    return entry ? snapshots.find((snapshot) => snapshot.id === entry.id) : undefined;
+  }
+  return undefined;
+}
+
+function routingAccountLabel(account: import("./magpieRouting").RoutingAccount): string {
+  const snapshot = routingSnapshot(account);
+  const email = snapshot?.name.split(" — ").pop()?.trim() ?? "";
+  if (email.includes("@")) {
+    const [local, domain] = email.split("@");
+    const [name, suffix] = domain.split(".", 2);
+    return `${[...local].slice(0, 3).join("")}***@${name.charAt(0)}***${suffix ? `.${suffix}` : ""}`;
+  }
+  return account.label ?? "";
+}
+
+function routingAccountQuota(account: import("./magpieRouting").RoutingAccount): RoutingQuotaPresentation | null {
+  const snapshot = routingSnapshot(account);
+  if (!snapshot) return null;
+  const progress = snapshot.metrics.filter((metric) => metric.kind === "progress" && metric.used_percent !== null);
+  const session = progress.find((metric) => /5\s*(小时|h|hour)/i.test(metric.label) || /session/i.test(metric.label));
+  const weekly = progress.find((metric) => /7\s*(天|d|day)/i.test(metric.label) || /weekly/i.test(metric.label));
+  const readings = [
+    session ? { key: "5H", metric: session } : null,
+    weekly ? { key: "7D", metric: weekly } : null,
+  ].filter((reading) => reading !== null);
+  if (!readings.length) return null;
+  const remaining = readings.map(({ metric }) => Math.max(0, Math.min(100, 100 - metric.used_percent!)));
+  const lowest = Math.min(...remaining);
+  const tone = lowest <= 15 ? "red" : lowest <= 35 ? "blue" : "green";
+  return {
+    text: readings.map(({ key, metric }) => `${key} 剩 ${Math.round(Math.max(0, 100 - metric.used_percent!))}%`).join(" · "),
+    detail: readings.map(({ key, metric }) => `${key} ${metric.label} · 已用 ${metric.used_percent!.toFixed(0)}%`).join(" · "),
+    tone,
+  };
+}
+
+const magpieRoutingPanel = createMagpieRoutingPanel({
+  label: routingAccountLabel,
+  quota: routingAccountQuota,
+});
+let showMagpieRouting = false;
+
 function renderTotalSpend(): string {
   if (!config.showTotalSpend) return "";
   const isFolded = isSpendFolded();
   const rtkMode = config.spendMetric === "rtk";
+  const routingToggle = `<button type="button" class="mini-btn mp-route-toggle" data-routing-toggle aria-pressed="${showMagpieRouting}">${uiIcon("columns")}${escapeHtml(t("routing.toggle"))}</button>`;
+  const routingBody = '<div class="mp-route-shell" data-routing-panel></div>';
   const metricTabsHtml = `<div class="spend-metric-tabs" role="group" aria-label="${escapeHtml(t("spend.metricLabel"))}">
     ${(["cost", "tokens"] as const).map((metric) => `<button class="tab spend-metric-tab${config.spendMetric === metric ? " active" : ""}" data-spend-metric="${metric}">${escapeHtml(t(METRIC_NAMES[metric]))}</button>`).join("")}
     ${rtkMetricTabHtml()}
@@ -5586,8 +5620,9 @@ function renderTotalSpend(): string {
             <button class="tab spend-group-tab" data-spend-group="model">${escapeHtml(t("spend.byModel"))}</button>
           </div>
           ${metricTabsHtml}
+          ${routingToggle}
         </div>
-        <div class="card-panel"><p class="placeholder" style="margin:4px 0">${note}</p></div>`}
+        ${showMagpieRouting ? routingBody : `<div class="card-panel"><p class="placeholder" style="margin:4px 0">${note}</p></div>`}`}
       </article>`;
   }
 
@@ -5790,8 +5825,9 @@ function renderTotalSpend(): string {
           <button class="tab spend-group-tab${config.spendGrouping === "model" ? " active" : ""}" data-spend-group="model">${escapeHtml(t("spend.byModel"))}</button>
         </div>`}
         ${metricTabsHtml}
+        ${routingToggle}
       </div>`}
-      ${isFolded ? "" : `<div class="card-panel">
+      ${isFolded ? "" : showMagpieRouting ? routingBody : `<div class="card-panel">
         ${rtkMode ? body : body + creditRow}
       </div>`}
     </article>`;
@@ -8571,8 +8607,9 @@ function openGroupMenu(
     ?? accountAnchor?.dataset.cardPin?.split("|")[1];
   const shownId = contextAccount ?? anchor.closest<HTMLElement>("[data-shown-account]")?.dataset.shownAccount ?? cardId;
   const shownSnapshot = lastSnapshots.find((snapshot) => snapshot.id === shownId);
+  const hasSavedReference = Object.keys(providerLayout(shownId).modelDialReferences?.windows ?? {}).length > 0;
   const canBindReference = supportsModelDial(family)
-    && shownSnapshot?.metrics.some((metric) => isModelDialQuotaMetric(family, metric));
+    && (hasSavedReference || shownSnapshot?.metrics.some((metric) => isModelDialQuotaMetric(family, metric)));
   const noteId = isOverview ? family : cardId;
   const name = notedName(noteId, providerDisplayName(family));
   const menuButton = (action: string, title: string, icon: UiIconName, submenu = false) =>
@@ -13790,6 +13827,8 @@ function renderDashboard(): void {
   // top — a violent jump when switching an account near the bottom. Keep the
   // scroll and the focused tab across the rebuild.
   const scrollTop = el.scrollTop;
+  const routingHost = el.querySelector<HTMLElement>("[data-routing-panel]");
+  const focusedRoutingToggle = document.activeElement?.matches("[data-routing-toggle]");
   const groupBarScroll = el.querySelector<HTMLElement>(".overview-group-tabs")?.scrollLeft ?? 0;
   const focusedGroup = document.activeElement instanceof HTMLElement &&
     document.activeElement.matches("[data-overview-group], [data-overview-group-all]");
@@ -13804,6 +13843,38 @@ function renderDashboard(): void {
     renderQuotaOverview() +
     renderGroupedCards() +
     (rtkSetupOpen ? renderRtkSetup() : "");
+  const newRoutingHost = el.querySelector<HTMLElement>("[data-routing-panel]");
+  if (newRoutingHost && routingHost) newRoutingHost.replaceWith(routingHost);
+  const routingPresentationStamp = lastSnapshots
+    .map((snapshot) => `${snapshot.id}:${snapshot.metrics.map((metric) => metric.used_percent ?? "").join(",")}`)
+    .join("|") + "|" + [...accountsCache.entries()]
+    .map(([provider, rows]) => `${provider}:${rows.map((row) => `${row.id}:${row.maskedKey}`).join(",")}`)
+    .join("|");
+  magpieRoutingPanel.sync(newRoutingHost && (routingHost ?? newRoutingHost), false, config.routingAccountNotes ?? {}, routingPresentationStamp);
+  const routingPanel = el.querySelector<HTMLElement>("[data-routing-panel]");
+  if (routingPanel && routingPanel.dataset.noteHandler !== "1") {
+    routingPanel.dataset.noteHandler = "1";
+    routingPanel.addEventListener("mp-note-edit", (event) => {
+      const { key, current } = (event as CustomEvent<{ key: string; current: string }>).detail;
+      void appPrompt({
+        title: t("customize.noteAccountMenu"),
+        placeholder: t("customize.notePh"),
+        initial: current,
+        confirmLabel: t("settings.save"),
+        allowEmpty: true,
+      }).then((value) => {
+        if (value === null) return;
+        const next = { ...(config.routingAccountNotes ?? {}) };
+        const note = normalizeNote(value);
+        if (note) next[key] = note;
+        else delete next[key];
+        config.routingAccountNotes = next;
+        magpieRoutingPanel.sync(routingPanel, false, next);
+        void patchConfig({ routingAccountNotes: next });
+      });
+    });
+  }
+  if (focusedRoutingToggle) el.querySelector<HTMLElement>("[data-routing-toggle]")?.focus({ preventScroll: true });
   el.scrollTop = scrollTop;
   const groupBar = el.querySelector<HTMLElement>(".overview-group-tabs");
   if (groupBar) {
@@ -20021,32 +20092,35 @@ async function openCardTokenReference(snapshot: Snapshot): Promise<void> {
     <div class="group-menu-title">${escapeHtml(t("modeldial.cardSource"))}</div>
     <p class="settings-note">${escapeHtml(t("modeldial.cardSourceHint", { provider: providerDisplayName(family), plan: snapshot.plan ?? "—" }))}</p>
     <div data-modeldial-windows></div>
+    <p class="settings-note" data-modeldial-cross-plan hidden></p>
     <p class="modeldial-meta" role="status">${escapeHtml(t("stats.loading"))}</p>
     <div class="modeldial-actions">
-      <button type="button" class="mini-btn">${escapeHtml(t("customize.done"))}</button>
+      <button type="button" class="mini-btn" data-modeldial-clear hidden>${escapeHtml(t("modeldial.clearBinding"))}</button>
+      <button type="button" class="mini-btn" data-modeldial-done>${escapeHtml(t("customize.done"))}</button>
       <button type="submit" class="mini-btn" disabled>${escapeHtml(t("settings.save"))}</button>
     </div>`;
   const status = dialog.querySelector<HTMLElement>("[role=status]")!;
   const fields = dialog.querySelector<HTMLElement>("[data-modeldial-windows]")!;
+  const crossPlanNote = dialog.querySelector<HTMLElement>("[data-modeldial-cross-plan]")!;
+  const clear = dialog.querySelector<HTMLButtonElement>("[data-modeldial-clear]")!;
   const save = dialog.querySelector<HTMLButtonElement>('[type="submit"]')!;
-  dialog.querySelector('[type="button"]')!.addEventListener("click", shell.close);
+  dialog.querySelector("[data-modeldial-done]")!.addEventListener("click", shell.close);
   shell.host.append(dialog);
   shell.focusFirst();
 
-  const reference = modelDialQuota ?? await readModelDialQuota();
+  const loaded = modelDialQuota && modelDialReferenceFresh(modelDialQuota)
+    ? modelDialQuota
+    : await readModelDialQuota();
+  const reference = loaded && modelDialReferenceFresh(loaded) ? loaded : null;
   if (!dialog.isConnected) return;
-  if (!reference) {
-    status.textContent = t("modeldial.unavailable");
-    return;
-  }
   const saved = providerLayout(snapshot.id).modelDialReferences;
   const windows = saved?.reportedPlan === snapshot.plan ? { ...saved.windows } : {};
   const rows = snapshot.metrics.filter((metric) => isModelDialQuotaMetric(family, metric));
   const rendered = new Set<string>();
   for (const metric of rows) {
     const id = modelDialWindowId(metric.label, metric.period_ms)!;
-    const options = modelDialOptions(reference, family, metric.period_ms);
-    if (!options.length || rendered.has(id)) continue;
+    const options = reference ? modelDialOptions(reference, family, metric.period_ms) : [];
+    if (rendered.has(id)) continue;
     rendered.add(id);
     const label = document.createElement("label");
     label.className = "modeldial-choice";
@@ -20054,13 +20128,49 @@ async function openCardTokenReference(snapshot: Snapshot): Promise<void> {
     name.textContent = displayMetricLabel(metric.label);
     const select = document.createElement("select");
     select.dataset.modeldialWindow = id;
-    select.add(new Option(t("modeldial.autoReference"), ""));
+    select.add(new Option(t("modeldial.noReference"), ""));
     for (const option of options) select.add(new Option(option, option));
-    select.value = options.includes(windows[id]) ? windows[id] : "";
+    const savedValue = windows[id];
+    if (savedValue && !options.includes(savedValue)) {
+      select.add(new Option(`${savedValue} · ${t("modeldial.unavailable")}`, savedValue));
+    }
+    select.value = savedValue ?? "";
+    select.addEventListener("change", updateCrossPlanNote);
     label.append(name, select);
     fields.append(label);
   }
-  status.textContent = rendered.size ? t("modeldial.referenceDate", { date: reference.published }) : t("modeldial.noMatchingWindow");
+  const planLabel = snapshot.plan ?? "";
+  function planMatches(selected: string): boolean {
+    return selected.split(" · ").some((part) => part.toLowerCase() === planLabel.toLowerCase());
+  }
+  function updateCrossPlanNote(): void {
+    const selected = [...fields.querySelectorAll<HTMLSelectElement>("select[data-modeldial-window]")]
+      .map((select) => select.value)
+      .find((value) => value && !planMatches(value));
+    crossPlanNote.hidden = !selected;
+    if (selected) crossPlanNote.textContent = t("modeldial.crossPlanSelected", { plan: planLabel, selected });
+  }
+  updateCrossPlanNote();
+  clear.hidden = !saved;
+  clear.addEventListener("click", async () => {
+    clear.disabled = true;
+    const layout = config.layout ?? { providerOrder: [], providers: {} };
+    const entry = { ...providerLayout(snapshot.id) };
+    delete entry.modelDialReferences;
+    try {
+      await patchConfig({ layout: { ...layout, providers: { ...layout.providers, [snapshot.id]: entry } } });
+      requestRender();
+      shell.close();
+    } catch {
+      status.textContent = t("modeldial.referenceSaveFailed");
+      clear.disabled = false;
+    }
+  });
+  status.textContent = reference
+    ? rendered.size
+      ? `${t("modeldial.referenceDate", { date: reference.published })} · ${t("modeldial.thirdParty")}`
+      : t("modeldial.noMatchingWindow")
+    : t("modeldial.unavailable");
   save.disabled = rendered.size === 0;
   dialog.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -20442,6 +20552,7 @@ const PANEL_PAGES: ReadonlyArray<readonly [string, string, string, string, UiIco
   ["notifications", "st-notifications", "settings.tabNotifications", "panel.desc.notifications", "bell"],
   ["privacy", "st-privacy", "settings.tabPrivacy", "panel.desc.privacy", "shield"],
   ["network", "st-network", "settings.tabNetwork", "panel.desc.network", "globe"],
+  ["lan-share", "st-lan-share", "settings.tabLanShare", "panel.desc.lanShare", "shareNetwork"],
   ["about", "st-about", "settings.tabAbout", "panel.desc.about", "info"],
 ];
 let activePanelPage = "general";
@@ -20470,7 +20581,7 @@ const panelPageMeta = (id: string) =>
 const PANEL_GROUPS: ReadonlyArray<readonly [string, string, readonly string[]]> = [
   ["general", "settings.group.general", ["general", "shortcuts", "notifications"]],
   ["data", "settings.group.data", ["usage", "stats"]],
-  ["network", "settings.group.network", ["network", "privacy"]],
+  ["network", "settings.group.network", ["network", "lan-share", "privacy"]],
   ["about", "settings.group.about", ["about"]],
 ];
 const PANEL_GROUP_STORE = "pane.settings.groups";
@@ -20594,6 +20705,7 @@ function activatePanelPage(pageId: string): void {
     else renderStatsPage();
   }
   if (pageId === "usage") syncSkeyAz();
+  if (pageId === "lan-share") refreshLanShare();
   document.querySelectorAll<HTMLElement>("#panel-nav [data-nav-section]").forEach((section) => {
     section
       .querySelector(".panel-nav-parent")
@@ -21839,6 +21951,7 @@ function buildPanelShell(): void {
   }
   network.body.append(modelDialDiagnostics());
   settingsView.append(network.section);
+  settingsView.append(mountLanShare());
 
   const frame = document.createElement("div");
   frame.className = "set-shell__frame";
@@ -23850,6 +23963,18 @@ async function openSettingsPanel(): Promise<void> {
     // dead, unscrollable page.
     const hit = event.target as HTMLElement | null;
     if (!hit || !providersEl.contains(hit)) return;
+    // The routing map has its own nested viewport. Its scrollbar and wheel
+    // must move that viewport first; otherwise this capture handler also
+    // moves the outer provider list, making the popover jump while the route
+    // list appears frozen (or both move at once).
+    const routingScroll = hit.closest<HTMLElement>(".mp-route-scroll");
+    if (routingScroll) {
+      const max = routingScroll.scrollHeight - routingScroll.clientHeight;
+      const before = routingScroll.scrollTop;
+      if (max > 0) routingScroll.scrollTop = Math.max(0, Math.min(max, before + event.deltaY));
+      if (routingScroll.scrollTop !== before) event.preventDefault();
+      return;
+    }
     const rect = providersEl.getBoundingClientRect();
     if (event.clientX < rect.left || event.clientX > rect.right ||
         event.clientY < rect.top || event.clientY > rect.bottom) return;
@@ -23884,10 +24009,16 @@ async function openSettingsPanel(): Promise<void> {
     requestRender();
   };
   providersEl.addEventListener("click", (e) => {
+    if ((e.target as Element).closest("[data-routing-toggle]")) {
+      showMagpieRouting = !showMagpieRouting;
+      requestRender();
+      return;
+    }
     const button = (e.target as Element).closest<HTMLElement>("[data-spend-metric]");
     if (button) {
       const metric = button.dataset.spendMetric;
       if (metric !== "cost" && metric !== "tokens" && metric !== "rtk") return;
+      showMagpieRouting = false;
       if (metric === "rtk") {
         ensureRtkTargets(true);
         void refreshRtkNow();
@@ -23905,7 +24036,8 @@ async function openSettingsPanel(): Promise<void> {
     if (groupBtn) {
       const grouping = groupBtn.dataset.spendGroup;
       if (grouping !== "tool" && grouping !== "model") return;
-      if (config.spendGrouping === grouping) return;
+      if (config.spendGrouping === grouping && !showMagpieRouting) return;
+      showMagpieRouting = false;
       config.spendGrouping = grouping;
       void patchConfig({ spendGrouping: grouping });
       requestRender();
@@ -24683,6 +24815,7 @@ async function openSettingsPanel(): Promise<void> {
   // waiting out the rest of the refresh interval. The panel form skips
   // this — it renders no cards, and usage-updated keeps its cache warm.
   document.addEventListener("visibilitychange", () => {
+    magpieRoutingPanel.visibility(document.hidden);
     if (document.hidden && pendingFontGuide !== "skip") dismissWhatsNew?.(true);
     if (!document.hidden) renderScheduler.flush();
   });
@@ -24708,7 +24841,9 @@ async function openSettingsPanel(): Promise<void> {
     applyCodeFont();
     syncAppearanceSettingsControls();
   });
+  void listen("popover-hidden", () => magpieRoutingPanel.visibility(true));
   const popoverShown = listen("popover-shown", () => {
+    magpieRoutingPanel.visibility(false);
     void checkForUpdate();
     // Land back on the surface the popover was dismissed on: copying an API
     // key in another window and coming back should not cost the user their
