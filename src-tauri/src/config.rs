@@ -267,6 +267,7 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     "resetExact",
     "timeFormat",
     "routingAccountNotes",
+    "routingAccountLinks",
     "layout",
     "appearance",
     "colorPalette",

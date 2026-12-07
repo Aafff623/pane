@@ -4586,7 +4586,7 @@ body.ui-scaled .popover {
 .mp-route-provider-head { display: flex; align-items: center; gap: 5px; margin: 0; padding: 2px 3px; font: inherit; font-weight: 600; }
 .mp-route-provider > .mp-route-accounts { margin-inline-start: 10px; padding-inline-start: 10px; border-inline-start: 1px solid var(--row-line); }
 .mp-route-account { --mp-route-tone: var(--border); padding: 6px 7px; border-radius: 7px; }
-.mp-route-account-line { display: grid; grid-template-columns: minmax(0, 1fr) 22px; align-items: start; gap: 5px; }
+.mp-route-account-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 5px; }
 .mp-route-account-line > .mp-route-reading { min-width: 0; }
 .mp-route-account + .mp-route-account { margin-block-start: 5px; }
 .mp-route-account:is([data-state="waiting"], [data-state="responding"], [data-state="fallback"], [data-state="cooldown"], [data-state="failed"]) {
@@ -4603,6 +4603,9 @@ body.ui-scaled .popover {
 .mp-route-note { align-self: start; display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--muted-foreground); opacity: .55; cursor: pointer; }
 .mp-route-note:hover, .mp-route-note:focus-visible { background: color-mix(in srgb, var(--foreground) 8%, transparent); color: var(--foreground); opacity: 1; }
 .mp-route-note svg { width: 12px; height: 12px; }
+.mp-route-note[data-mp-bind] { display: inline-flex; width: auto; min-width: 22px; padding-inline: 5px; gap: 3px; font-size: 10px; color: var(--primary); opacity: .8; }
+.mp-route-note[data-mp-bind]:hover, .mp-route-note[data-mp-bind]:focus-visible { opacity: 1; }
+.mp-route-bind-text { white-space: nowrap; }
 .mp-route-account:hover .mp-route-note, .mp-route-account:focus-within .mp-route-note { opacity: 1; }
 .mp-route-reading > .mp-route-account-head::before { content: none; }
 .mp-route-chevron { grid-area: 1 / 3; display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; color: var(--muted-foreground); transform: rotate(-90deg); transition: transform .18s ease; }

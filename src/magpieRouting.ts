@@ -18,6 +18,7 @@ export const routeStates = ["responding", "waiting", "fallback", "cooldown", "fa
 export interface RoutingAccount {
   id: string;
   key: string;
+  bindable?: boolean;
   label: string | null;
   provider: string;
   plan: string | null;
@@ -67,6 +68,20 @@ export function routingGroups(routes: Iterable<RoutingTrace>, harness: string) {
 }
 
 export type RoutingRow = { account: RoutingAccount; route: RoutingTrace };
+
+export function linkedRoutingAccount(
+  account: Pick<RoutingAccount, "key" | "bindable">,
+  accounts: { id?: string; magpieRouteKey?: string }[],
+  links: Record<string, string> | undefined,
+): string | undefined {
+  if (!account.bindable) return undefined;
+  const linkedId = links?.[account.key];
+  if (linkedId !== undefined) {
+    return accounts.some(({ id }) => id === linkedId) ? linkedId : undefined;
+  }
+  const matches = accounts.filter(({ id, magpieRouteKey }) => id && magpieRouteKey === account.key);
+  return matches.length === 1 ? matches[0].id : undefined;
+}
 
 export function activeRoute(account: RoutingAccount): boolean {
   return account.state === "waiting" || account.state === "responding";

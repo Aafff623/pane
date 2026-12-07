@@ -22,6 +22,7 @@ import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./o
 import { MECHANISMS } from "./providerMechanisms";
 import { uiIcon, type UiIconName } from "./uiIcons";
 import { createMagpieRoutingPanel, type RoutingQuotaPresentation } from "./ui/magpieRoutingPanel";
+import { linkedRoutingAccount, type RoutingAccount } from "./magpieRouting";
 import { isNewerVersion } from "./versions";
 import { fitDashboardTypography, observeDashboardTypography } from "./responsiveTypography";
 import { overviewResetAt, overviewTextReading } from "./overviewTextMetrics";
@@ -175,6 +176,7 @@ interface WorkBuddyUsage {
 
 interface Snapshot {
   id: string;
+  account_card_id?: string;
   name: string;
   plan: string | null;
   status: string;
@@ -645,6 +647,7 @@ interface Config {
   resetExact: boolean;
   timeFormat: "auto" | "12" | "24";
   routingAccountNotes?: Record<string, string>;
+  routingAccountLinks?: Record<string, string>;
   layout: Layout | null;
   appearance: "system" | "light" | "dark";
   colorPalette: ColorPalette;
@@ -734,6 +737,7 @@ const FRONTEND_CONFIG_KEYS = [
   "resetExact",
   "timeFormat",
   "routingAccountNotes",
+  "routingAccountLinks",
   "layout",
   "appearance",
   "colorPalette",
@@ -5556,10 +5560,20 @@ function applyPopoverDragRegion(locked: boolean): void {
 /// Magpie reports a single quota window per seat and its `who` for API keys is
 /// a masked key, not Pane's account email. Reuse Pane's own snapshots so the
 /// route row names the same account and shows both 5h and 7d readings.
-function routingSnapshot(account: import("./magpieRouting").RoutingAccount): Snapshot | undefined {
+function paneRoutingAccountId(account: RoutingAccount): string | undefined {
+  return linkedRoutingAccount(account, accountsCache.get(account.provider) ?? [], config.routingAccountLinks);
+}
+
+function routingSnapshot(account: RoutingAccount): Snapshot | undefined {
   const provider = account.provider;
   const label = account.label ?? "";
   const snapshots = lastSnapshots.filter((snapshot) => providerFamily(snapshot.id) === provider);
+  if (provider === "opendesign") {
+    const accountId = paneRoutingAccountId(account);
+    if (!accountId || isCardDisabled(accountId)) return undefined;
+    return snapshots.find((snapshot) => snapshot.status === "ok" && !snapshot.stale
+      && snapshot.account_card_id === accountId);
+  }
   if (label.includes("@")) {
     const [local, rest] = label.split("@");
     const head = local.replace(/\*+$/, "");
@@ -5585,7 +5599,12 @@ function routingSnapshot(account: import("./magpieRouting").RoutingAccount): Sna
   return undefined;
 }
 
-function routingAccountLabel(account: import("./magpieRouting").RoutingAccount): string {
+function routingAccountLabel(account: RoutingAccount): string {
+  const linkedId = paneRoutingAccountId(account);
+  if (linkedId) {
+    const label = labelForAccount(linkedId, accountsCache.get(account.provider) ?? []);
+    return maskRoutingAccountLabel(label);
+  }
   const snapshot = routingSnapshot(account);
   const email = snapshot?.name.split(" — ").pop()?.trim() ?? "";
   if (email.includes("@")) {
@@ -5596,7 +5615,12 @@ function routingAccountLabel(account: import("./magpieRouting").RoutingAccount):
   return account.label ?? "";
 }
 
-function routingAccountQuota(account: import("./magpieRouting").RoutingAccount): RoutingQuotaPresentation | null {
+function maskRoutingAccountLabel(label: string): string {
+  return label.replace(/([\w.+-]+)@([\w-]+)(?:\.[\w-]+)*/g, (_email, local: string, domain: string) =>
+    `${local.slice(0, 3)}***@${domain[0]}***`);
+}
+
+function routingAccountQuota(account: RoutingAccount): RoutingQuotaPresentation | null {
   const snapshot = routingSnapshot(account);
   if (!snapshot) return null;
   const progress = snapshot.metrics.filter((metric) => metric.kind === "progress" && metric.used_percent !== null);
@@ -5620,8 +5644,74 @@ function routingAccountQuota(account: import("./magpieRouting").RoutingAccount):
 const magpieRoutingPanel = createMagpieRoutingPanel({
   label: routingAccountLabel,
   quota: routingAccountQuota,
+  linkedAccount: paneRoutingAccountId,
 });
 let showMagpieRouting = false;
+
+async function openRoutingAccountLink(key: string, label: string, currentNote: string): Promise<void> {
+  const accounts = (accountsCache.get("opendesign") ?? []).filter((row) => row.id);
+  const unlockScroll = lockBackgroundScroll();
+  const shell = mountDialogShell({ overlayClass: "group-menu-overlay", onClose: unlockScroll });
+  const form = document.createElement("form");
+  form.className = "group-menu group-manage-panel card-pool-settings-dialog modeldial-bind-dialog";
+  form.setAttribute("role", "dialog");
+  form.setAttribute("aria-modal", "true");
+  form.setAttribute("aria-label", t("routing.editAccountLink"));
+  form.innerHTML = `
+    <div class="group-menu-title">${escapeHtml(t("routing.editAccountLink"))}</div>
+    <p class="settings-note">${escapeHtml(label)} · ${escapeHtml(t(accounts.length ? "routing.accountLinkHint" : "routing.accountLinkEmpty"))}</p>
+    <label class="modeldial-choice"><span>OpenDesign</span><select name="account"></select></label>
+    <label class="modeldial-choice"><span>${escapeHtml(t("routing.routeNote"))}</span>
+      <input class="form-input" name="note" type="text" autocomplete="off" spellcheck="false">
+    </label>
+    <p class="modeldial-meta" role="status"></p>
+    <div class="modeldial-actions">
+      <button class="mini-btn" type="button">${escapeHtml(t("dialog.cancel"))}</button>
+      <button class="mini-btn primary" type="submit">${escapeHtml(t("settings.save"))}</button>
+    </div>`;
+  const select = form.querySelector("select")!;
+  const input = form.querySelector("input")!;
+  const save = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+  const status = form.querySelector<HTMLElement>("[role=status]")!;
+  const automatic = linkedRoutingAccount({ bindable: true, key }, accounts, undefined);
+  const autoLabel = automatic ? ` · ${maskRoutingAccountLabel(labelForAccount(automatic, accounts))}` : "";
+  select.add(new Option(t("routing.accountLinkAuto") + autoLabel, ""));
+  select.add(new Option(t("routing.accountLinkNone"), "unlinked"));
+  for (const account of accounts) {
+    select.add(new Option(maskRoutingAccountLabel(labelForAccount(account.id!, accounts)), account.id));
+  }
+  const previous = config.routingAccountLinks?.[key];
+  select.value = previous === undefined ? "" : accounts.some((row) => row.id === previous) ? previous : "unlinked";
+  input.value = currentNote;
+  const updateNoteVisibility = () => {
+    input.closest("label")!.toggleAttribute("hidden", select.value ? select.value !== "unlinked" : !!automatic);
+  };
+  select.addEventListener("change", updateNoteVisibility);
+  updateNoteVisibility();
+  form.querySelector('[type="button"]')!.addEventListener("click", shell.close);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const links = { ...config.routingAccountLinks };
+    const notes = { ...config.routingAccountNotes };
+    if (select.value) links[key] = select.value;
+    else delete links[key];
+    const note = normalizeNote(input.value);
+    if (note) notes[key] = note;
+    else delete notes[key];
+    save.disabled = true;
+    try {
+      await patchConfig({ routingAccountLinks: links, routingAccountNotes: notes });
+      requestRender();
+      shell.close();
+    } catch {
+      status.textContent = t("footer.configSaveFailed", { err: configSaveError ?? "" });
+      save.disabled = false;
+    }
+  });
+  shell.host.append(form);
+  shell.focusFirst(select);
+}
 
 function renderTotalSpend(): string {
   if (!config.showTotalSpend) return "";
@@ -11776,6 +11866,7 @@ interface AccountEntry {
   label: string;
   email?: string;
   maskedKey: string;
+  magpieRouteKey?: string;
   baseUrl?: string | null;
 }
 
@@ -13890,17 +13981,24 @@ function renderDashboard(): void {
     (rtkSetupOpen ? renderRtkSetup() : "");
   const newRoutingHost = el.querySelector<HTMLElement>("[data-routing-panel]");
   if (newRoutingHost && routingHost) newRoutingHost.replaceWith(routingHost);
-  const routingPresentationStamp = lastSnapshots
-    .map((snapshot) => `${snapshot.id}:${snapshot.metrics.map((metric) => metric.used_percent ?? "").join(",")}`)
-    .join("|") + "|" + [...accountsCache.entries()]
-    .map(([provider, rows]) => `${provider}:${rows.map((row) => `${row.id}:${row.maskedKey}`).join(",")}`)
-    .join("|");
+  const routingPresentationStamp = newRoutingHost ? JSON.stringify([
+    lastSnapshots.map((snapshot) => [snapshot.id, snapshot.account_card_id, snapshot.status, snapshot.stale, snapshot.name,
+      snapshot.metrics.map((metric) => metric.used_percent)]),
+    [...accountsCache.entries()],
+    (accountsCache.get("opendesign") ?? []).map(({ id }) => id && [accountNote(id), isCardDisabled(id)]),
+    config.routingAccountLinks,
+  ]) : "";
   magpieRoutingPanel.sync(newRoutingHost && (routingHost ?? newRoutingHost), false, config.routingAccountNotes ?? {}, routingPresentationStamp);
   const routingPanel = el.querySelector<HTMLElement>("[data-routing-panel]");
   if (routingPanel && routingPanel.dataset.noteHandler !== "1") {
     routingPanel.dataset.noteHandler = "1";
     routingPanel.addEventListener("mp-note-edit", (event) => {
-      const { key, current } = (event as CustomEvent<{ key: string; current: string }>).detail;
+      const { key, current, bindingLabel } =
+        (event as CustomEvent<{ key: string; current: string; bindingLabel?: string }>).detail;
+      if (bindingLabel !== undefined) {
+        void openRoutingAccountLink(key, bindingLabel, current);
+        return;
+      }
       void appPrompt({
         title: t("customize.noteAccountMenu"),
         placeholder: t("customize.notePh"),

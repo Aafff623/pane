@@ -3,11 +3,58 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { mergeRouting, routingGroups, providerRoutingRows, routingAccountRows, routingSessions, reconciledCatalog, routingConnection, routingAgents, configurationEvidence } from "../src/magpieRouting.ts";
+import { mergeRouting, routingGroups, providerRoutingRows, routingAccountRows, routingSessions, reconciledCatalog, routingConnection, routingAgents, configurationEvidence, linkedRoutingAccount } from "../src/magpieRouting.ts";
 
 const route = (id, seq, agent, group, session) => ({ id, seq, agent, group, session, accounts: [], observed: "" });
 const group = { id: "group/normal", name: "Normal" };
 const update = (routes, ids, reset = false) => ({ status: "ready", cursor: { pid: 1, seq: 3 }, routes, ids, reset, groups: null });
+
+test("OpenDesign matches exact route identities and keeps explicit links and unlink choices", () => {
+  const accounts = [
+    { id: "opendesign@third", magpieRouteKey: "route-c" },
+    { id: "opendesign@first", magpieRouteKey: "route-a" },
+    { id: "opendesign@second" },
+  ];
+  const match = (key, links, list = accounts, bindable = true) =>
+    linkedRoutingAccount({ key, bindable }, list, links);
+  assert.equal(match("route-a"), "opendesign@first");
+  assert.equal(match("route-b"), undefined);
+  assert.equal(match("route-b", { "route-b": "opendesign@second" }), "opendesign@second");
+  assert.equal(match("route-c"), "opendesign@third");
+  assert.equal(match("route-a", { "route-a": "unlinked" }), undefined);
+  assert.equal(match("route-a", { "route-a": "opendesign@deleted" }), undefined);
+  assert.equal(match("route-a", undefined, accounts, false), undefined);
+  assert.equal(match("route-a", undefined, [...accounts, { id: "opendesign@collision", magpieRouteKey: "route-a" }]), undefined);
+});
+
+test("OpenDesign routing quota follows its verified account id regardless of the default card", () => {
+  const main = ts.createSourceFile("main.ts", readFileSync(new URL("../src/main.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+  const functions = main.statements.filter((node) => ts.isFunctionDeclaration(node)
+    && ["paneRoutingAccountId", "routingSnapshot", "routingAccountLabel", "maskRoutingAccountLabel"].includes(node.name?.text))
+    .map((node) => node.getText(main)).join("\n");
+  const accounts = [
+    { id: "opendesign@new-default", label: "Build account" },
+    { id: "opendesign@old-default", label: "Design account", magpieRouteKey: "route" },
+  ];
+  const staleDefault = { id: "opendesign", account_card_id: "opendesign@new-default", status: "ok" };
+  const matched = { id: "opendesign@old-default", account_card_id: "opendesign@old-default", status: "ok" };
+  const context = vm.createContext({
+    linkedRoutingAccount, accountsCache: new Map([["opendesign", accounts]]), config: {},
+    providerFamily: (id) => id.split("@")[0], isCardDisabled: () => false,
+    lastSnapshots: [staleDefault, matched], labelForAccount: (id) => accounts.find((account) => account.id === id).label,
+  });
+  vm.runInContext(ts.transpile(functions), context);
+  const route = { provider: "opendesign", key: "route", bindable: true, label: "sk-example" };
+  assert.equal(context.routingSnapshot(route), matched);
+  assert.equal(context.routingAccountLabel(route), "Design account");
+  accounts[1].label = "Renamed design account";
+  assert.equal(context.routingAccountLabel(route), "Renamed design account");
+  accounts[1].label = "designer@example.invalid";
+  assert.equal(context.routingAccountLabel(route), "des***@e***");
+  assert.equal(context.routingSnapshot({ ...route, key: "unknown" }), undefined);
+  matched.stale = true;
+  assert.equal(context.routingSnapshot(route), undefined);
+});
 
 test("incremental trace replaces by sequence and removes evicted identities", () => {
   const recent = route(1, 4, "codex", group, "first");

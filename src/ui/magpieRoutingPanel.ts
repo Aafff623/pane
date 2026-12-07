@@ -28,6 +28,7 @@ export interface RoutingQuotaPresentation {
 export interface RoutingPresentation {
   label?: (account: RoutingAccount) => string;
   quota?: (account: RoutingAccount) => RoutingQuotaPresentation | null;
+  linkedAccount?: (account: RoutingAccount) => string | undefined;
 }
 
 function quotaText(account: RoutingAccount): { compact: string; detail: string } {
@@ -79,10 +80,13 @@ function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded:
     const shortId = account.id.slice(0, 6);
     const keyForNote = noteKey(account);
     const note = normalizeNote(notes[keyForNote] ?? "");
-    const identity = note || presentation.label?.(account) || account.label || (account.plan ? `${account.plan} · ${shortId}` : t("routing.account", { id: shortId }));
+    const linkedId = presentation.linkedAccount?.(account);
+    const identity = (linkedId ? presentation.label?.(account) : note || presentation.label?.(account))
+      || account.label || (account.plan ? `${account.plan} · ${shortId}` : t("routing.account", { id: shortId }));
     const fallbackQuota = quotaText(account);
     const quota = presentation.quota?.(account) ?? { text: fallbackQuota.compact, detail: fallbackQuota.detail };
-    const alias = note && account.label ? account.label : "";
+    const alias = identity !== account.label ? account.label : "";
+    const description = [alias, accountModel(account)].filter(Boolean).join(" · ");
     const disclosure = JSON.stringify([primary.route.agent, group?.id, key]);
     const connections = [...new Set(paths.map(({ account, route }) => `${route.agent}\0${account.state}`))]
       .map((entry) => entry.split("\0"));
@@ -92,13 +96,13 @@ function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded:
         <summary class="mp-route-account-head" data-mp-paths="${escapeHtml(JSON.stringify(connections))}">
           <strong class="mp-route-cut" title="${escapeHtml(identity)}">${escapeHtml(identity)}</strong>
           <span class="mp-route-status" data-state="${account.state}">${escapeHtml(stateLabel(account.state))}</span>
-          <span class="mp-route-model mp-route-cut" title="${escapeHtml(accountModel(account))}">${escapeHtml(alias ? `${alias} · ${accountModel(account)}` : accountModel(account))}</span>
+          <span class="mp-route-model mp-route-cut" title="${escapeHtml(description)}">${escapeHtml(description)}</span>
           <span class="mp-route-chevron" aria-hidden="true">${uiIcon("caretDown")}</span>
           <span class="mp-route-quota mp-route-cut${account.exhausted ? " mp-route-exhausted" : ""}${quota.tone ? ` is-${quota.tone}` : ""}" title="${escapeHtml(quota.detail ?? quota.text)}">${escapeHtml(quota.text)}</span>
         </summary>
         <ul class="mp-route-history">${rows.map((reading) => `<li>${escapeHtml(readingDetail(reading))}</li>`).join("")}</ul>
       </details>
-      <button class="mp-route-note" type="button" data-mp-note="${escapeHtml(keyForNote)}" data-mp-note-value="${escapeHtml(note)}" aria-label="${escapeHtml(t("customize.noteAccountMenu"))}" title="${escapeHtml(t("customize.noteAccountMenu"))}">${uiIcon("pencil")}</button>
+      <button class="mp-route-note" type="button" data-mp-note="${escapeHtml(keyForNote)}"${account.bindable ? ` data-mp-bind="${escapeHtml(account.label ?? identity)}"` : ""} aria-label="${escapeHtml(t(account.bindable ? "routing.editAccountLink" : "customize.noteAccountMenu"))}" title="${escapeHtml(t(account.bindable ? "routing.editAccountLink" : "customize.noteAccountMenu"))}">${account.bindable ? uiIcon("key") + `<span class="mp-route-bind-text">${escapeHtml(t("routing.accountLinkAction"))}</span>` : uiIcon("pencil")}</button>
       </div>
       ${live.length ? `<ul class="mp-route-sessions">${[...routingSessions(live)].map((requests) => {
         const caption = sessionName(requests[0].route);
@@ -339,7 +343,7 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
       const current = normalizeNote(notes[key] ?? "");
       host?.dispatchEvent(new CustomEvent("mp-note-edit", {
         bubbles: true,
-        detail: { key, current },
+        detail: { key, current, bindingLabel: button.dataset.mpBind },
       }));
     });
     paint();

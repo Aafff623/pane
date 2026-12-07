@@ -113,6 +113,7 @@ struct TraceGroup {
 struct Seat {
     id: String,
     provider: String,
+    kind: Option<String>,
     who: Option<String>,
     model: String,
     fixed: Option<String>,
@@ -224,6 +225,8 @@ struct Account {
     id: String,
     /// Stable across Magpie restarts; `id` is a per-process display alias.
     key: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    bindable: bool,
     /// Magpie's own masked label (`who`) for this seat, when it has one.
     label: Option<String>,
     provider: String,
@@ -265,7 +268,7 @@ fn alias(value: &str) -> String {
 /// The alias above changes with each Magpie process. Notes need a key that
 /// survives a restart without exposing the seat's raw identity.
 fn stable_key(value: &str) -> String {
-    crate::identity::stable_card_id("magpie", b"pane-routing-note-v1\0", value.as_bytes())
+    crate::identity::magpie_seat_key(value)
 }
 
 /// Magpie already masks API keys as `sk-a…0-CF`; email seats arrive in full.
@@ -372,6 +375,10 @@ fn project(
             Account {
                 id: alias(&seat.id),
                 key: stable_key(&seat.id),
+                bindable: seat.provider == "opendesign" && seat.kind.as_deref() == Some("key")
+                    && seat.id.strip_prefix("opendesign#").is_some_and(|id| {
+                        id.len() == 10 && id.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+                    }),
                 label: masked_label(seat.who.as_deref()),
                 provider: display(&seat.provider),
                 plan: seat.plan.as_deref().map(display),
@@ -406,6 +413,7 @@ fn project(
         accounts.push(Account {
             id: alias(&attempt.id),
             key: stable_key(&attempt.id),
+            bindable: false,
             label: None,
             provider: String::new(),
             plan: None,
@@ -436,6 +444,7 @@ fn project(
         accounts.push(Account {
             id: alias(&format!("unassigned:{}", route.id)),
             key: stable_key(&format!("unassigned:{}", route.id)),
+            bindable: false,
             label: None,
             provider: String::new(),
             plan: None,

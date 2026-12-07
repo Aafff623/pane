@@ -82,7 +82,22 @@ pub async fn start() -> Result<DeviceCode, String> {
 
 enum PollState {
     Pending,
-    Approved(String),
+    Approved(ApprovedLogin),
+}
+
+pub(crate) struct ApprovedLogin {
+    pub control_key: String,
+    pub route_key: Option<String>,
+}
+
+fn approved_login(doc: &Value) -> Result<ApprovedLogin, String> {
+    let control_key = doc["controlKey"].as_str().map(str::trim)
+        .filter(|key| !key.is_empty())
+        .ok_or("OpenDesign 已批准但没有返回控制面凭据")?;
+    let route_key = doc["runtimeKey"].as_str().map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(crate::identity::opendesign_route_key);
+    Ok(ApprovedLogin { control_key: control_key.into(), route_key })
 }
 
 async fn poll(device: &DeviceCode) -> Result<PollState, String> {
@@ -108,13 +123,7 @@ async fn poll(device: &DeviceCode) -> Result<PollState, String> {
     }
     let doc = super::json_body(resp, MAX_BODY_BYTES, "OpenDesign 授权轮询").await?;
     match doc.get("status").and_then(Value::as_str) {
-        Some("approved") => doc
-            .get("controlKey")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .map(|k| PollState::Approved(k.to_string()))
-            .ok_or_else(|| "OpenDesign 已批准但没有返回控制面凭据".to_string()),
+        Some("approved") => approved_login(&doc).map(PollState::Approved),
         Some("pending") => Ok(PollState::Pending),
         Some("denied") => Err("OpenDesign 授权被拒绝，请重新登录。".into()),
         Some("expired") => Err("OpenDesign 授权码已过期，请重新登录。".into()),
@@ -130,7 +139,7 @@ async fn poll(device: &DeviceCode) -> Result<PollState, String> {
 /// client-rendered SPA that paints nothing in one (verified 2026-11-25 in a
 /// plain Chrome window too, so the page is at fault, not the container).
 #[cfg(not(feature = "harness"))]
-pub async fn authorize(app: &tauri::AppHandle) -> Result<String, String> {
+pub(crate) async fn authorize(app: &tauri::AppHandle) -> Result<ApprovedLogin, String> {
     static LOGIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = LOGIN_LOCK
         .try_lock()
@@ -179,6 +188,22 @@ pub async fn authorize(app: &tauri::AppHandle) -> Result<String, String> {
 }
 
 #[cfg(feature = "harness")]
-pub async fn authorize(_app: &tauri::AppHandle) -> Result<String, String> {
+pub(crate) async fn authorize(_app: &tauri::AppHandle) -> Result<ApprovedLogin, String> {
     Err("OpenDesign 登录在测试环境中不可用".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approval_keeps_only_the_opaque_magpie_identity_of_the_runtime_key() {
+        let approval = approved_login(&json!({
+            "controlKey": "synthetic-control",
+            "runtimeKey": "synthetic-runtime-key"
+        })).unwrap();
+        assert_eq!(approval.control_key, "synthetic-control");
+        assert_eq!(approval.route_key, Some(crate::identity::magpie_seat_key("opendesign#2a0093d01c")));
+        assert!(approved_login(&json!({"controlKey": "synthetic-control"})).unwrap().route_key.is_none());
+    }
 }
