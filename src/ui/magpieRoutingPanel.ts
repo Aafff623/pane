@@ -6,6 +6,7 @@ import { uiIcon } from "../uiIcons";
 import { mergeRouting, routingGroups, routingAccountRows, routingSessions, routingConnection, reconciledCatalog, routingAgents, configurationEvidence, type RoutingAccount, type RoutingConfiguration, type RoutingCursor, type RoutingGroup, type RoutingRead, type RoutingRow, type RoutingTrace } from "../magpieRouting";
 
 const harnessNames = new Map([["codex", "Codex"], ["claude", "Claude Code"], ["opencode", "OpenCode"]]);
+const NOTE_MAX_CODE_POINTS = 48;
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (character) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[character]!);
@@ -15,6 +16,8 @@ const stateLabel = (state: RoutingAccount["state"]) => t(`routing.${state}`);
 const accountModel = (account: RoutingAccount) => [account.model, account.effort].filter(Boolean).join(" · ") || "—";
 const sessionName = (route: RoutingTrace) => route.session_title || (route.session
   ? t("routing.session", { id: route.session.slice(0, 8) }) : t("routing.unknownSession"));
+const noteKey = (account: RoutingAccount) => account.key;
+const normalizeNote = (note: string) => [...note.replace(/\s+/g, " ").trim()].slice(0, NOTE_MAX_CODE_POINTS).join("");
 
 function quotaText(account: RoutingAccount): { compact: string; detail: string } {
   const quota = account.quota;
@@ -45,7 +48,7 @@ function readingDetail({ account, route }: RoutingRow): string {
   ].filter(Boolean).join(" · ");
 }
 
-function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded: Set<string>): string {
+function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded: Set<string>, notes: Record<string, string>): string {
   const accounts = routingAccountRows(routes);
   const groupState = stateOrder.find((state) => accounts.some(({ paths }) => paths.some(({ account }) => account.state === state))) ?? "idle";
   const providers = new Map<string, { name: string; icon: string; rows: string[] }>();
@@ -63,12 +66,15 @@ function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded:
       providers.set(providerKey, section);
     }
     const shortId = account.id.slice(0, 6);
-    const identity = account.plan ? `${account.plan} · ${shortId}` : t("routing.account", { id: shortId });
+    const keyForNote = noteKey(account);
+    const note = normalizeNote(notes[keyForNote] ?? "");
+    const identity = note || (account.plan ? `${account.plan} · ${shortId}` : t("routing.account", { id: shortId }));
     const quota = quotaText(account);
     const disclosure = JSON.stringify([primary.route.agent, group?.id, key]);
     const connections = [...new Set(paths.map(({ account, route }) => `${route.agent}\0${account.state}`))]
       .map((entry) => entry.split("\0"));
     section.rows.push(`<li class="mp-route-account" data-state="${state ?? "idle"}">
+      <div class="mp-route-account-line">
       <details class="mp-route-reading" data-mp-disclosure="${escapeHtml(disclosure)}"${expanded.has(disclosure) ? " open" : ""}>
         <summary class="mp-route-account-head" data-mp-paths="${escapeHtml(JSON.stringify(connections))}">
           <strong class="mp-route-cut" title="${escapeHtml(identity)}">${escapeHtml(identity)}</strong>
@@ -78,6 +84,8 @@ function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded:
         </summary>
         <ul class="mp-route-history">${rows.map((reading) => `<li>${escapeHtml(readingDetail(reading))}</li>`).join("")}</ul>
       </details>
+      <button class="mp-route-note" type="button" data-mp-note="${escapeHtml(keyForNote)}" data-mp-note-value="${escapeHtml(note)}" aria-label="${escapeHtml(t("customize.noteAccountMenu"))}" title="${escapeHtml(t("customize.noteAccountMenu"))}">${uiIcon("pencil")}</button>
+      </div>
       ${live.length ? `<ul class="mp-route-sessions">${[...routingSessions(live)].map((requests) => {
         const caption = sessionName(requests[0].route);
         const requestLabels = requests.map(({ account: current }) => `${accountModel(current)} · ${stateLabel(current.state)}`);
@@ -136,6 +144,7 @@ function connectGroups(host: HTMLElement) {
 
 export function createMagpieRoutingPanel() {
   let host: HTMLElement | null = null;
+  let notes: Record<string, string> = {};
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let running = false;
   let suspended = false;
@@ -200,7 +209,7 @@ export function createMagpieRoutingPanel() {
           return `<div class="mp-route-origin" data-mp-origin="${escapeHtml(origin)}">${providerVisual(origin)?.iconSvg ?? uiIcon("terminal")}<span class="mp-route-cut" title="${escapeHtml(name)}">${escapeHtml(name)}</span></div>`;
         }).join("")}</div>
         <div class="mp-route-scroll" data-mp-scroll="${escapeHtml(harness)}" tabindex="0" role="region" aria-label="${escapeHtml(t("routing.toggle"))}">
-          <div class="mp-route-groups">${groups.map(({group, routes}) => groupCard(group, routes, expanded)).join("")}</div>
+        <div class="mp-route-groups">${groups.map(({group, routes}) => groupCard(group, routes, expanded, notes)).join("")}</div>
         </div></div>` : message("routing.empty")}
       ${configured.length || evidence.visible.length || evidence.bindings.length ? `<details class="mp-route-catalog" data-mp-disclosure="configured"${expanded.has("configured") ? " open" : ""}><summary>${escapeHtml(t("routing.configured"))}</summary>
         ${evidence.visible.length ? `<p>${escapeHtml(t("routing.visible", { groups: bindingNames(evidence.visible) }))}</p>` : ""}
@@ -265,8 +274,10 @@ export function createMagpieRoutingPanel() {
     }
   }
 
-  function sync(next: HTMLElement | null, reset = false) {
-    if (!reset && next === host) return;
+  function sync(next: HTMLElement | null, reset = false, nextNotes: Record<string, string> = notes) {
+    const notesChanged = reset || JSON.stringify(nextNotes) !== JSON.stringify(notes);
+    if (!reset && next === host && !notesChanged) return;
+    notes = nextNotes;
     const newHost = next !== host;
     clearTimeout(timeout);
     generation++;
@@ -289,6 +300,18 @@ export function createMagpieRoutingPanel() {
     if (newHost) host.addEventListener("focusout", () => queueMicrotask(() => {
       if (pendingPaint && !host?.querySelector("[data-mp-harness]")?.matches(":focus")) paint();
     }));
+    if (newHost) host.addEventListener("click", (event) => {
+      const button = (event.target as Element | null)?.closest<HTMLButtonElement>("[data-mp-note]");
+      if (!button) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const key = button.dataset.mpNote!;
+      const current = normalizeNote(notes[key] ?? "");
+      host?.dispatchEvent(new CustomEvent("mp-note-edit", {
+        bubbles: true,
+        detail: { key, current },
+      }));
+    });
     paint();
     void poll();
   }

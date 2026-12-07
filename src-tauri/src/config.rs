@@ -266,6 +266,7 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     "meterMode",
     "resetExact",
     "timeFormat",
+    "routingAccountNotes",
     "layout",
     "appearance",
     "colorPalette",
