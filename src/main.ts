@@ -5518,8 +5518,13 @@ function routingSnapshot(account: import("./magpieRouting").RoutingAccount): Sna
     const [local, rest] = label.split("@");
     const head = local.replace(/\*+$/, "");
     const domain = rest.split(" · ")[0];
+    const [domainHead, domainTail] = domain.split("***");
+    const suffix = domainTail ?? "";
     const matched = snapshots.find((snapshot) =>
-      snapshot.name.includes(head) && snapshot.name.includes(domain));
+      snapshot.name.includes(head)
+      && (suffix
+        ? snapshot.name.includes(`@${domainHead}`) && snapshot.name.endsWith(suffix)
+        : snapshot.name.includes(domain)));
     if (matched) return matched;
     // The default Codex login is named just "Codex" and has no email in its
     // snapshot name. Its seat still carries the email, so use that provider's
@@ -5539,7 +5544,8 @@ function routingAccountLabel(account: import("./magpieRouting").RoutingAccount):
   const email = snapshot?.name.split(" — ").pop()?.trim() ?? "";
   if (email.includes("@")) {
     const [local, domain] = email.split("@");
-    return `${[...local].slice(0, 3).join("")}***@${domain}`;
+    const [name, suffix] = domain.split(".", 2);
+    return `${[...local].slice(0, 3).join("")}***@${name.charAt(0)}***${suffix ? `.${suffix}` : ""}`;
   }
   return account.label ?? "";
 }

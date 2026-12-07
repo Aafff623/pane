@@ -281,7 +281,15 @@ fn masked_label(who: Option<&str>) -> Option<String> {
     let masked = match identity.split_once('@') {
         Some((local, domain)) => {
             let head: String = local.chars().take(3).collect();
-            format!("{head}***@{domain}")
+            let (name, suffix) = domain
+                .split_once('.')
+                .map_or((domain, ""), |(name, suffix)| (name, suffix));
+            let domain_head = name.chars().next().unwrap_or('*');
+            if suffix.is_empty() {
+                format!("{head}***@{domain_head}***")
+            } else {
+                format!("{head}***@{domain_head}***.{suffix}")
+            }
         }
         None => identity.to_string(),
     };
@@ -308,7 +316,7 @@ mod note_key_tests {
     fn masked_label_keeps_a_short_email_prefix_and_masked_key() {
         assert_eq!(
             super::masked_label(Some("laiyif68@gmail.com · Team")).as_deref(),
-            Some("lai***@gmail.com · Team")
+            Some("lai***@g***.com · Team")
         );
         assert_eq!(
             super::masked_label(Some("sk-a…0-CF")).as_deref(),
