@@ -255,7 +255,7 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
     running = true;
     const owner = generation;
     try {
-      const update = await invoke<RoutingRead>("read_magpie_routing", { cursor });
+      const update = await invoke<RoutingRead>("read_magpie_routing", { cursor, background: popoverHidden || !host });
       if (owner !== generation) return;
       if (update.status === "hidden") {
         cursor = null;
@@ -350,6 +350,7 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
     popoverHidden = hidden;
     host?.toggleAttribute("data-routing-hidden", hidden);
     clearTimeout(timeout);
+    if (!hidden) suspended = false;
     if (document.hidden || suspended) return;
     if (!hidden) {
       paint();

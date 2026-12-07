@@ -134,3 +134,33 @@ test("hiding keeps low-frequency polling without clearing the cache, and detachi
   assert.match(host.innerHTML, /routing.empty/);
   assert.equal(inflight.length, 1);
 });
+
+test("a hidden gateway pauses polling and visibility(false) resumes it", async () => {
+  const source = readFileSync(new URL("../src/ui/magpieRoutingPanel.ts", import.meta.url), "utf8")
+    .replace(/^import .*;\r?\n/gm, "").replace(/\bexport\s+/g, "");
+  const timers = new Map();
+  const inflight = [];
+  const document = { hidden: false, activeElement: null };
+  const context = vm.createContext({
+    document, ResizeObserver: class { disconnect() {} },
+    t: (key) => key, routingGroups, mergeRouting, reconciledCatalog, routingAgents, configurationEvidence,
+    invoke: (_command, { cursor }) => new Promise((resolve) => inflight.push({ cursor, resolve })),
+    setTimeout: (callback) => { const token = Symbol(); timers.set(token, callback); return token; },
+    clearTimeout: (token) => timers.delete(token),
+  });
+  const panel = vm.runInContext(`${ts.transpile(source)}\ncreateMagpieRoutingPanel()`, context);
+  const host = {
+    dataset: {}, innerHTML: "", contains: () => false, querySelector: () => null, querySelectorAll: () => [],
+    addEventListener() {}, toggleAttribute() {},
+  };
+  const tick = () => new Promise(setImmediate);
+  panel.sync(host);
+  inflight.shift().resolve({ status: "hidden" });
+  await tick();
+  assert.equal(timers.size, 0);
+  panel.visibility(false);
+  assert.equal(inflight.length, 1);
+  inflight.shift().resolve(update([], [], true));
+  await tick();
+  assert.match(host.innerHTML, /routing.empty/);
+});

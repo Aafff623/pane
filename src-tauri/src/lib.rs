@@ -3327,8 +3327,8 @@ async fn fetch_modeldial_radar() -> modeldial_radar::Radar {
 }
 
 #[tauri::command]
-async fn read_magpie_routing(app: tauri::AppHandle, cursor: Option<magpie_routing::Cursor>) -> magpie_routing::Read {
-    if main_popover_visible(&app) { magpie_routing::read(cursor).await }
+async fn read_magpie_routing(app: tauri::AppHandle, cursor: Option<magpie_routing::Cursor>, background: Option<bool>) -> magpie_routing::Read {
+    if background.unwrap_or(false) || main_popover_visible(&app) { magpie_routing::read(cursor).await }
     else { magpie_routing::Read::Hidden }
 }
 
