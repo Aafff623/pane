@@ -22,7 +22,7 @@ import { mountLanShare, refreshLanShare } from "./settings/lanShare";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
 import { MECHANISMS } from "./providerMechanisms";
 import { uiIcon, type UiIconName } from "./uiIcons";
-import { createMagpieRoutingPanel } from "./ui/magpieRoutingPanel";
+import { createMagpieRoutingPanel, type RoutingQuotaPresentation } from "./ui/magpieRoutingPanel";
 import { isNewerVersion } from "./versions";
 import { fitDashboardTypography, observeDashboardTypography } from "./responsiveTypography";
 import { overviewResetAt, overviewTextReading } from "./overviewTextMetrics";
@@ -5507,7 +5507,68 @@ function applyPopoverDragRegion(locked: boolean): void {
   }
 }
 
-const magpieRoutingPanel = createMagpieRoutingPanel();
+/// Magpie reports a single quota window per seat and its `who` for API keys is
+/// a masked key, not Pane's account email. Reuse Pane's own snapshots so the
+/// route row names the same account and shows both 5h and 7d readings.
+function routingSnapshot(account: import("./magpieRouting").RoutingAccount): Snapshot | undefined {
+  const provider = account.provider;
+  const label = account.label ?? "";
+  const snapshots = lastSnapshots.filter((snapshot) => providerFamily(snapshot.id) === provider);
+  if (label.includes("@")) {
+    const [local, rest] = label.split("@");
+    const head = local.replace(/\*+$/, "");
+    const domain = rest.split(" · ")[0];
+    const matched = snapshots.find((snapshot) =>
+      snapshot.name.includes(head) && snapshot.name.includes(domain));
+    if (matched) return matched;
+    // The default Codex login is named just "Codex" and has no email in its
+    // snapshot name. Its seat still carries the email, so use that provider's
+    // default snapshot rather than dropping the 5h/7d readings.
+    return snapshots.find((snapshot) => snapshot.id === provider);
+  }
+  if (label.startsWith("sk-")) {
+    const tail = label.includes("…") ? label.split("…").pop()! : label.slice(-4);
+    const entry = (accountsCache.get(provider) ?? []).find((row) => row.maskedKey?.endsWith(tail));
+    return entry ? snapshots.find((snapshot) => snapshot.id === entry.id) : undefined;
+  }
+  return undefined;
+}
+
+function routingAccountLabel(account: import("./magpieRouting").RoutingAccount): string {
+  const snapshot = routingSnapshot(account);
+  const email = snapshot?.name.split(" — ").pop()?.trim() ?? "";
+  if (email.includes("@")) {
+    const [local, domain] = email.split("@");
+    return `${[...local].slice(0, 3).join("")}***@${domain}`;
+  }
+  return account.label ?? "";
+}
+
+function routingAccountQuota(account: import("./magpieRouting").RoutingAccount): RoutingQuotaPresentation | null {
+  const snapshot = routingSnapshot(account);
+  if (!snapshot) return null;
+  const progress = snapshot.metrics.filter((metric) => metric.kind === "progress" && metric.used_percent !== null);
+  const session = progress.find((metric) => /5\s*(小时|h|hour)/i.test(metric.label) || /session/i.test(metric.label));
+  const weekly = progress.find((metric) => /7\s*(天|d|day)/i.test(metric.label) || /weekly/i.test(metric.label));
+  const readings = [
+    session ? { key: "5H", metric: session } : null,
+    weekly ? { key: "7D", metric: weekly } : null,
+  ].filter((reading) => reading !== null);
+  if (!readings.length) return null;
+  const remaining = readings.map(({ metric }) => Math.max(0, Math.min(100, 100 - metric.used_percent!)));
+  const lowest = Math.min(...remaining);
+  const tone = lowest <= 15 ? "red" : lowest <= 35 ? "blue" : "green";
+  return {
+    text: readings.map(({ key, metric }) => `${key} 剩 ${Math.round(Math.max(0, 100 - metric.used_percent!))}%`).join(" · "),
+    detail: readings.map(({ key, metric }) => `${key} ${metric.label} · 已用 ${metric.used_percent!.toFixed(0)}%`).join(" · "),
+    tone,
+  };
+}
+
+const magpieRoutingPanel = createMagpieRoutingPanel({
+  label: routingAccountLabel,
+  quota: routingAccountQuota,
+});
 let showMagpieRouting = false;
 
 function renderTotalSpend(): string {
@@ -5515,7 +5576,7 @@ function renderTotalSpend(): string {
   const isFolded = isSpendFolded();
   const rtkMode = config.spendMetric === "rtk";
   const routingToggle = `<button type="button" class="mini-btn mp-route-toggle" data-routing-toggle aria-pressed="${showMagpieRouting}">${uiIcon("columns")}${escapeHtml(t("routing.toggle"))}</button>`;
-  const routingBody = '<div class="card-panel" data-routing-panel></div>';
+  const routingBody = '<div class="mp-route-shell" data-routing-panel></div>';
   const metricTabsHtml = `<div class="spend-metric-tabs" role="group" aria-label="${escapeHtml(t("spend.metricLabel"))}">
     ${(["cost", "tokens"] as const).map((metric) => `<button class="tab spend-metric-tab${config.spendMetric === metric ? " active" : ""}" data-spend-metric="${metric}">${escapeHtml(t(METRIC_NAMES[metric]))}</button>`).join("")}
     ${rtkMetricTabHtml()}
@@ -13778,7 +13839,12 @@ function renderDashboard(): void {
     (rtkSetupOpen ? renderRtkSetup() : "");
   const newRoutingHost = el.querySelector<HTMLElement>("[data-routing-panel]");
   if (newRoutingHost && routingHost) newRoutingHost.replaceWith(routingHost);
-  magpieRoutingPanel.sync(newRoutingHost && (routingHost ?? newRoutingHost), false, config.routingAccountNotes ?? {});
+  const routingPresentationStamp = lastSnapshots
+    .map((snapshot) => `${snapshot.id}:${snapshot.metrics.map((metric) => metric.used_percent ?? "").join(",")}`)
+    .join("|") + "|" + [...accountsCache.entries()]
+    .map(([provider, rows]) => `${provider}:${rows.map((row) => `${row.id}:${row.maskedKey}`).join(",")}`)
+    .join("|");
+  magpieRoutingPanel.sync(newRoutingHost && (routingHost ?? newRoutingHost), false, config.routingAccountNotes ?? {}, routingPresentationStamp);
   const routingPanel = el.querySelector<HTMLElement>("[data-routing-panel]");
   if (routingPanel && routingPanel.dataset.noteHandler !== "1") {
     routingPanel.dataset.noteHandler = "1";

@@ -19,6 +19,17 @@ const sessionName = (route: RoutingTrace) => route.session_title || (route.sessi
 const noteKey = (account: RoutingAccount) => account.key;
 const normalizeNote = (note: string) => [...note.replace(/\s+/g, " ").trim()].slice(0, NOTE_MAX_CODE_POINTS).join("");
 
+export interface RoutingQuotaPresentation {
+  text: string;
+  detail?: string;
+  tone?: "red" | "blue" | "green";
+}
+
+export interface RoutingPresentation {
+  label?: (account: RoutingAccount) => string;
+  quota?: (account: RoutingAccount) => RoutingQuotaPresentation | null;
+}
+
 function quotaText(account: RoutingAccount): { compact: string; detail: string } {
   const quota = account.quota;
   if (!quota) return { compact: "—", detail: t("routing.unknown") };
@@ -48,7 +59,7 @@ function readingDetail({ account, route }: RoutingRow): string {
   ].filter(Boolean).join(" · ");
 }
 
-function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded: Set<string>, notes: Record<string, string>): string {
+function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded: Set<string>, notes: Record<string, string>, presentation: RoutingPresentation): string {
   const accounts = routingAccountRows(routes);
   const groupState = stateOrder.find((state) => accounts.some(({ paths }) => paths.some(({ account }) => account.state === state))) ?? "idle";
   const providers = new Map<string, { name: string; icon: string; rows: string[] }>();
@@ -68,8 +79,10 @@ function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded:
     const shortId = account.id.slice(0, 6);
     const keyForNote = noteKey(account);
     const note = normalizeNote(notes[keyForNote] ?? "");
-    const identity = note || (account.plan ? `${account.plan} · ${shortId}` : t("routing.account", { id: shortId }));
-    const quota = quotaText(account);
+    const identity = note || presentation.label?.(account) || account.label || (account.plan ? `${account.plan} · ${shortId}` : t("routing.account", { id: shortId }));
+    const fallbackQuota = quotaText(account);
+    const quota = presentation.quota?.(account) ?? { text: fallbackQuota.compact, detail: fallbackQuota.detail };
+    const alias = note && account.label ? account.label : "";
     const disclosure = JSON.stringify([primary.route.agent, group?.id, key]);
     const connections = [...new Set(paths.map(({ account, route }) => `${route.agent}\0${account.state}`))]
       .map((entry) => entry.split("\0"));
@@ -79,8 +92,9 @@ function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded:
         <summary class="mp-route-account-head" data-mp-paths="${escapeHtml(JSON.stringify(connections))}">
           <strong class="mp-route-cut" title="${escapeHtml(identity)}">${escapeHtml(identity)}</strong>
           <span class="mp-route-status" data-state="${account.state}">${escapeHtml(stateLabel(account.state))}</span>
-          <span class="mp-route-model mp-route-cut" title="${escapeHtml(accountModel(account))}">${escapeHtml(accountModel(account))}</span>
-          <span class="mp-route-quota mp-route-cut${account.exhausted ? " mp-route-exhausted" : ""}" title="${escapeHtml(quota.detail)}">${escapeHtml(quota.compact)}</span>
+          <span class="mp-route-model mp-route-cut" title="${escapeHtml(accountModel(account))}">${escapeHtml(alias ? `${alias} · ${accountModel(account)}` : accountModel(account))}</span>
+          <span class="mp-route-chevron" aria-hidden="true">${uiIcon("caretDown")}</span>
+          <span class="mp-route-quota mp-route-cut${account.exhausted ? " mp-route-exhausted" : ""}${quota.tone ? ` is-${quota.tone}` : ""}" title="${escapeHtml(quota.detail ?? quota.text)}">${escapeHtml(quota.text)}</span>
         </summary>
         <ul class="mp-route-history">${rows.map((reading) => `<li>${escapeHtml(readingDetail(reading))}</li>`).join("")}</ul>
       </details>
@@ -142,7 +156,7 @@ function connectGroups(host: HTMLElement) {
   if (svg.innerHTML !== markup) svg.innerHTML = markup;
 }
 
-export function createMagpieRoutingPanel() {
+export function createMagpieRoutingPanel(presentation: RoutingPresentation = {}) {
   let host: HTMLElement | null = null;
   let notes: Record<string, string> = {};
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -154,6 +168,7 @@ export function createMagpieRoutingPanel() {
   let catalog: RoutingGroup[] = [];
   let configuration: RoutingConfiguration | null = null;
   let harness = "";
+  let presentationStamp = "";
   let status: RoutingRead["status"] | "loading" = "loading";
   let pendingPaint = false;
   const expanded = new Set<string>();
@@ -209,7 +224,7 @@ export function createMagpieRoutingPanel() {
           return `<div class="mp-route-origin" data-mp-origin="${escapeHtml(origin)}">${providerVisual(origin)?.iconSvg ?? uiIcon("terminal")}<span class="mp-route-cut" title="${escapeHtml(name)}">${escapeHtml(name)}</span></div>`;
         }).join("")}</div>
         <div class="mp-route-scroll" data-mp-scroll="${escapeHtml(harness)}" tabindex="0" role="region" aria-label="${escapeHtml(t("routing.toggle"))}">
-        <div class="mp-route-groups">${groups.map(({group, routes}) => groupCard(group, routes, expanded, notes)).join("")}</div>
+        <div class="mp-route-groups">${groups.map(({group, routes}) => groupCard(group, routes, expanded, notes, presentation)).join("")}</div>
         </div></div>` : message("routing.empty")}
       ${configured.length || evidence.visible.length || evidence.bindings.length ? `<details class="mp-route-catalog" data-mp-disclosure="configured"${expanded.has("configured") ? " open" : ""}><summary>${escapeHtml(t("routing.configured"))}</summary>
         ${evidence.visible.length ? `<p>${escapeHtml(t("routing.visible", { groups: bindingNames(evidence.visible) }))}</p>` : ""}
@@ -274,10 +289,12 @@ export function createMagpieRoutingPanel() {
     }
   }
 
-  function sync(next: HTMLElement | null, reset = false, nextNotes: Record<string, string> = notes) {
+  function sync(next: HTMLElement | null, reset = false, nextNotes: Record<string, string> = notes, nextStamp = presentationStamp) {
     const notesChanged = reset || JSON.stringify(nextNotes) !== JSON.stringify(notes);
-    if (!reset && next === host && !notesChanged) return;
+    const presentationChanged = nextStamp !== presentationStamp;
+    if (!reset && next === host && !notesChanged && !presentationChanged) return;
     notes = nextNotes;
+    presentationStamp = nextStamp;
     const newHost = next !== host;
     clearTimeout(timeout);
     generation++;

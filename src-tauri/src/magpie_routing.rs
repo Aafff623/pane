@@ -113,6 +113,7 @@ struct TraceGroup {
 struct Seat {
     id: String,
     provider: String,
+    who: Option<String>,
     model: String,
     fixed: Option<String>,
     plan: Option<String>,
@@ -223,6 +224,8 @@ struct Account {
     id: String,
     /// Stable across Magpie restarts; `id` is a per-process display alias.
     key: String,
+    /// Magpie's own masked label (`who`) for this seat, when it has one.
+    label: Option<String>,
     provider: String,
     plan: Option<String>,
     model: String,
@@ -265,6 +268,31 @@ fn stable_key(value: &str) -> String {
     crate::identity::stable_card_id("magpie", b"pane-routing-note-v1\0", value.as_bytes())
 }
 
+/// Magpie already masks API keys as `sk-a…0-CF`; email seats arrive in full.
+/// Keep only a short, non-reversible-enough prefix for the default title.
+fn masked_label(who: Option<&str>) -> Option<String> {
+    let raw = who?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let (identity, tag) = raw.rsplit_once(" · ").map_or((raw, None), |(left, right)| {
+        (left, Some(right))
+    });
+    let masked = match identity.split_once('@') {
+        Some((local, domain)) => {
+            let head: String = local.chars().take(3).collect();
+            format!("{head}***@{domain}")
+        }
+        None => identity.to_string(),
+    };
+    let mut label = masked;
+    if let Some(tag) = tag {
+        label.push_str(" · ");
+        label.push_str(tag);
+    }
+    Some(label.chars().take(40).collect())
+}
+
 #[cfg(test)]
 mod note_key_tests {
     use super::stable_key;
@@ -274,6 +302,19 @@ mod note_key_tests {
         assert_eq!(stable_key("provider/account-a"), stable_key("provider/account-a"));
         assert_ne!(stable_key("provider/account-a"), stable_key("provider/account-b"));
         assert!(stable_key("provider/account-a").starts_with("magpie@"));
+    }
+
+    #[test]
+    fn masked_label_keeps_a_short_email_prefix_and_masked_key() {
+        assert_eq!(
+            super::masked_label(Some("laiyif68@gmail.com · Team")).as_deref(),
+            Some("lai***@gmail.com · Team")
+        );
+        assert_eq!(
+            super::masked_label(Some("sk-a…0-CF")).as_deref(),
+            Some("sk-a…0-CF")
+        );
+        assert_eq!(super::masked_label(Some("")), None);
     }
 }
 
@@ -323,6 +364,7 @@ fn project(
             Account {
                 id: alias(&seat.id),
                 key: stable_key(&seat.id),
+                label: masked_label(seat.who.as_deref()),
                 provider: display(&seat.provider),
                 plan: seat.plan.as_deref().map(display),
                 model: display(&seat.model),
@@ -356,6 +398,7 @@ fn project(
         accounts.push(Account {
             id: alias(&attempt.id),
             key: stable_key(&attempt.id),
+            label: None,
             provider: String::new(),
             plan: None,
             model: attempt.model.as_deref().map(display).unwrap_or_default(),
@@ -385,6 +428,7 @@ fn project(
         accounts.push(Account {
             id: alias(&format!("unassigned:{}", route.id)),
             key: stable_key(&format!("unassigned:{}", route.id)),
+            label: None,
             provider: String::new(),
             plan: None,
             model: route.model.as_deref().map(display).unwrap_or_default(),
