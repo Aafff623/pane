@@ -26,18 +26,19 @@ function demoRouting(): RoutingRead {
     quota: { used: 40, amount: 200, limit: 500, balance: null, unit: 'USD', window: 'Monthly', reset: '2027-01-01T00:00:00Z' },
   };
   const claude: RoutingAccount = { ...team, id: 'fixture-claude', provider: 'claude', plan: 'Pro', model: 'Sonnet', state: 'waiting', effort: null, quota: null };
+  const openDesign: RoutingAccount = { ...team, id: 'design-a', provider: 'opendesign', plan: null, quota: null };
   const group = { id: 'group/sample-development', name: 'Sample development' };
   const other = { id: 'group/sample-testing', name: 'Sample testing' };
   return {
     status: 'ready', cursor: { pid: 1, seq: 4 }, reset: true, ids: [1, 2, 3, 4], groups: [group, other],
     configuration: {
-      groups: [{ ...group, members: ['codex/GPT-6', 'claude/Sonnet'], dynamic: false }],
+      groups: [{ ...group, members: ['opendesign/GPT-6', 'claude/Sonnet'], dynamic: false }],
       visible: { codex: [group.id] },
       bindings: [{ harness: 'codex', groups: [group.id], source: 1 }],
     },
     routes: [
-      { id: 4, seq: 4, observed: '2026-12-05T04:30:00Z', agent: 'codex', session: 'sample01', session_title: 'Review a change', group, accounts: [team, enterprise, claude] },
-      { id: 3, seq: 3, observed: '2026-12-05T04:29:00Z', agent: 'codex', session: 'sample02', session_title: 'Check keyboard navigation', group, accounts: [{ ...team, state: 'waiting' }, { ...team, id: 'other-team', state: 'idle' }] },
+      { id: 4, seq: 4, observed: '2026-12-05T04:30:00Z', agent: 'codex', session: 'sample01', session_title: 'Review a change', group, accounts: [openDesign, { ...openDesign, id: 'key-b-design', state: enterprise.state }, claude] },
+      { id: 3, seq: 3, observed: '2026-12-05T04:29:00Z', agent: 'codex', session: 'sample02', session_title: 'Check keyboard navigation', group, accounts: [{ ...openDesign, state: 'waiting' }, { ...openDesign, id: 'key-c-design', state: 'idle' }] },
       { id: 2, seq: 2, observed: '2026-12-05T04:27:00Z', agent: 'codex', session: 'sample03', group: other, accounts: [{ ...team, state: 'responded' }] },
       { id: 1, seq: 1, observed: '2026-12-05T04:23:00Z', agent: 'claude', session: 'sample04', group, accounts: [claude] },
     ],
