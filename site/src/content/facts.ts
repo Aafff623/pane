@@ -1,5 +1,5 @@
 export const SITE_FACTS = {
-  version: "0.13.6",
+  version: "0.13.7",
   providers: 80,
   repo: "https://github.com/Aafff623/pane",
   releases: "https://github.com/Aafff623/pane/releases/latest",
