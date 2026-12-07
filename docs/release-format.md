@@ -7,12 +7,13 @@
 ## 0. 发布前置门禁
 
 发布只能发生在本地需求实现完成、相关构建与测试通过，并且用户本人已经
-完成 UI 验收且在当前对话中明确授权之后。没有这两个条件，不得创建 release、
-tag、commit 或 push；本地端口可用、截图、构建成功和 Agent 自检都不能代替
-用户验收。
+完成验收且明确授权之后。这两项是合并 `main`、推送发版标签和发布 Release
+的前置条件。Work 开发分支的 commit、push 和 Draft PR 属于
+[评审交付](agents/issue-tracker.md)。截图、构建结果和 Agent 自检是验收证据，
+最终验收由 Owner 完成。
 
 前端（`src/`）有改动的版本，发布前必须重跑 `node site/scripts/build-demo.mjs`
-并让 `node --test site/site.test.mjs` 全绿——官网交互演示是真实前端的构建产物，
+并让 `npm --prefix site test` 全绿。官网交互演示是真实前端的构建产物，
 provenance 哈希失配即表示演示区已过期（2026-10 曾发生 src 先行合入、演示区
 落后两个提交的漂移，此后该闸门同时挂在 ci.yml 的 site job 上）。
 

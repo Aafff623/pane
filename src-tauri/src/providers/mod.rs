@@ -161,6 +161,15 @@ impl Metric {
         self
     }
 
+    pub fn with_quota(mut self, unit: &str, used: f64, limit: Option<f64>) -> Self {
+        self.quota = Some(crate::usage_units::QuotaReading {
+            unit: unit.to_string(),
+            used,
+            limit,
+        });
+        self
+    }
+
     /// Marks a per-key row of a search/MCP family as available this round
     /// (see `available`). Only those families call this.
     pub fn with_available(mut self, available: bool) -> Self {
@@ -195,6 +204,8 @@ impl Metric {
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Snapshot {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_card_id: Option<String>,
     pub name: String,
     pub plan: Option<String>,
     pub status: String, // "ok" | "no_credentials" | "error"
@@ -236,6 +247,7 @@ impl Snapshot {
         crate::pace::attach(&mut metrics, chrono::Utc::now().timestamp_millis());
         Self {
             id: id.into(),
+            account_card_id: None,
             name: name.into(),
             plan,
             status: "ok".into(),
@@ -256,6 +268,7 @@ impl Snapshot {
     pub fn no_credentials(id: &str, name: &str, hint: &str) -> Self {
         Self {
             id: id.into(),
+            account_card_id: None,
             name: name.into(),
             plan: None,
             status: "no_credentials".into(),
@@ -276,6 +289,7 @@ impl Snapshot {
     pub fn error(id: &str, name: &str, message: String) -> Self {
         Self {
             id: id.into(),
+            account_card_id: None,
             name: name.into(),
             plan: None,
             status: "error".into(),
@@ -311,6 +325,7 @@ impl Snapshot {
     ) -> Self {
         Self {
             id: id.into(),
+            account_card_id: None,
             name: name.into(),
             plan,
             status: "needs_setup".into(),

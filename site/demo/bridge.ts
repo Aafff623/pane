@@ -4,6 +4,7 @@
 // the project passed on the command line, so the demo always mirrors it.
 import { providerCatalog } from 'pane-source/providerCatalog';
 import { installDemoGuide } from './guide';
+import type { RoutingRead, RoutingAccount } from '../../src/magpieRouting';
 
 declare const __SOURCE_VERSION__: string;
 
@@ -13,6 +14,42 @@ const locale = params.get('lang') === 'en' ? 'en' : params.get('lang') === 'ru' 
 const version = __SOURCE_VERSION__;
 const paletteStorageKey = 'pane-demo.colorPalette';
 let keyboardDemoEnabled = false;
+
+const designAccounts = [
+  { id: 'opendesign@demo-studio', label: 'Studio', maskedKey: 'demo…0001', magpieRouteKey: 'demo-route-a' },
+  { id: 'opendesign@demo-review', label: 'Review', maskedKey: 'demo…0002' },
+  { id: 'opendesign@demo-backup', label: 'Backup', maskedKey: 'demo…0003', magpieRouteKey: 'demo-route-c' },
+];
+
+function demoRouting(): RoutingRead {
+  const team: RoutingAccount = {
+    id: 'a01823fixture', key: 'demo-team', label: 'Team', provider: 'codex', plan: 'Team', model: 'GPT-6', effort: 'high',
+    state: 'responding', exhausted: false,
+    quota: { used: 56, amount: null, limit: null, balance: null, unit: null, window: 'Weekly', reset: '2026-12-10T12:00:00Z' },
+  };
+  const enterprise: RoutingAccount = {
+    ...team, id: 'e52017fixture', key: 'demo-enterprise', plan: 'Enterprise', state: 'fallback',
+    quota: { used: 40, amount: 200, limit: 500, balance: null, unit: 'USD', window: 'Monthly', reset: '2027-01-01T00:00:00Z' },
+  };
+  const claude: RoutingAccount = { ...team, id: 'fixture-claude', key: 'demo-claude', label: null, provider: 'claude', plan: 'Pro', model: 'Sonnet', state: 'waiting', effort: null, quota: null };
+  const openDesign: RoutingAccount = { ...team, id: 'design-a', key: 'demo-route-a', bindable: true, label: 'demo…0001', provider: 'opendesign', plan: null, quota: null };
+  const group = { id: 'group/sample-development', name: 'Sample development' };
+  const other = { id: 'group/sample-testing', name: 'Sample testing' };
+  return {
+    status: 'ready', cursor: { pid: 1, seq: 4 }, reset: true, ids: [1, 2, 3, 4], groups: [group, other],
+    configuration: {
+      groups: [{ ...group, members: ['opendesign/GPT-6', 'claude/Sonnet'], dynamic: false }],
+      visible: { codex: [group.id] },
+      bindings: [{ harness: 'codex', groups: [group.id], source: 1 }],
+    },
+    routes: [
+      { id: 4, seq: 4, observed: '2026-12-05T04:30:00Z', agent: 'codex', session: 'sample01', session_title: 'Review a change', group, accounts: [openDesign, { ...openDesign, id: 'key-b-design', key: 'demo-route-b', label: 'demo…0002', state: enterprise.state }, claude] },
+      { id: 3, seq: 3, observed: '2026-12-05T04:29:00Z', agent: 'codex', session: 'sample02', session_title: 'Check keyboard navigation', group, accounts: [{ ...openDesign, state: 'waiting' }, { ...openDesign, id: 'key-c-design', key: 'demo-route-c', label: 'demo…0003', state: 'idle' }] },
+      { id: 2, seq: 2, observed: '2026-12-05T04:27:00Z', agent: 'codex', session: 'sample03', group: other, accounts: [{ ...team, state: 'responded' }] },
+      { id: 1, seq: 1, observed: '2026-12-05T04:23:00Z', agent: 'claude', session: 'sample04', group, accounts: [claude] },
+    ],
+  };
+}
 
 // The demo mirrors the author's real floating window: same enabled families,
 // groups (🥚鸡蛋 / 🐑羊毛), notes, account pool and regular density.
@@ -176,6 +213,13 @@ const snapshots = [
     ],
     dashboard_url: null,
   })),
+  ...designAccounts.map(({ id, label }, index) => ({
+    id: index === 0 ? 'opendesign' : id,
+    account_card_id: id, name: `OpenDesign — ${label}`, plan: 'Go', status: 'ok',
+    error: null, stale: false, warning: null,
+    metrics: [quota(10 + 10 * index, 2), { ...quota(40 + 10 * index, 120, 168), label: 'Weekly' }],
+    dashboard_url: null,
+  })),
 ];
 
 const spendModels = [
@@ -307,6 +351,9 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
       break;
     }
     case 'fetch_spend_daily': result = daily; break;
+    case 'read_magpie_routing': result = args.cursor
+      ? { ...demoRouting(), cursor: args.cursor, reset: false, routes: [], groups: null }
+      : demoRouting(); break;
     case 'fetch_modeldial_quota': result = {
       demo: true, published: '2026-12-04',
       plans: {
@@ -352,7 +399,7 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
     case 'list_system_fonts': result = ['Segoe UI', 'Arial', 'MV Boli']; break;
     case 'account_list': result = args.provider === 'clinepass'
       ? Object.entries(POOL_NOTES).map(([id, note]) => ({ id, label: note, maskedKey: `sk-…${id.slice(-4)}`, baseUrl: null }))
-      : []; break;
+      : args.provider === 'opendesign' ? designAccounts : []; break;
     case 'archived_accounts': case 'onenewapi_list_sites': case 'auth_center_list': result = []; break;
     // Key vault: a real in-memory list so add / remove / note / copy flows
     // actually respond to clicks in the demo.

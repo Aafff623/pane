@@ -118,6 +118,8 @@ pub mod spend_history;
 mod modeldial_quota;
 #[path = "../../src-tauri/src/modeldial_radar.rs"]
 mod modeldial_radar;
+#[path = "../../src-tauri/src/magpie_routing.rs"]
+mod magpie_routing;
 
 #[path = "../../src-tauri/src/rtk_savings.rs"]
 pub mod rtk_savings;

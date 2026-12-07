@@ -6,22 +6,22 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("../src/modeldialQuota.ts", import.meta.url), "utf8");
 const compiled = ts.transpile(source, { module: ts.ModuleKind.ESNext });
-const { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialRemaining, modelDialOptions, modelDialWindowId, supportsModelDial } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialPlanBudgetRemaining, modelDialRemaining, modelDialOptions, modelDialWindowId, supportsModelDial } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const hour = 3_600_000;
 const reference = {
   published: "2026-11-25",
   plans: {
-    Plus: { five_hour: { low: 100, high: 200 }, weekly: { low: 400, high: 800 } },
-    "Pro 100": { five_hour: null, weekly: { low: 4_000, high: 8_000 } },
+    Plus: { five_hour: { low: 100, high: 200, standard: 100 }, weekly: { low: 400, high: 800, standard: 400 } },
+    "Pro 100": { five_hour: null, weekly: { low: 4_000, high: 8_000, standard: 4_000 } },
   },
 };
 
 test("uses each Codex account's live percentage against the matching reference window", () => {
   assert.deepEqual(modelDialRemaining(reference, "codex", "Plus", "Session", 5 * hour, 25), {
-    low: 75, high: 150, published: "2026-11-25", usesPlusProxy: false,
+    low: 75, high: 150, standard: 75, published: "2026-11-25", usesPlusProxy: false,
   });
   assert.deepEqual(modelDialRemaining(reference, "codex", "Team", "Weekly", 168 * hour, 50), {
-    low: 200, high: 400, published: "2026-11-25", usesPlusProxy: true,
+    low: 200, high: 400, standard: 200, published: "2026-11-25", usesPlusProxy: true,
   });
   assert.equal(modelDialRemaining(reference, "codex", "prolite", "Weekly", 168 * hour, 100).high, 0);
 });
@@ -37,13 +37,13 @@ test("leaves unknown and unrelated quotas to the existing estimator", () => {
 });
 
 test("uses only the matching provider window, published tier and pool", () => {
-  const one = { low: 40, high: 80 };
+  const one = { low: 40, high: 80, standard: 40 };
   Object.assign(reference.plans, {
     "Claude · Max 5x": { weekly: one },
-    "Claude · Max 5x · Sonnet": { weekly: { low: 80, high: 120 } },
+    "Claude · Max 5x · Sonnet": { weekly: { low: 80, high: 120, standard: 80 } },
     "Antigravity · AI Pro": { five_hour: one, weekly: one },
     "GLM · Pro · China": { weekly: one },
-    "GLM · Pro · International": { weekly: { low: 20, high: 30 } },
+    "GLM · Pro · International": { weekly: { low: 20, high: 30, standard: 20 } },
     "Kimi CN · Plus": { monthly: one },
     "MiniMax · Go": { weekly: one },
   });
@@ -61,15 +61,24 @@ test("uses only the matching provider window, published tier and pool", () => {
   assert.equal(estimate("minimax", "Coding Plan", "Weekly", 168), undefined);
 });
 
+test("uses a single ModelDial plan-level budget reference for Command Code and OpenDesign", () => {
+  const command = modelDialPlanBudgetRemaining("commandcode", { unit: "USD", used: 14, limit: 70 });
+  assert.equal(command.tokens, 56 * 387_000_000);
+  const design = modelDialPlanBudgetRemaining("opendesign", { unit: "credits", used: 50_000, limit: 150_000 });
+  assert.equal(design.tokens, 100_000 * (5_870_000_000 / 150_000));
+  assert.equal(modelDialPlanBudgetRemaining("commandcode", { unit: "credits", used: 1, limit: 2 }), null);
+  assert.equal(modelDialPlanBudgetRemaining("unknown", { unit: "USD", used: 1, limit: 2 }), null);
+});
+
 test("unknown tiers can bind a matching window without mixing providers or quota pools", () => {
   const catalog = {
     published: "2026-11-25",
     plans: {
-      "MiniMax · CN Go · MiniMax M4": { weekly: { low: 40, high: 40 } },
-      "MiniMax · CN Go · MiniMax M3.1 Flash": { five_hour: { low: 10, high: 10 }, weekly: { low: 100, high: 100 } },
-      "MiMo · CN Pro": { monthly: { low: 400, high: 600 } },
-      "MiMo · Pro": { monthly: { low: 400, high: 600 } },
-      "Kimi CN · Plus": { monthly: { low: 200, high: 300 } },
+      "MiniMax · CN Go · MiniMax M4": { weekly: { low: 40, high: 40, standard: 40 } },
+      "MiniMax · CN Go · MiniMax M3.1 Flash": { five_hour: { low: 10, high: 10, standard: 10 }, weekly: { low: 100, high: 100, standard: 100 } },
+      "MiMo · CN Pro": { monthly: { low: 400, high: 600, standard: 400 } },
+      "MiMo · Pro": { monthly: { low: 400, high: 600, standard: 400 } },
+      "Kimi CN · Plus": { monthly: { low: 200, high: 300, standard: 200 } },
     },
   };
   const m4 = "MiniMax · CN Go · MiniMax M4";
@@ -84,7 +93,7 @@ test("unknown tiers can bind a matching window without mixing providers or quota
   assert.equal(modelDialRemaining(catalog, "kimi", "Kimi Coding", "Monthly", 744 * hour, 25, "Kimi CN · Plus").low, 150);
 });
 
-test("the card uses the ModelDial interval for a Team account at 33% remaining", () => {
+test("the card uses the ModelDial standard baseline for a Team account at 33% remaining", () => {
   const main = ts.createSourceFile("main.ts", readFileSync(new URL("../src/main.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
   const functions = main.statements
     .filter((node) => ts.isFunctionDeclaration(node) && ["windowTokenEstimate", "fmtTokens", "fmtMoney"].includes(node.name?.text))
@@ -92,6 +101,7 @@ test("the card uses the ModelDial interval for a Team account at 33% remaining",
   const context = vm.createContext({
     modelDialRemaining,
     modelDialEnterpriseRemaining,
+    modelDialPlanBudgetRemaining,
     enterpriseWorkspaceUsd,
     isModelDialQuotaMetric,
     modelDialWindowId,
@@ -109,7 +119,7 @@ test("the card uses the ModelDial interval for a Team account at 33% remaining",
   vm.runInContext(ts.transpile(functions), context);
   const metric = { kind: "progress", label: "Weekly", period_ms: 168 * hour, used_percent: 67, resets_at: Date.now() + 5 * 86_400_000 };
   const estimated = context.windowTokenEstimate(metric, "codex", "team");
-  assert.equal(estimated.text, "spend.windowEstimate ModelDial 14.1M–156.8M");
+  assert.equal(estimated.text, "spend.windowEstimate ModelDial 14.1M");
   assert.equal(estimated.tip, "spend.modelDialPlusTip 2026-11-25");
   const exact = context.windowTokenEstimate({ ...metric, usage: { unit: "tokens", used: 670, total: 1000 } }, "codex", "team");
   assert.equal(exact.text, "spend.windowExact 330");
@@ -126,13 +136,22 @@ test("the card uses the ModelDial interval for a Team account at 33% remaining",
   assert.equal(context.windowTokenEstimate(metric, "codex", "unrecognized"), null);
   assert.equal(context.windowTokenEstimate(metric, "codex@other", "pro"), null);
 
+  context.providerFamily = () => "commandcode";
+  const commandBudget = context.windowTokenEstimate({
+    ...metric, label: "Monthly", period_ms: 30 * 86_400_000,
+    quota: { unit: "USD", used: 14, limit: 70 },
+  }, "commandcode", "GOAT");
+  assert.match(commandBudget.text, /ModelDial 21\.7B/);
+  assert.match(commandBudget.tip, /spend\.modelDialPlanTip Command Code · GOAT 2026-12-07/);
+  context.providerFamily = () => "codex";
+
   const enterprise = {
     ...metric, label: "Workspace spending limit", period_ms: null, used_percent: 39.02,
     quota: { unit: "USD", used: 195.10, limit: 500 },
   };
   context.modelDialQuota.enterprise_tokens_per_usd = { low: 1_000_000 / 0.788, high: 1_000_000 / 0.0985 };
   const enterpriseEstimate = context.windowTokenEstimate(enterprise, "codex", "Enterprise");
-  assert.equal(enterpriseEstimate.text, "spend.windowEstimate ModelDial 386.9M–3.1B");
+  assert.equal(enterpriseEstimate.text, "spend.windowEstimate ModelDial 386.9M");
   assert.match(enterpriseEstimate.tip, /spend.modelDialEnterpriseTip \$304\.90 2026-11-25/);
   assert.equal(enterpriseEstimate.separateRow, true);
   assert.equal(context.windowTokenEstimate(enterprise, "codex", "team"), null);

@@ -103,7 +103,8 @@ pub fn list_processes(name_prefixes: &[&str]) -> Vec<ProcessInfo> {
             if !name_prefixes.iter().any(|p| name.starts_with(p)) {
                 return None;
             }
-            Some(ProcessInfo { pid, command_line: command_line.to_string() })
+            let executable = std::path::Path::new(exe).is_absolute().then(|| std::path::PathBuf::from(exe));
+            Some(ProcessInfo { pid, command_line: command_line.to_string(), executable })
         })
         .collect()
 }

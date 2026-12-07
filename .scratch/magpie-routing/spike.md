@@ -1,0 +1,20 @@
+# Magpie read-only routing spike
+
+Issue [#123](https://github.com/Aafff623/pane/issues/123). Compared the Issue's reference revision with upstream `6eb162dd6a3c74fed4d302265c2ed94fd0b0249e` and Windows Magpie `0.1.5692` on December 5, 2026.
+
+| Evidence | Integration decision |
+| --- | --- |
+| [`appdir`](https://github.com/yetone/magpie/blob/6eb162dd6a3c74fed4d302265c2ed94fd0b0249e/internal/appdir/appdir.go) supports Linux/macOS/Windows installed and portable data roots. [`settings`](https://github.com/yetone/magpie/blob/6eb162dd6a3c74fed4d302265c2ed94fd0b0249e/internal/settings/settings.go) prioritizes `MAGPIE_ADDR`, saved port and upstream default. | Discover the actual listener by existing Pane process/port APIs. Use the installed config marker and PATH for stopped-state detection. Verify the gateway name and PID. Never scan unrelated ports. |
+| [`Trace`](https://github.com/yetone/magpie/blob/6eb162dd6a3c74fed4d302265c2ed94fd0b0249e/internal/gateway/trace.go) returned 200 on loopback without credentials. It includes exact group IDs and members, observed agent and session, candidate and attempt IDs, quota readings, response timings, and PID/cursor/retention data. All sampled attempts had matching candidate IDs. | Project only named metadata fields, hash account/session identities for the UI, and merge incremental trace updates. Discard omitted fields including prompt breakdowns, error strings, email and folder. |
+| [`Route events`](https://github.com/yetone/magpie/blob/6eb162dd6a3c74fed4d302265c2ed94fd0b0249e/internal/gateway/route_events.go) returned 200 and exposes the route ID and attempt ordinal. | Join first-content metadata against the verified trace. Trace owns candidate identity and quota. |
+| The live routing-group admin endpoint returned 401. [`providers.json`](https://github.com/yetone/magpie/blob/6eb162dd6a3c74fed4d302265c2ed94fd0b0249e/internal/provider/provider.go) stores groups alongside provider configuration. `/v1/models` exposes group IDs and names without credentials. | Read only typed configuration fields and show configured relations separately from observed Trace and catalog results. |
+| [`Kept quotas`](https://github.com/yetone/magpie/blob/6eb162dd6a3c74fed4d302265c2ed94fd0b0249e/internal/provider/quotas.go) returned 200, but the public rows lack a stable ID for the trace candidate. The traced candidate already has unit, amount, limit, used percentage and matching reset. | Show the exact account's last route reading with its observation timestamp. Avoid joins on provider name, plan or email and avoid vendor refresh side effects. |
+
+The local trace contained Codex requests only. A second real Harness and macOS/Linux discovery require separate runtime acceptance.
+
+## Review follow-up
+
+- The loopback route-events snapshot exposes the upstream `first_content` phase as `responding`. A live Windows sample observed one waiting route, matched one streaming route by base-36 ID and attempt ordinal on the same PID, and observed that route complete. The adapter samples the API on demand with the existing polling lifecycle.
+- Windows process metadata identifies the GUI executable. The config reader checks its portable marker/data directory and installed/XDG candidates, selecting an unambiguous root with the verified listener port. The running Magpie returned two configured groups and one configured Harness. The settings `pickedModels` field means catalog selection. A Codex default binding also requires its `config.toml` provider to point to the verified gateway. Both are configuration evidence. The adapter strips account suffixes from member strings and leaves dynamic membership to Magpie.
+- The name index supplied 60 exact Codex ID matches. Only `session_index.jsonl` is read for titles. Other clients and conflicting titles across homes fall back to aliases.
+- Another real Harness and native visual acceptance remain pending. Portable/XDG rules have fixtures, with macOS/Linux and process-private environment overrides still awaiting field verification.

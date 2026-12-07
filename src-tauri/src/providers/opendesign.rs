@@ -88,6 +88,7 @@ async fn snapshot_with_login_as(login: LoginAccount, id: &str) -> Snapshot {
                 Ok(mut snap) => {
                     snap.id = id.to_string();
                     snap.name = name;
+                    snap.account_card_id = Some(login_accounts::card_id_for_account(ID, &login));
                     snap
                 }
                 Err(error) => Snapshot::error(id, &name, error),
@@ -228,7 +229,8 @@ fn window_metric(window: &Value) -> Option<Metric> {
 
     Some(
         Metric::progress(label, percent, Some(detail))
-            .with_reset(rfc3339_ms(window.get("resetsAt")), Some(duration * 1000)),
+            .with_reset(rfc3339_ms(window.get("resetsAt")), Some(duration * 1000))
+            .with_quota("credits", used, Some(limit)),
     )
 }
 
@@ -403,9 +405,12 @@ async fn verified_account(workspace: &Value, key: String) -> Result<LoginAccount
 }
 
 pub async fn login(app: &tauri::AppHandle) -> Result<(), String> {
-    let key = super::opendesign_login::authorize(app).await?;
-    let workspace = read_workspace(&key).await?.ok_or(SIGN_IN_HINT)?;
-    let account = verified_account(&workspace, key).await?;
+    let approval = super::opendesign_login::authorize(app).await?;
+    let workspace = read_workspace(&approval.control_key).await?.ok_or(SIGN_IN_HINT)?;
+    let mut account = verified_account(&workspace, approval.control_key).await?;
+    if let Some(route_key) = approval.route_key {
+        account.extra["magpieRouteKey"] = route_key.into();
+    }
     // If the user adds a second account before the first background refresh,
     // give the old single-account session a chance to become the first row.
     let _ = migrate_legacy_session().await;

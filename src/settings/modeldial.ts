@@ -156,7 +156,7 @@ export function mountModelDialStats(
     ] as const;
     quotas.body.innerHTML = `<label class="modeldial-choice"><span>${escape(t("modeldial.plan"))}</span>
       <select>${plans.map((plan) => `<option${plan === quotaPlan ? " selected" : ""}>${escape(plan)}</option>`).join("")}</select></label>
-      <dl class="modeldial-readings">${readings.map(([key, amount]) => `<div><dt>${escape(t(key))}</dt><dd>${amount ? `≈ ${escape(tokens(amount.low))}${amount.low === amount.high ? "" : `–${escape(tokens(amount.high))}`} Token` : "—"}</dd></div>`).join("")}</dl>
+      <dl class="modeldial-readings">${readings.map(([key, amount]) => `<div><dt>${escape(t(key))}</dt><dd>${amount ? `≈ ${escape(tokens(amount.standard ?? amount.low))} Token` : "—"}</dd></div>`).join("")}</dl>
       <p class="modeldial-meta">${escape(reference.demo ? t("modeldial.demo") : t("modeldial.quotaNote", { date: reference.published }))}</p>`;
     const select = quotas.body.querySelector("select")!;
     select.addEventListener("change", () => {

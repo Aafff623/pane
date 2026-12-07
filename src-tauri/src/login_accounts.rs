@@ -266,7 +266,7 @@ pub fn account_rows(family: &str, logins: &[LoginAccount]) -> Vec<Value> {
     logins
         .iter()
         .map(|login| {
-            serde_json::json!({
+            let mut row = serde_json::json!({
                 "id": card_id_for_account(family, login),
                 "label": if login.label.trim().is_empty() {
                     if login.email.trim().is_empty() {
@@ -280,7 +280,13 @@ pub fn account_rows(family: &str, logins: &[LoginAccount]) -> Vec<Value> {
                 "email": login.email,
                 "maskedKey": crate::secret_identity::mask_login_token(&login.access_token),
                 "baseUrl": Value::Null,
-            })
+            });
+            if family == crate::providers::opendesign::ID {
+                if let Some(key) = login.extra["magpieRouteKey"].as_str() {
+                    row["magpieRouteKey"] = key.into();
+                }
+            }
+            row
         })
         .collect()
 }

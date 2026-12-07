@@ -16,11 +16,13 @@ import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding }
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
 import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
-import { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialOptions, modelDialRemaining, modelDialWindowId, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
+import { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialOptions, modelDialPlanBudgetRemaining, modelDialRemaining, modelDialWindowId, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
 import { modelDialDiagnostics, mountModelDialStats } from "./settings/modeldial";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
 import { MECHANISMS } from "./providerMechanisms";
 import { uiIcon, type UiIconName } from "./uiIcons";
+import { createMagpieRoutingPanel, type RoutingQuotaPresentation } from "./ui/magpieRoutingPanel";
+import { linkedRoutingAccount, type RoutingAccount } from "./magpieRouting";
 import { isNewerVersion } from "./versions";
 import { fitDashboardTypography, observeDashboardTypography } from "./responsiveTypography";
 import { overviewResetAt, overviewTextReading } from "./overviewTextMetrics";
@@ -174,6 +176,7 @@ interface WorkBuddyUsage {
 
 interface Snapshot {
   id: string;
+  account_card_id?: string;
   name: string;
   plan: string | null;
   status: string;
@@ -643,6 +646,8 @@ interface Config {
   showTrend: boolean;
   resetExact: boolean;
   timeFormat: "auto" | "12" | "24";
+  routingAccountNotes?: Record<string, string>;
+  routingAccountLinks?: Record<string, string>;
   layout: Layout | null;
   appearance: "system" | "light" | "dark";
   colorPalette: ColorPalette;
@@ -731,6 +736,8 @@ const FRONTEND_CONFIG_KEYS = [
   "showTrend",
   "resetExact",
   "timeFormat",
+  "routingAccountNotes",
+  "routingAccountLinks",
   "layout",
   "appearance",
   "colorPalette",
@@ -2646,14 +2653,20 @@ function windowTokenEstimate(
     return { text: t("spend.windowExact", { n: fmtTokens(left) }), tip: t("spend.windowExactTip") };
   }
   const family = providerId ? providerFamily(providerId) : "";
+  const budgetReference = modelDialPlanBudgetRemaining(family, m.quota);
+  if (budgetReference) {
+    return {
+      text: t("spend.windowEstimate", { source: "ModelDial", n: fmtTokens(budgetReference.tokens) }),
+      tip: t("spend.modelDialPlanTip", { plan: budgetReference.plan, date: budgetReference.published }),
+    };
+  }
   const workspaceUsd = enterpriseWorkspaceUsd(family, plan, m);
   if (workspaceUsd !== null) {
     const reference = modelDialEnterpriseRemaining(modelDialQuota, workspaceUsd);
     if (!reference) return null;
-    const low = fmtTokens(reference.low);
-    const high = fmtTokens(reference.high);
+    const estimate = fmtTokens(reference.standard);
     return {
-      text: t("spend.windowEstimate", { source: "ModelDial", n: low === high ? low : `${low}–${high}` }),
+      text: t("spend.windowEstimate", { source: "ModelDial", n: estimate }),
       tip: t("spend.modelDialEnterpriseTip", { remaining: fmtMoney(workspaceUsd), date: reference.published }),
       separateRow: true,
     };
@@ -2665,10 +2678,9 @@ function windowTokenEstimate(
     ? modelDialRemaining(modelDialQuota, family, plan, m.label, m.period_ms, m.used_percent, selected)
     : null;
   if (reference) {
-    const low = fmtTokens(reference.low);
-    const high = fmtTokens(reference.high);
+    const estimate = fmtTokens(reference.standard);
     return {
-      text: t("spend.windowEstimate", { source: modelDialQuota?.demo ? t("modeldial.demoSource") : "ModelDial", n: low === high ? low : `${low}–${high}` }),
+      text: t("spend.windowEstimate", { source: modelDialQuota?.demo ? t("modeldial.demoSource") : "ModelDial", n: estimate }),
       tip: selected
         ? t("spend.modelDialBoundTip", { date: reference.published, plan: selected })
         : t(reference.usesPlusProxy ? "spend.modelDialPlusTip" : "spend.modelDialTip", { date: reference.published }),
@@ -5545,10 +5557,168 @@ function applyPopoverDragRegion(locked: boolean): void {
   }
 }
 
+/// Magpie reports a single quota window per seat and its `who` for API keys is
+/// a masked key, not Pane's account email. Reuse Pane's own snapshots so the
+/// route row names the same account and shows both 5h and 7d readings.
+function paneRoutingAccountId(account: RoutingAccount): string | undefined {
+  return linkedRoutingAccount(account, accountsCache.get(account.provider) ?? [], config.routingAccountLinks);
+}
+
+function routingSnapshot(account: RoutingAccount): Snapshot | undefined {
+  const provider = account.provider;
+  const label = account.label ?? "";
+  const snapshots = lastSnapshots.filter((snapshot) => providerFamily(snapshot.id) === provider);
+  if (provider === "opendesign") { // provider-specific: route identity belongs to the OpenDesign control-plane login
+    const accountId = paneRoutingAccountId(account);
+    if (!accountId || isCardDisabled(accountId)) return undefined;
+    return snapshots.find((snapshot) => snapshot.status === "ok" && !snapshot.stale
+      && snapshot.account_card_id === accountId);
+  }
+  if (label.includes("@")) {
+    const [local, rest] = label.split("@");
+    const head = local.replace(/\*+$/, "");
+    const domain = rest.split(" · ")[0];
+    const [domainHead, domainTail] = domain.split("***");
+    const suffix = domainTail ?? "";
+    const matched = snapshots.find((snapshot) =>
+      snapshot.name.includes(head)
+      && (suffix
+        ? snapshot.name.includes(`@${domainHead}`) && snapshot.name.endsWith(suffix)
+        : snapshot.name.includes(domain)));
+    if (matched) return matched;
+    // The default Codex login is named just "Codex" and has no email in its
+    // snapshot name. Its seat still carries the email, so use that provider's
+    // default snapshot rather than dropping the 5h/7d readings.
+    return snapshots.find((snapshot) => snapshot.id === provider);
+  }
+  if (label.startsWith("sk-")) {
+    const tail = label.includes("…") ? label.split("…").pop()! : label.slice(-4);
+    const entry = (accountsCache.get(provider) ?? []).find((row) => row.maskedKey?.endsWith(tail));
+    return entry ? snapshots.find((snapshot) => snapshot.id === entry.id) : undefined;
+  }
+  return undefined;
+}
+
+function routingAccountLabel(account: RoutingAccount): string {
+  const linkedId = paneRoutingAccountId(account);
+  if (linkedId) {
+    const label = labelForAccount(linkedId, accountsCache.get(account.provider) ?? []);
+    return maskRoutingAccountLabel(label);
+  }
+  const snapshot = routingSnapshot(account);
+  const email = snapshot?.name.split(" — ").pop()?.trim() ?? "";
+  if (email.includes("@")) {
+    const [local, domain] = email.split("@");
+    const [name, suffix] = domain.split(".", 2);
+    return `${[...local].slice(0, 3).join("")}***@${name.charAt(0)}***${suffix ? `.${suffix}` : ""}`;
+  }
+  return account.label ?? "";
+}
+
+function maskRoutingAccountLabel(label: string): string {
+  return label.replace(/([\w.+-]+)@([\w-]+)(?:\.[\w-]+)*/g, (_email, local: string, domain: string) =>
+    `${local.slice(0, 3)}***@${domain[0]}***`);
+}
+
+function routingAccountQuota(account: RoutingAccount): RoutingQuotaPresentation | null {
+  const snapshot = routingSnapshot(account);
+  if (!snapshot) return null;
+  const progress = snapshot.metrics.filter((metric) => metric.kind === "progress" && metric.used_percent !== null);
+  const session = progress.find((metric) => /5\s*(小时|h|hour)/i.test(metric.label) || /session/i.test(metric.label));
+  const weekly = progress.find((metric) => /7\s*(天|d|day)/i.test(metric.label) || /weekly/i.test(metric.label));
+  const readings = [
+    session ? { key: "5H", metric: session } : null,
+    weekly ? { key: "7D", metric: weekly } : null,
+  ].filter((reading) => reading !== null);
+  if (!readings.length) return null;
+  const remaining = readings.map(({ metric }) => Math.max(0, Math.min(100, 100 - metric.used_percent!)));
+  const lowest = Math.min(...remaining);
+  const tone = lowest <= 15 ? "red" : lowest <= 35 ? "blue" : "green";
+  return {
+    text: readings.map(({ key, metric }) => `${key} 剩 ${Math.round(Math.max(0, 100 - metric.used_percent!))}%`).join(" · "),
+    detail: readings.map(({ key, metric }) => `${key} ${metric.label} · 已用 ${metric.used_percent!.toFixed(0)}%`).join(" · "),
+    tone,
+  };
+}
+
+const magpieRoutingPanel = createMagpieRoutingPanel({
+  label: routingAccountLabel,
+  quota: routingAccountQuota,
+  linkedAccount: paneRoutingAccountId,
+});
+let showMagpieRouting = false;
+
+async function openRoutingAccountLink(key: string, label: string, currentNote: string): Promise<void> {
+  const accounts = (accountsCache.get("opendesign") ?? []).filter((row) => row.id); // provider-specific: OpenDesign is the only family with route-key/account binding
+  const unlockScroll = lockBackgroundScroll();
+  const shell = mountDialogShell({ overlayClass: "group-menu-overlay", onClose: unlockScroll });
+  const form = document.createElement("form");
+  form.className = "group-menu group-manage-panel card-pool-settings-dialog modeldial-bind-dialog";
+  form.setAttribute("role", "dialog");
+  form.setAttribute("aria-modal", "true");
+  form.setAttribute("aria-label", t("routing.editAccountLink"));
+  form.innerHTML = `
+    <div class="group-menu-title">${escapeHtml(t("routing.editAccountLink"))}</div>
+    <p class="settings-note">${escapeHtml(label)} · ${escapeHtml(t(accounts.length ? "routing.accountLinkHint" : "routing.accountLinkEmpty"))}</p>
+    <label class="modeldial-choice"><span>OpenDesign</span><select name="account"></select></label>
+    <label class="modeldial-choice"><span>${escapeHtml(t("routing.routeNote"))}</span>
+      <input class="form-input" name="note" type="text" autocomplete="off" spellcheck="false">
+    </label>
+    <p class="modeldial-meta" role="status"></p>
+    <div class="modeldial-actions">
+      <button class="mini-btn" type="button">${escapeHtml(t("dialog.cancel"))}</button>
+      <button class="mini-btn primary" type="submit">${escapeHtml(t("settings.save"))}</button>
+    </div>`;
+  const select = form.querySelector("select")!;
+  const input = form.querySelector("input")!;
+  const save = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+  const status = form.querySelector<HTMLElement>("[role=status]")!;
+  const automatic = linkedRoutingAccount({ bindable: true, key }, accounts, undefined);
+  const autoLabel = automatic ? ` · ${maskRoutingAccountLabel(labelForAccount(automatic, accounts))}` : "";
+  select.add(new Option(t("routing.accountLinkAuto") + autoLabel, ""));
+  select.add(new Option(t("routing.accountLinkNone"), "unlinked"));
+  for (const account of accounts) {
+    select.add(new Option(maskRoutingAccountLabel(labelForAccount(account.id!, accounts)), account.id));
+  }
+  const previous = config.routingAccountLinks?.[key];
+  select.value = previous === undefined ? "" : accounts.some((row) => row.id === previous) ? previous : "unlinked";
+  input.value = currentNote;
+  const updateNoteVisibility = () => {
+    input.closest("label")!.toggleAttribute("hidden", select.value ? select.value !== "unlinked" : !!automatic);
+  };
+  select.addEventListener("change", updateNoteVisibility);
+  updateNoteVisibility();
+  form.querySelector('[type="button"]')!.addEventListener("click", shell.close);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const links = { ...config.routingAccountLinks };
+    const notes = { ...config.routingAccountNotes };
+    if (select.value) links[key] = select.value;
+    else delete links[key];
+    const note = normalizeNote(input.value);
+    if (note) notes[key] = note;
+    else delete notes[key];
+    save.disabled = true;
+    try {
+      await patchConfig({ routingAccountLinks: links, routingAccountNotes: notes });
+      requestRender();
+      shell.close();
+    } catch {
+      status.textContent = t("footer.configSaveFailed", { err: configSaveError ?? "" });
+      save.disabled = false;
+    }
+  });
+  shell.host.append(form);
+  shell.focusFirst(select);
+}
+
 function renderTotalSpend(): string {
   if (!config.showTotalSpend) return "";
   const isFolded = isSpendFolded();
   const rtkMode = config.spendMetric === "rtk";
+  const routingToggle = `<button type="button" class="mini-btn mp-route-toggle" data-routing-toggle aria-pressed="${showMagpieRouting}">${uiIcon("columns")}${escapeHtml(t("routing.toggle"))}</button>`;
+  const routingBody = '<div class="mp-route-shell" data-routing-panel></div>';
   const metricTabsHtml = `<div class="spend-metric-tabs" role="group" aria-label="${escapeHtml(t("spend.metricLabel"))}">
     ${(["cost", "tokens"] as const).map((metric) => `<button class="tab spend-metric-tab${config.spendMetric === metric ? " active" : ""}" data-spend-metric="${metric}">${escapeHtml(t(METRIC_NAMES[metric]))}</button>`).join("")}
     ${rtkMetricTabHtml()}
@@ -5586,8 +5756,9 @@ function renderTotalSpend(): string {
             <button class="tab spend-group-tab" data-spend-group="model">${escapeHtml(t("spend.byModel"))}</button>
           </div>
           ${metricTabsHtml}
+          ${routingToggle}
         </div>
-        <div class="card-panel"><p class="placeholder" style="margin:4px 0">${note}</p></div>`}
+        ${showMagpieRouting ? routingBody : `<div class="card-panel"><p class="placeholder" style="margin:4px 0">${note}</p></div>`}`}
       </article>`;
   }
 
@@ -5790,8 +5961,9 @@ function renderTotalSpend(): string {
           <button class="tab spend-group-tab${config.spendGrouping === "model" ? " active" : ""}" data-spend-group="model">${escapeHtml(t("spend.byModel"))}</button>
         </div>`}
         ${metricTabsHtml}
+        ${routingToggle}
       </div>`}
-      ${isFolded ? "" : `<div class="card-panel">
+      ${isFolded ? "" : showMagpieRouting ? routingBody : `<div class="card-panel">
         ${rtkMode ? body : body + creditRow}
       </div>`}
     </article>`;
@@ -11694,6 +11866,7 @@ interface AccountEntry {
   label: string;
   email?: string;
   maskedKey: string;
+  magpieRouteKey?: string;
   baseUrl?: string | null;
 }
 
@@ -13790,6 +13963,8 @@ function renderDashboard(): void {
   // top — a violent jump when switching an account near the bottom. Keep the
   // scroll and the focused tab across the rebuild.
   const scrollTop = el.scrollTop;
+  const routingHost = el.querySelector<HTMLElement>("[data-routing-panel]");
+  const focusedRoutingToggle = document.activeElement?.matches("[data-routing-toggle]");
   const groupBarScroll = el.querySelector<HTMLElement>(".overview-group-tabs")?.scrollLeft ?? 0;
   const focusedGroup = document.activeElement instanceof HTMLElement &&
     document.activeElement.matches("[data-overview-group], [data-overview-group-all]");
@@ -13804,6 +13979,45 @@ function renderDashboard(): void {
     renderQuotaOverview() +
     renderGroupedCards() +
     (rtkSetupOpen ? renderRtkSetup() : "");
+  const newRoutingHost = el.querySelector<HTMLElement>("[data-routing-panel]");
+  if (newRoutingHost && routingHost) newRoutingHost.replaceWith(routingHost);
+  const routingPresentationStamp = newRoutingHost ? JSON.stringify([
+    lastSnapshots.map((snapshot) => [snapshot.id, snapshot.account_card_id, snapshot.status, snapshot.stale, snapshot.name,
+      snapshot.metrics.map((metric) => metric.used_percent)]),
+    [...accountsCache.entries()],
+    (accountsCache.get("opendesign") ?? []).map(({ id }) => id && [accountNote(id), isCardDisabled(id)]), // provider-specific: rebind when an OpenDesign account note changes
+    config.routingAccountLinks,
+  ]) : "";
+  magpieRoutingPanel.sync(newRoutingHost && (routingHost ?? newRoutingHost), false, config.routingAccountNotes ?? {}, routingPresentationStamp);
+  const routingPanel = el.querySelector<HTMLElement>("[data-routing-panel]");
+  if (routingPanel && routingPanel.dataset.noteHandler !== "1") {
+    routingPanel.dataset.noteHandler = "1";
+    routingPanel.addEventListener("mp-note-edit", (event) => {
+      const { key, current, bindingLabel } =
+        (event as CustomEvent<{ key: string; current: string; bindingLabel?: string }>).detail;
+      if (bindingLabel !== undefined) {
+        void openRoutingAccountLink(key, bindingLabel, current);
+        return;
+      }
+      void appPrompt({
+        title: t("customize.noteAccountMenu"),
+        placeholder: t("customize.notePh"),
+        initial: current,
+        confirmLabel: t("settings.save"),
+        allowEmpty: true,
+      }).then((value) => {
+        if (value === null) return;
+        const next = { ...(config.routingAccountNotes ?? {}) };
+        const note = normalizeNote(value);
+        if (note) next[key] = note;
+        else delete next[key];
+        config.routingAccountNotes = next;
+        magpieRoutingPanel.sync(routingPanel, false, next);
+        void patchConfig({ routingAccountNotes: next });
+      });
+    });
+  }
+  if (focusedRoutingToggle) el.querySelector<HTMLElement>("[data-routing-toggle]")?.focus({ preventScroll: true });
   el.scrollTop = scrollTop;
   const groupBar = el.querySelector<HTMLElement>(".overview-group-tabs");
   if (groupBar) {
@@ -23850,6 +24064,18 @@ async function openSettingsPanel(): Promise<void> {
     // dead, unscrollable page.
     const hit = event.target as HTMLElement | null;
     if (!hit || !providersEl.contains(hit)) return;
+    // The routing map has its own nested viewport. Its scrollbar and wheel
+    // must move that viewport first; otherwise this capture handler also
+    // moves the outer provider list, making the popover jump while the route
+    // list appears frozen (or both move at once).
+    const routingScroll = hit.closest<HTMLElement>(".mp-route-scroll");
+    if (routingScroll) {
+      const max = routingScroll.scrollHeight - routingScroll.clientHeight;
+      const before = routingScroll.scrollTop;
+      if (max > 0) routingScroll.scrollTop = Math.max(0, Math.min(max, before + event.deltaY));
+      if (routingScroll.scrollTop !== before) event.preventDefault();
+      return;
+    }
     const rect = providersEl.getBoundingClientRect();
     if (event.clientX < rect.left || event.clientX > rect.right ||
         event.clientY < rect.top || event.clientY > rect.bottom) return;
@@ -23884,10 +24110,16 @@ async function openSettingsPanel(): Promise<void> {
     requestRender();
   };
   providersEl.addEventListener("click", (e) => {
+    if ((e.target as Element).closest("[data-routing-toggle]")) {
+      showMagpieRouting = !showMagpieRouting;
+      requestRender();
+      return;
+    }
     const button = (e.target as Element).closest<HTMLElement>("[data-spend-metric]");
     if (button) {
       const metric = button.dataset.spendMetric;
       if (metric !== "cost" && metric !== "tokens" && metric !== "rtk") return;
+      showMagpieRouting = false;
       if (metric === "rtk") {
         ensureRtkTargets(true);
         void refreshRtkNow();
@@ -23905,7 +24137,8 @@ async function openSettingsPanel(): Promise<void> {
     if (groupBtn) {
       const grouping = groupBtn.dataset.spendGroup;
       if (grouping !== "tool" && grouping !== "model") return;
-      if (config.spendGrouping === grouping) return;
+      if (config.spendGrouping === grouping && !showMagpieRouting) return;
+      showMagpieRouting = false;
       config.spendGrouping = grouping;
       void patchConfig({ spendGrouping: grouping });
       requestRender();
@@ -24683,6 +24916,7 @@ async function openSettingsPanel(): Promise<void> {
   // waiting out the rest of the refresh interval. The panel form skips
   // this — it renders no cards, and usage-updated keeps its cache warm.
   document.addEventListener("visibilitychange", () => {
+    magpieRoutingPanel.visibility(document.hidden);
     if (document.hidden && pendingFontGuide !== "skip") dismissWhatsNew?.(true);
     if (!document.hidden) renderScheduler.flush();
   });
@@ -24708,7 +24942,9 @@ async function openSettingsPanel(): Promise<void> {
     applyCodeFont();
     syncAppearanceSettingsControls();
   });
+  void listen("popover-hidden", () => magpieRoutingPanel.visibility(true));
   const popoverShown = listen("popover-shown", () => {
+    magpieRoutingPanel.visibility(false);
     void checkForUpdate();
     // Land back on the surface the popover was dismissed on: copying an API
     // key in another window and coming back should not cost the user their
