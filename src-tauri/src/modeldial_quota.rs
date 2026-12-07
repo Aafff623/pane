@@ -16,6 +16,9 @@ const MAX_RESPONSE: usize = 6 * 1024 * 1024;
 struct Bounds {
     low: f64,
     high: f64,
+    /// Conservative single baseline used for point estimates. The range stays
+    /// available for diagnostics, but the product never shows it as a quota.
+    standard: f64,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -87,8 +90,12 @@ fn add_bounds(bounds: &mut Option<Bounds>, low: Option<f64>, high: Option<f64>) 
     };
     let high = high.filter(|value| value.is_finite() && *value >= low && *value <= 1e12).unwrap_or(low);
     *bounds = Some(match *bounds {
-        Some(previous) => Bounds { low: previous.low.min(low), high: previous.high.max(high) },
-        None => Bounds { low, high },
+        Some(previous) => Bounds {
+            low: previous.low.min(low),
+            high: previous.high.max(high),
+            standard: previous.standard.min(low),
+        },
+        None => Bounds { low, high, standard: low },
     });
 }
 

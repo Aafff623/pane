@@ -1,6 +1,7 @@
 interface Bounds {
   low: number;
   high: number;
+  standard?: number;
 }
 
 type WindowKey = "five_hour" | "weekly" | "monthly";
@@ -37,8 +38,9 @@ export function modelDialEnterpriseRemaining(reference: ModelDialQuotaReference 
   if (!reference || !rates || !Number.isFinite(remainingUsd) || remainingUsd < 0) return null;
   const low = rates.low * remainingUsd;
   const high = rates.high * remainingUsd;
+  const standard = (rates.standard ?? rates.low) * remainingUsd;
   if (!Number.isFinite(low) || !Number.isFinite(high) || rates.low <= 0 || rates.high < rates.low) return null;
-  return { low, high, published: reference.published };
+  return { low, high, standard, published: reference.published };
 }
 const claudeTiers = new Map([["pro", "Pro"], ["max 5x", "Max 5x"], ["max 20x", "Max 20x"], ["ultra", "Ultra"]]);
 const antigravityTiers = new Map([["pro", "AI Pro"], ["ultra 5x", "AI Ultra 5×"], ["ultra 20x", "AI Ultra 20×"]]);
@@ -166,6 +168,7 @@ export function modelDialRemaining(
   return {
     low: referenceBounds.low * remaining,
     high: referenceBounds.high * remaining,
+    standard: (referenceBounds.standard ?? referenceBounds.low) * remaining,
     published: reference.published,
     usesPlusProxy: match?.usesPlusProxy ?? false,
   };

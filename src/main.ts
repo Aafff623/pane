@@ -2653,10 +2653,9 @@ function windowTokenEstimate(
   if (workspaceUsd !== null) {
     const reference = modelDialEnterpriseRemaining(modelDialQuota, workspaceUsd);
     if (!reference) return null;
-    const low = fmtTokens(reference.low);
-    const high = fmtTokens(reference.high);
+    const estimate = fmtTokens(reference.standard);
     return {
-      text: t("spend.windowEstimate", { source: "ModelDial", n: low === high ? low : `${low}–${high}` }),
+      text: t("spend.windowEstimate", { source: "ModelDial", n: estimate }),
       tip: t("spend.modelDialEnterpriseTip", { remaining: fmtMoney(workspaceUsd), date: reference.published }),
       separateRow: true,
     };
@@ -2668,10 +2667,9 @@ function windowTokenEstimate(
     ? modelDialRemaining(modelDialQuota, family, plan, m.label, m.period_ms, m.used_percent, selected)
     : null;
   if (reference) {
-    const low = fmtTokens(reference.low);
-    const high = fmtTokens(reference.high);
+    const estimate = fmtTokens(reference.standard);
     return {
-      text: t("spend.windowEstimate", { source: modelDialQuota?.demo ? t("modeldial.demoSource") : "ModelDial", n: low === high ? low : `${low}–${high}` }),
+      text: t("spend.windowEstimate", { source: modelDialQuota?.demo ? t("modeldial.demoSource") : "ModelDial", n: estimate }),
       tip: selected
         ? t("spend.modelDialBoundTip", { date: reference.published, plan: selected })
         : t(reference.usesPlusProxy ? "spend.modelDialPlusTip" : "spend.modelDialTip", { date: reference.published }),

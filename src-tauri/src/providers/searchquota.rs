@@ -523,12 +523,16 @@ fn firecrawl_key_metric(label: &str, usage: &FirecrawlKeyUsage) -> Metric {
         "剩余 {:.0} credits（套餐 {:.0}{extra}）{reset}",
         usage.remaining, usage.plan
     );
-    // A combined balance only proves the plan was used up when it hits zero.
-    let row = if usage.plan > 0.0 && usage.remaining == 0.0 {
-        Metric::progress(label, 100.0, Some(detail))
+    // The plan is the measured ceiling. Extra/top-up credits can push the
+    // balance above it; those are still a full bar (0% of the plan used) and
+    // never a negative percentage. This is a plan-consumption view, not a
+    // claim that the team balance is exclusively this key's.
+    let used_percent = if usage.plan > 0.0 {
+        ((usage.plan - usage.remaining.min(usage.plan)) / usage.plan * 100.0).clamp(0.0, 100.0)
     } else {
-        Metric::text(label, detail)
+        0.0
     };
+    let row = Metric::progress(label, used_percent, Some(detail));
     row.with_reset(usage.reset, usage.period)
 }
 
@@ -598,7 +602,7 @@ fn firecrawl_snapshot_from_results(
     }
     let mut metrics = vec![Metric::text(
         "Credits",
-        format!("{ok_count}/{count} keys · 团队余额分别显示（可能共享）"),
+        format!("{ok_count}/{count} keys · 每 Key 独立进度（团队余额可能共享）"),
     )];
     metrics.extend(rows);
     Ok(Snapshot::ok("firecrawl", "Firecrawl", None, metrics))
@@ -942,7 +946,7 @@ mod tests {
     }
 
     #[test]
-    fn firecrawl_extra_credits_preserve_balance_and_do_not_fabricate_a_ratio() {
+    fn firecrawl_extra_credits_preserve_balance_and_show_a_plan_bar() {
         let usage = parse_firecrawl_usage(&json!({
             "remaining_credits": 10890,
             "plan_credits": 1000,
@@ -963,12 +967,12 @@ mod tests {
             .value
             .as_deref()
             .unwrap()
-            .contains("可能共享"));
+            .contains("每 Key 独立进度"));
         let row = &snap.metrics[1];
-        assert_eq!(row.kind, "text");
-        assert_eq!(row.used_percent, None);
-        assert!(row.value.as_deref().unwrap().contains("10890 credits"));
-        assert!(row.value.as_deref().unwrap().contains("含额外额度"));
+        assert_eq!(row.kind, "progress");
+        assert_eq!(row.used_percent, Some(0.0));
+        assert!(row.detail.as_deref().unwrap().contains("10890 credits"));
+        assert!(row.detail.as_deref().unwrap().contains("含额外额度"));
         assert_eq!(row.resets_at, reset);
         assert_eq!(
             snap.metrics[2].detail.as_deref(),
@@ -978,16 +982,16 @@ mod tests {
     }
 
     #[test]
-    fn firecrawl_nonzero_balance_does_not_reveal_plan_consumption() {
+    fn firecrawl_nonzero_balance_shows_plan_consumption() {
         let usage = parse_firecrawl_usage(&json!({"remaining_credits": 967, "plan_credits": 1000}))
             .unwrap();
         let snap = firecrawl_snapshot_from_results(vec![("key".into(), Ok(usage))]).unwrap();
         // One key → exactly one balance row.
         assert_eq!(snap.metrics.len(), 1);
-        assert_eq!(snap.metrics[0].kind, "text");
-        assert_eq!(snap.metrics[0].used_percent, None);
+        assert_eq!(snap.metrics[0].kind, "progress");
+        assert!(snap.metrics[0].used_percent.is_some_and(|v| (v - 3.3).abs() < 0.001));
         assert_eq!(
-            snap.metrics[0].value.as_deref(),
+            snap.metrics[0].detail.as_deref(),
             Some("剩余 967 credits（套餐 1000）")
         );
         assert!(parse_firecrawl_usage(&json!({"plan_credits": 1000})).is_err());
