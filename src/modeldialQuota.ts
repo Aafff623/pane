@@ -42,6 +42,32 @@ export function modelDialEnterpriseRemaining(reference: ModelDialQuotaReference 
   if (!Number.isFinite(low) || !Number.isFinite(high) || rates.low <= 0 || rates.high < rates.low) return null;
   return { low, high, standard, published: reference.published };
 }
+
+/// ModelDial's plan-level page publishes one monthly token reference for
+/// plans that are sold as a spend/credit cap rather than a token window.
+/// Scale that single reference by the remaining budget; never show a range.
+const planBudgetRates: Record<string, { unit: string; tokensPerUnit: number; plan: string }> = {
+  commandcode: { unit: "usd", tokensPerUnit: 387_000_000, plan: "Command Code · GOAT" },
+  opendesign: { unit: "credits", tokensPerUnit: 5_870_000_000 / 150_000, plan: "OpenDesign · Go" },
+};
+
+export function modelDialPlanBudgetRemaining(
+  family: string,
+  quota: QuotaAmount | null | undefined,
+  published = "2026-12-07",
+) {
+  const rate = planBudgetRates[family];
+  if (!rate || !quota || quota.unit.toLowerCase() !== rate.unit) return null;
+  const limit = quota.limit;
+  if (limit === null || limit === undefined || !Number.isFinite(limit) || limit <= 0
+    || !Number.isFinite(quota.used) || quota.used < 0) return null;
+  const left = Math.max(0, limit - quota.used);
+  return {
+    tokens: left * rate.tokensPerUnit,
+    published,
+    plan: rate.plan,
+  };
+}
 const claudeTiers = new Map([["pro", "Pro"], ["max 5x", "Max 5x"], ["max 20x", "Max 20x"], ["ultra", "Ultra"]]);
 const antigravityTiers = new Map([["pro", "AI Pro"], ["ultra 5x", "AI Ultra 5×"], ["ultra 20x", "AI Ultra 20×"]]);
 const kimiTiers = new Map([["cn plus", "Plus"], ["cn pro", "Pro"], ["cn max", "Max"], ["cn ultra", "Ultra"]]);

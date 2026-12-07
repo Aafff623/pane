@@ -16,7 +16,7 @@ import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding }
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
 import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
-import { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialOptions, modelDialRemaining, modelDialWindowId, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
+import { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialOptions, modelDialPlanBudgetRemaining, modelDialRemaining, modelDialWindowId, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
 import { modelDialDiagnostics, mountModelDialStats } from "./settings/modeldial";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
 import { MECHANISMS } from "./providerMechanisms";
@@ -2649,6 +2649,13 @@ function windowTokenEstimate(
     return { text: t("spend.windowExact", { n: fmtTokens(left) }), tip: t("spend.windowExactTip") };
   }
   const family = providerId ? providerFamily(providerId) : "";
+  const budgetReference = modelDialPlanBudgetRemaining(family, m.quota);
+  if (budgetReference) {
+    return {
+      text: t("spend.windowEstimate", { source: "ModelDial", n: fmtTokens(budgetReference.tokens) }),
+      tip: t("spend.modelDialPlanTip", { plan: budgetReference.plan, date: budgetReference.published }),
+    };
+  }
   const workspaceUsd = enterpriseWorkspaceUsd(family, plan, m);
   if (workspaceUsd !== null) {
     const reference = modelDialEnterpriseRemaining(modelDialQuota, workspaceUsd);

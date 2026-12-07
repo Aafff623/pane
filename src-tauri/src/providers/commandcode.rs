@@ -188,7 +188,8 @@ fn window_metric(node: Option<&Value>, label: &str, period_ms: i64) -> Option<Me
             (used / cap * 100.0).clamp(0.0, 100.0),
             Some(format!("${used:.2} of ${cap:.2} used")),
         )
-        .with_reset(resets_at, Some(period_ms)),
+        .with_reset(resets_at, Some(period_ms))
+        .with_quota("USD", used, Some(cap)),
     )
 }
 

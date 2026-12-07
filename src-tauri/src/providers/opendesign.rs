@@ -228,7 +228,8 @@ fn window_metric(window: &Value) -> Option<Metric> {
 
     Some(
         Metric::progress(label, percent, Some(detail))
-            .with_reset(rfc3339_ms(window.get("resetsAt")), Some(duration * 1000)),
+            .with_reset(rfc3339_ms(window.get("resetsAt")), Some(duration * 1000))
+            .with_quota("credits", used, Some(limit)),
     )
 }
 

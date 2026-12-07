@@ -161,6 +161,15 @@ impl Metric {
         self
     }
 
+    pub fn with_quota(mut self, unit: &str, used: f64, limit: Option<f64>) -> Self {
+        self.quota = Some(crate::usage_units::QuotaReading {
+            unit: unit.to_string(),
+            used,
+            limit,
+        });
+        self
+    }
+
     /// Marks a per-key row of a search/MCP family as available this round
     /// (see `available`). Only those families call this.
     pub fn with_available(mut self, available: bool) -> Self {

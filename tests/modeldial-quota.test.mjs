@@ -6,7 +6,7 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("../src/modeldialQuota.ts", import.meta.url), "utf8");
 const compiled = ts.transpile(source, { module: ts.ModuleKind.ESNext });
-const { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialRemaining, modelDialOptions, modelDialWindowId, supportsModelDial } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialPlanBudgetRemaining, modelDialRemaining, modelDialOptions, modelDialWindowId, supportsModelDial } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const hour = 3_600_000;
 const reference = {
   published: "2026-11-25",
@@ -61,6 +61,15 @@ test("uses only the matching provider window, published tier and pool", () => {
   assert.equal(estimate("minimax", "Coding Plan", "Weekly", 168), undefined);
 });
 
+test("uses a single ModelDial plan-level budget reference for Command Code and OpenDesign", () => {
+  const command = modelDialPlanBudgetRemaining("commandcode", { unit: "USD", used: 14, limit: 70 });
+  assert.equal(command.tokens, 56 * 387_000_000);
+  const design = modelDialPlanBudgetRemaining("opendesign", { unit: "credits", used: 50_000, limit: 150_000 });
+  assert.equal(design.tokens, 100_000 * (5_870_000_000 / 150_000));
+  assert.equal(modelDialPlanBudgetRemaining("commandcode", { unit: "credits", used: 1, limit: 2 }), null);
+  assert.equal(modelDialPlanBudgetRemaining("unknown", { unit: "USD", used: 1, limit: 2 }), null);
+});
+
 test("unknown tiers can bind a matching window without mixing providers or quota pools", () => {
   const catalog = {
     published: "2026-11-25",
@@ -92,6 +101,7 @@ test("the card uses the ModelDial standard baseline for a Team account at 33% re
   const context = vm.createContext({
     modelDialRemaining,
     modelDialEnterpriseRemaining,
+    modelDialPlanBudgetRemaining,
     enterpriseWorkspaceUsd,
     isModelDialQuotaMetric,
     modelDialWindowId,
@@ -125,6 +135,15 @@ test("the card uses the ModelDial standard baseline for a Team account at 33% re
   assert.match(context.windowTokenEstimate(metric, "codex", "pro").tip, /spend.modelDialBoundTip/);
   assert.equal(context.windowTokenEstimate(metric, "codex", "unrecognized"), null);
   assert.equal(context.windowTokenEstimate(metric, "codex@other", "pro"), null);
+
+  context.providerFamily = () => "commandcode";
+  const commandBudget = context.windowTokenEstimate({
+    ...metric, label: "Monthly", period_ms: 30 * 86_400_000,
+    quota: { unit: "USD", used: 14, limit: 70 },
+  }, "commandcode", "GOAT");
+  assert.match(commandBudget.text, /ModelDial 21\.7B/);
+  assert.match(commandBudget.tip, /spend\.modelDialPlanTip Command Code · GOAT 2026-12-07/);
+  context.providerFamily = () => "codex";
 
   const enterprise = {
     ...metric, label: "Workspace spending limit", period_ms: null, used_percent: 39.02,
