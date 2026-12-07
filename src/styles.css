@@ -12791,13 +12791,6 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
   color:var(--muted-foreground);cursor:help;
   border-bottom:1px dotted color-mix(in srgb,var(--muted-foreground) 55%,transparent);
 }
-.metric-token-reference {
-  margin-top: 4px;
-  text-align: end;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-
 /* Settings rail hierarchy: the four group names are level 1, so they must
    read larger and stronger than the pages inside them. Rows get more air
    (the rail had room to spare), and the fold/hover use a slightly springier

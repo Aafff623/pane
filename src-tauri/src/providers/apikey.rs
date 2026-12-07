@@ -146,7 +146,10 @@ fn metrics_from(spec: &ApiKeySpec, doc: &Value) -> Result<Vec<Metric>, String> {
     let used = number_at(doc, spec.used);
     let limit = number_at(doc, spec.limit);
     let remaining = number_at(doc, spec.remaining);
-    let period = (spec.reset_semantics == "monthly_inferred").then_some(30 * 86_400_000);
+    // A monthly label is not a measured window start. Only the vendor's
+    // explicit reset timestamp is shown; an inferred 30-day period would
+    // imply precision the response does not contain.
+    let period = None;
     let reset = match spec.family {
         "deepl" => doc.get("end_time").and_then(Value::as_str)
             .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
@@ -287,7 +290,7 @@ mod tests {
         assert_eq!(metrics[0].usage.as_ref().unwrap().unit, UsageUnit::Characters);
         assert_eq!(metrics[0].usage.as_ref().unwrap().used, 12345.0);
         assert_eq!(metrics[0].usage.as_ref().unwrap().total, Some(500000.0));
-        assert_eq!(metrics[0].period_ms, Some(30 * 86_400_000));
+        assert_eq!(metrics[0].period_ms, None);
         let unlimited = metrics_from(spec("deepl").unwrap(), &json!({
             "character_count": 100,
             "character_limit": 1_000_000_000_000i64
@@ -305,7 +308,7 @@ mod tests {
         assert_eq!(metrics[0].label, "Requests this month");
         assert_eq!(metrics[0].usage.as_ref().unwrap().used, 75.0);
         assert_eq!(metrics[0].usage.as_ref().unwrap().unit, UsageUnit::Requests);
-        assert_eq!(metrics[0].period_ms, Some(30 * 86_400_000));
+        assert_eq!(metrics[0].period_ms, None);
         assert!(metrics[0].detail.as_deref().unwrap().contains("2026-12-18"));
     }
 
