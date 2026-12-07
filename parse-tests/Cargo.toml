@@ -53,7 +53,7 @@ hkdf = "0.12"
 zeroize = "1"
 unicode-normalization = "0.1"
 dirs = "6"
-rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 # Zed's assistant threads are zstd-compressed inside threads.db.
 zstd = "0.13"
 toml = "0.8"
