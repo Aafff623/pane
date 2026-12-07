@@ -5568,7 +5568,7 @@ function routingSnapshot(account: RoutingAccount): Snapshot | undefined {
   const provider = account.provider;
   const label = account.label ?? "";
   const snapshots = lastSnapshots.filter((snapshot) => providerFamily(snapshot.id) === provider);
-  if (provider === "opendesign") {
+  if (provider === "opendesign") { // provider-specific: route identity belongs to the OpenDesign control-plane login
     const accountId = paneRoutingAccountId(account);
     if (!accountId || isCardDisabled(accountId)) return undefined;
     return snapshots.find((snapshot) => snapshot.status === "ok" && !snapshot.stale
@@ -5649,7 +5649,7 @@ const magpieRoutingPanel = createMagpieRoutingPanel({
 let showMagpieRouting = false;
 
 async function openRoutingAccountLink(key: string, label: string, currentNote: string): Promise<void> {
-  const accounts = (accountsCache.get("opendesign") ?? []).filter((row) => row.id);
+  const accounts = (accountsCache.get("opendesign") ?? []).filter((row) => row.id); // provider-specific: OpenDesign is the only family with route-key/account binding
   const unlockScroll = lockBackgroundScroll();
   const shell = mountDialogShell({ overlayClass: "group-menu-overlay", onClose: unlockScroll });
   const form = document.createElement("form");
@@ -13985,7 +13985,7 @@ function renderDashboard(): void {
     lastSnapshots.map((snapshot) => [snapshot.id, snapshot.account_card_id, snapshot.status, snapshot.stale, snapshot.name,
       snapshot.metrics.map((metric) => metric.used_percent)]),
     [...accountsCache.entries()],
-    (accountsCache.get("opendesign") ?? []).map(({ id }) => id && [accountNote(id), isCardDisabled(id)]),
+    (accountsCache.get("opendesign") ?? []).map(({ id }) => id && [accountNote(id), isCardDisabled(id)]), // provider-specific: rebind when an OpenDesign account note changes
     config.routingAccountLinks,
   ]) : "";
   magpieRoutingPanel.sync(newRoutingHost && (routingHost ?? newRoutingHost), false, config.routingAccountNotes ?? {}, routingPresentationStamp);
