@@ -30,9 +30,9 @@ Refs v0.13.8 release hardening. 本文件记录 v0.13.7 安装包的供应链证
 
 | 方案 | 成本 | 适用性 |
 | --- | --- | --- |
-| [SignPath Foundation](https://signpath.org/terms) | 免费 | MIT 许可、公开仓库、持续维护、已有发布物，符合条件；证书主体显示为 SignPath Foundation，每次发布需要人工批准。 |
-| [Certum Open Source Code Signing in the Cloud](https://shop.certum.eu/code-signing.html) | €49/年 | 需要开源项目证明；云 HSM 可直接接 CI，证书主体是项目方。 |
-| [Azure Artifact Signing](https://azure.microsoft.com/en-us/products/artifact-signing)（原 Trusted Signing） | $9.99/月，5,000 次签名 | 组织仅限 USA / Canada / EU / UK；个人开发者仅限 USA / Canada。当前中国主体不适用。 |
+| [SignPath Foundation](https://signpath.org/terms) | 免费 | MIT 许可、公开仓库、持续维护、已有发布物，符合条件；证书主体显示为 SignPath Foundation，每次发布需要项目方批准。以基金会最新条款为准。 |
+| [Certum Open Source Code Signing in the Cloud](https://shop.certum.eu/code-signing.html) | €49/年（2026-12 商店页） | 需要开源项目证明；云 HSM 可直接接 CI，证书主体是项目方。 |
+| [Azure Artifact Signing](https://azure.microsoft.com/en-us/products/artifact-signing)（原 Trusted Signing） | $9.99/月，5,000 次签名（官网 2026-12 定价） | 需支持地区的组织或个人身份；个人开发者目前仅部分国家可用。中国主体大概率不适用，申请前先核对 onboarding 国家列表。 |
 | Certum Standard / EV Cloud | €209 / €379 起 | 非开源或需要 EV 信誉时使用；EV 仍需信誉积累，不能保证所有杀软立刻放行。 |
 
 建议顺序：先申请 SignPath Foundation（零成本、供应链证据最强）；同时准备 Certum 开源云签名作为兜底，避免申请周期阻塞发布。签名接入 Tauri 的 `bundle.windows.signCommand`，并在 CI 中对最终安装器做签名后校验。
