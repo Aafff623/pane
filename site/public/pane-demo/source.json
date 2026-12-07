@@ -184,7 +184,7 @@
     "src/ui/coss.css": "5ec4317f06dd22ae9df5ca951c5edb895ef703d36d931995a1574f00110e20ba",
     "src/ui/coss.tsx": "5769530e580d594388f8e8415684316d7dd6868f19b81a8ef8e6e95518b221b1",
     "src/ui/dialogShell.ts": "b7352bea48c350942793b4b06e7ea75c1879d23d207c96c26746b38c6794fa0d",
-    "src/ui/magpieRoutingPanel.ts": "7a62beb9b85c35c9b01e09819987591fc0379529b64972cae39d4f0f3b228d39",
+    "src/ui/magpieRoutingPanel.ts": "36b0ae9ebd1b39d64e9f90cfadddfdfa60d40e24271c413632390e1c6b9373bd",
     "src/ui/providerHelp.tsx": "49e906caecb9c6002863b68a5cfc58de8a4ef53ace0766c5c33e3bf99a30a1d9",
     "src/ui/timeFormat.tsx": "b2c39e8f5b0982ce995fbad9110161338ebd5732158f4561af3dc8dc4c21257d",
     "src/ui/tooltips.ts": "8b984b6c8b25f39a8400e84cc249301cbcf67e6a0c16b1c70676964e5548eb9a",
