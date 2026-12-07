@@ -221,6 +221,8 @@ pub(crate) struct Route {
 #[derive(Serialize)]
 struct Account {
     id: String,
+    /// Stable across Magpie restarts; `id` is a per-process display alias.
+    key: String,
     provider: String,
     plan: Option<String>,
     model: String,
@@ -255,6 +257,24 @@ fn alias(value: &str) -> String {
     digest.update(*ALIAS_SALT);
     digest.update(value.as_bytes());
     format!("{:x}", digest.finalize())[..16].to_string()
+}
+
+/// The alias above changes with each Magpie process. Notes need a key that
+/// survives a restart without exposing the seat's raw identity.
+fn stable_key(value: &str) -> String {
+    crate::identity::stable_card_id("magpie", b"pane-routing-note-v1\0", value.as_bytes())
+}
+
+#[cfg(test)]
+mod note_key_tests {
+    use super::stable_key;
+
+    #[test]
+    fn note_key_is_stable_and_distinct_per_seat() {
+        assert_eq!(stable_key("provider/account-a"), stable_key("provider/account-a"));
+        assert_ne!(stable_key("provider/account-a"), stable_key("provider/account-b"));
+        assert!(stable_key("provider/account-a").starts_with("magpie@"));
+    }
 }
 
 fn project(
@@ -302,6 +322,7 @@ fn project(
                 });
             Account {
                 id: alias(&seat.id),
+                key: stable_key(&seat.id),
                 provider: display(&seat.provider),
                 plan: seat.plan.as_deref().map(display),
                 model: display(&seat.model),
@@ -334,6 +355,7 @@ fn project(
         }
         accounts.push(Account {
             id: alias(&attempt.id),
+            key: stable_key(&attempt.id),
             provider: String::new(),
             plan: None,
             model: attempt.model.as_deref().map(display).unwrap_or_default(),
@@ -362,6 +384,7 @@ fn project(
         };
         accounts.push(Account {
             id: alias(&format!("unassigned:{}", route.id)),
+            key: stable_key(&format!("unassigned:{}", route.id)),
             provider: String::new(),
             plan: None,
             model: route.model.as_deref().map(display).unwrap_or_default(),

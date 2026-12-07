@@ -17,6 +17,7 @@ export interface RoutingQuota {
 export const routeStates = ["responding", "waiting", "fallback", "cooldown", "failed", "responded", "canceled", "unknownState", "idle"] as const;
 export interface RoutingAccount {
   id: string;
+  key: string;
   provider: string;
   plan: string | null;
   model: string;

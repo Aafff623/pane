@@ -644,6 +644,7 @@ interface Config {
   showTrend: boolean;
   resetExact: boolean;
   timeFormat: "auto" | "12" | "24";
+  routingAccountNotes?: Record<string, string>;
   layout: Layout | null;
   appearance: "system" | "light" | "dark";
   colorPalette: ColorPalette;
@@ -732,6 +733,7 @@ const FRONTEND_CONFIG_KEYS = [
   "showTrend",
   "resetExact",
   "timeFormat",
+  "routingAccountNotes",
   "layout",
   "appearance",
   "colorPalette",
@@ -13816,7 +13818,30 @@ function renderDashboard(): void {
     (rtkSetupOpen ? renderRtkSetup() : "");
   const newRoutingHost = el.querySelector<HTMLElement>("[data-routing-panel]");
   if (newRoutingHost && routingHost) newRoutingHost.replaceWith(routingHost);
-  magpieRoutingPanel.sync(newRoutingHost && (routingHost ?? newRoutingHost));
+  magpieRoutingPanel.sync(newRoutingHost && (routingHost ?? newRoutingHost), false, config.routingAccountNotes ?? {});
+  const routingPanel = el.querySelector<HTMLElement>("[data-routing-panel]");
+  if (routingPanel && routingPanel.dataset.noteHandler !== "1") {
+    routingPanel.dataset.noteHandler = "1";
+    routingPanel.addEventListener("mp-note-edit", (event) => {
+      const { key, current } = (event as CustomEvent<{ key: string; current: string }>).detail;
+      void appPrompt({
+        title: t("customize.noteAccountMenu"),
+        placeholder: t("customize.notePh"),
+        initial: current,
+        confirmLabel: t("settings.save"),
+        allowEmpty: true,
+      }).then((value) => {
+        if (value === null) return;
+        const next = { ...(config.routingAccountNotes ?? {}) };
+        const note = normalizeNote(value);
+        if (note) next[key] = note;
+        else delete next[key];
+        config.routingAccountNotes = next;
+        magpieRoutingPanel.sync(routingPanel, false, next);
+        void patchConfig({ routingAccountNotes: next });
+      });
+    });
+  }
   if (focusedRoutingToggle) el.querySelector<HTMLElement>("[data-routing-toggle]")?.focus({ preventScroll: true });
   el.scrollTop = scrollTop;
   const groupBar = el.querySelector<HTMLElement>(".overview-group-tabs");
@@ -23864,6 +23889,18 @@ async function openSettingsPanel(): Promise<void> {
     // dead, unscrollable page.
     const hit = event.target as HTMLElement | null;
     if (!hit || !providersEl.contains(hit)) return;
+    // The routing map has its own nested viewport. Its scrollbar and wheel
+    // must move that viewport first; otherwise this capture handler also
+    // moves the outer provider list, making the popover jump while the route
+    // list appears frozen (or both move at once).
+    const routingScroll = hit.closest<HTMLElement>(".mp-route-scroll");
+    if (routingScroll) {
+      const max = routingScroll.scrollHeight - routingScroll.clientHeight;
+      const before = routingScroll.scrollTop;
+      if (max > 0) routingScroll.scrollTop = Math.max(0, Math.min(max, before + event.deltaY));
+      if (routingScroll.scrollTop !== before) event.preventDefault();
+      return;
+    }
     const rect = providersEl.getBoundingClientRect();
     if (event.clientX < rect.left || event.clientX > rect.right ||
         event.clientY < rect.top || event.clientY > rect.bottom) return;
