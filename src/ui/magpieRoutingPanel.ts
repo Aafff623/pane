@@ -162,6 +162,7 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let running = false;
   let suspended = false;
+  let popoverHidden = false;
   let generation = 0;
   let cursor: RoutingCursor | null = null;
   let traces = new Map<number, RoutingTrace>();
@@ -169,6 +170,7 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
   let configuration: RoutingConfiguration | null = null;
   let harness = "";
   let presentationStamp = "";
+  let started = false;
   let status: RoutingRead["status"] | "loading" = "loading";
   let pendingPaint = false;
   const expanded = new Set<string>();
@@ -249,7 +251,7 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
   }
 
   async function poll() {
-    if (!host || suspended || document.hidden || running) return;
+    if (suspended || document.hidden || running) return;
     running = true;
     const owner = generation;
     try {
@@ -285,20 +287,26 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
       }
     } finally {
       running = false;
-      if (host && !suspended && !document.hidden) timeout = setTimeout(poll, cursor ? 1200 : 4000);
+      if (!suspended && !document.hidden) {
+        clearTimeout(timeout);
+        timeout = setTimeout(
+          poll,
+          popoverHidden ? 4000 : host ? (cursor ? 1200 : 4000) : 2500,
+        );
+      }
     }
   }
 
   function sync(next: HTMLElement | null, reset = false, nextNotes: Record<string, string> = notes, nextStamp = presentationStamp) {
     const notesChanged = reset || JSON.stringify(nextNotes) !== JSON.stringify(notes);
     const presentationChanged = nextStamp !== presentationStamp;
-    if (!reset && next === host && !notesChanged && !presentationChanged) return;
+    if (started && !reset && next === host && !notesChanged && !presentationChanged) return;
     notes = nextNotes;
     presentationStamp = nextStamp;
     const newHost = next !== host;
     clearTimeout(timeout);
     generation++;
-    if (!next || document.hidden || reset) cursor = null;
+    if (document.hidden || reset) cursor = null;
     if (reset) {
       status = "loading";
       traces.clear();
@@ -306,7 +314,12 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
       configuration = null;
     }
     host = next;
-    if (!host) { resize.disconnect(); status = "loading"; traces.clear(); catalog = []; configuration = null; expanded.clear(); scrollPositions.clear(); return; }
+    started = true;
+    if (!host) {
+      resize.disconnect();
+      void poll();
+      return;
+    }
     if (newHost) host.addEventListener("change", (event) => {
       const select = event.target;
       if (!(select instanceof HTMLSelectElement) || !select.matches("[data-mp-harness]")) return;
@@ -334,9 +347,16 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
   }
 
   function visibility(hidden: boolean) {
-    suspended = hidden;
+    popoverHidden = hidden;
     host?.toggleAttribute("data-routing-hidden", hidden);
-    sync(host, true);
+    clearTimeout(timeout);
+    if (document.hidden || suspended) return;
+    if (!hidden) {
+      paint();
+      void poll();
+      return;
+    }
+    timeout = setTimeout(poll, 4000);
   }
 
   return { sync, visibility };

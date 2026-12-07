@@ -94,7 +94,7 @@ test("catalog visibility never creates a Harness and separate local bindings sta
   assert.deepEqual(routingAgents(traces), ["claude"]);
 });
 
-test("hiding cancels scheduled polls, rejects in-flight results, and resumes from a full snapshot", async () => {
+test("hiding keeps low-frequency polling without clearing the cache, and detaching keeps background sync warm", async () => {
   const source = readFileSync(new URL("../src/ui/magpieRoutingPanel.ts", import.meta.url), "utf8")
     .replace(/^import .*;\r?\n/gm, "").replace(/\bexport\s+/g, "");
   const timers = new Map();
@@ -118,8 +118,8 @@ test("hiding cancels scheduled polls, rejects in-flight results, and resumes fro
   panel.visibility(true);
   inflight.shift().resolve({ status: "missing" });
   await tick();
-  assert.equal(timers.size, 0);
-  assert.match(host.innerHTML, /routing.loading/);
+  assert.equal(timers.size, 1);
+  assert.match(host.innerHTML, /routing.missing/);
   panel.visibility(false);
   assert.equal(inflight[0].cursor, null);
   inflight.shift().resolve(update([], [], true));
@@ -127,5 +127,10 @@ test("hiding cancels scheduled polls, rejects in-flight results, and resumes fro
   assert.equal(timers.size, 1);
   assert.match(host.innerHTML, /routing.empty/);
   panel.sync(null);
-  assert.equal(timers.size, 0);
+  assert.equal(inflight.length, 1);
+  inflight.shift().resolve(update([], [], true));
+  await tick();
+  panel.sync(host);
+  assert.match(host.innerHTML, /routing.empty/);
+  assert.equal(inflight.length, 1);
 });
