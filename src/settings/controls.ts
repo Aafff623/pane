@@ -76,6 +76,9 @@ export const SETTINGS_CONTROLS_HTML = `<div class="acc-group open">
           <div class="setting-row">
             <label class="toggle"><input id="show-total-spend" type="checkbox" /> <span data-i18n="settings.showSpend">Show Total Spend card</span></label>
           </div>
+          <div class="setting-row" id="wsl-spend-source">
+            <label class="toggle"><input id="wsl-spend" type="checkbox" /> <span data-i18n="settings.wslSpend">WSL usage stats</span></label>
+          </div>
           <div class="setting-row">
             <label for="spend-tier-mode" data-i18n="settings.spendTiers">Spend icon levels</label>
             <select id="spend-tier-mode">

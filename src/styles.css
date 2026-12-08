@@ -3952,6 +3952,13 @@ body.ui-scaled .popover {
   padding-left: 4px;
 }
 
+.spend-scope-note {
+  margin: 6px 0 0;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
 .legend-name {
   flex: 1;
   min-width: 0;

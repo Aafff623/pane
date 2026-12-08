@@ -3307,10 +3307,35 @@ async fn fetch_spend() -> Vec<spend::ProviderSpend> {
     } else {
         providers::cursor::fetch_usage_csv().await
     };
-    let result = tauri::async_runtime::spawn_blocking(move || spend::collect_daily(cursor_csv))
+    let mut finished = None;
+    for attempt in 0..2 {
+        let generation = crate::wsl::generation();
+        let wsl_enabled = crate::wsl::enabled();
+        let csv = cursor_csv.clone();
+        let scanned = tauri::async_runtime::spawn_blocking(move || {
+            let token = crate::wsl::begin_scan(generation);
+            let result = spend::collect_daily(csv);
+            crate::wsl::end_scan(token);
+            (result, crate::wsl::generation() == generation)
+        })
         .await
         .unwrap_or_default();
-    if let Err(err) = spend_history::merge_daily(&result.1) {
+        finished = Some((scanned.0, wsl_enabled));
+        if scanned.1 && crate::wsl::generation() == generation {
+            break;
+        }
+        if attempt == 0 {
+            // The user switched WSL collection while this scan was running.
+            // Its WSL roots are already gated off; discard the mixed result
+            // and rescan so the published numbers match the new scope.
+            eprintln!("[pane] spend: WSL setting changed mid-scan; rescanning");
+        }
+    }
+    let (result, wsl_enabled) = finished.unwrap_or_default();
+    if let Err(err) = spend_history::merge_daily(
+        &result.1,
+        if wsl_enabled { "all" } else { "native" },
+    ) {
         eprintln!("[pane] spend history: {err}");
     }
     let result = result.0;

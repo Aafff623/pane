@@ -68,6 +68,7 @@ const WINDOW_LABEL = (() => {
   }
 })();
 const IS_PANEL_FORM = WINDOW_LABEL === "panel";
+const IS_WINDOWS = navigator.userAgent.includes("Windows");
 if (IS_PANEL_FORM) document.body.classList.add("panel-form");
 
 // Inlined as data URIs (not URLs) so the share-card SVG snapshot can
@@ -668,6 +669,7 @@ interface Config {
   shortcutBindingsMigrated: boolean;
   proxy: { enabled: boolean; url: string };
   showTotalSpend: boolean;
+  wslMode: "off" | "running";
   welcomeDismissed: boolean;
   tourSeen: boolean;
   tourPending: boolean;
@@ -758,6 +760,7 @@ const FRONTEND_CONFIG_KEYS = [
   "shortcutBindingsMigrated",
   "proxy",
   "showTotalSpend",
+  "wslMode",
   "welcomeDismissed",
   "tourSeen",
   "tourPending",
@@ -995,6 +998,7 @@ let config: Config = {
   shortcutBindingsMigrated: false,
   proxy: { enabled: false, url: "" },
   showTotalSpend: true,
+  wslMode: "off",
   welcomeDismissed: false,
   tourSeen: false,
   tourPending: false,
@@ -5774,6 +5778,7 @@ function renderTotalSpend(): string {
           ${shown.map(legendRowHtml).join("")}
           ${overflow > 0 ? `<div class="legend-row more">+${overflow}</div>` : ""}
         </div>
+        ${rangeSelected && rangeTab !== "d30" ? `<p class="spend-scope-note">${escapeHtml(t(config.wslMode === "running" ? "spend.wslScopeOn" : "spend.wslScopeOff"))}</p>` : ""}
       </div>`;
   };
 
@@ -19680,6 +19685,19 @@ async function initSettings(): Promise<void> {
     void patchConfig({ showTotalSpend: showSpend.checked }).then(requestRender);
   });
 
+  const wslSpend = document.querySelector<HTMLInputElement>("#wsl-spend");
+  if (wslSpend) {
+    wslSpend.checked = config.wslMode === "running";
+    wslSpend.addEventListener("change", () => {
+      const next = wslSpend.checked ? "running" : "off";
+      void patchConfig({ wslMode: next }).then(() => {
+        lastSpendHistory = { d7: [], all: [] };
+        requestRender();
+        void refresh(true);
+      });
+    });
+  }
+
   // Spend-bolt tiers: built-in ladder or three custom daily thresholds (the
   // inputs hold M tokens; config stores raw token counts).
   const tierMode = document.querySelector<HTMLSelectElement>("#spend-tier-mode")!;
@@ -21455,6 +21473,11 @@ function buildPanelShell(): void {
   adoptControl("pinned", "settings.trayShows", "settings.desc.pinned", [], windowSettings.body);
   adoptControl("timeformat", "settings.timeFormat", "settings.desc.timeFormat", [], usageSettings.body);
   adoptSwitch("show-total-spend", "settings.showSpend", "settings.desc.showSpend", usageSettings.body);
+  if (IS_WINDOWS) {
+    adoptSwitch("wsl-spend", "settings.wslSpend", "settings.desc.wslSpend", usageSettings.body);
+  } else {
+    document.querySelector("#wsl-spend")?.closest(".setting-row")?.remove();
+  }
   const tierModeControl = document.querySelector<HTMLElement>("#spend-tier-mode");
   if (tierModeControl) {
     const modeRow = panelRowDesc("settings.spendTiers", "settings.desc.spendTiers", tierModeControl);

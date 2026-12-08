@@ -67,12 +67,18 @@ fn data() -> FileData {
     let db_roots = crate::wsl::roots_for(".copilot/session-store.db");
     let mut db = DbScan::default();
     for path in db_roots {
+        if !crate::wsl::scan_current() {
+            break;
+        }
         if let Some(scan) = scan_db_at(&path) {
             merge_data(&mut db.data, scan.data);
             db.sessions.extend(scan.sessions);
         }
     }
     let event_roots = crate::wsl::roots_for(".copilot/session-state");
+    if !crate::wsl::scan_current() {
+        return db.data;
+    }
     merge_data(&mut db.data, scan_events_roots(&event_roots, &db.sessions));
     db.data
 }
@@ -141,6 +147,9 @@ fn scan_events_at(root: &Path, known_sessions: &HashSet<String>) -> FileData {
 fn scan_events_roots(roots: &[PathBuf], known_sessions: &HashSet<String>) -> FileData {
     let mut files = Vec::new();
     for root in roots {
+        if !crate::wsl::scan_current() {
+            break;
+        }
         recent_jsonl_files(root, &mut files);
     }
     let mut out = FileData::default();
@@ -153,6 +162,9 @@ fn scan_events_roots(roots: &[PathBuf], known_sessions: &HashSet<String>) -> Fil
     // the new baseline.
     let mut snapshots: Vec<(String, DateTime<Utc>, Vec<(String, [i64; 4])>)> = Vec::new();
     for path in files {
+        if !crate::wsl::scan_current() {
+            break;
+        }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         for line in text.lines() {
             if !line.contains("session.shutdown") {

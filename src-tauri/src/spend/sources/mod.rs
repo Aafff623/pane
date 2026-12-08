@@ -39,8 +39,14 @@ fn home() -> PathBuf {
 
 fn env_home(var: &str, fallback: &str) -> PathBuf {
     // Share the scanner's quote/whitespace handling so /v1/sources reports
-    // the same root the collector actually reads.
-    super::env_path(var).unwrap_or_else(|| home().join(fallback))
+    // the same root the collector actually reads. A WSL UNC env root is
+    // ignored while WSL collection is off: probing it would wake a distro
+    // before the user ever scans a log.
+    match super::env_path(var) {
+        Some(dir) if !(crate::wsl::mode() != crate::wsl::WslMode::Running
+            && crate::wsl::is_wsl_path(&dir)) => dir,
+        _ => home().join(fallback),
+    }
 }
 
 pub fn claude_projects_root() -> PathBuf {
