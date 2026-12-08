@@ -68,7 +68,8 @@ jobs:
           check /privacy/ 200
           check /download/windows 503
           check /update/latest.json 503
-          api=$(curl -sS --max-time 20 "$base/api/latest")
+          # Bypass a pre-deploy cached response; the hold body is no-store.
+          api=$(curl -sS --max-time 20 "$base/api/latest?cb=$(date +%s)")
           echo "$api" | grep -q '"windowsHold":true' || { echo "api/latest missing windowsHold: $api" >&2; exit 1; }
           check /skins/index.json 200
           check /pane-demo/ 200
