@@ -12,6 +12,14 @@
 2. 额度卡：显式绑定 ModelDial 的账号显示单值；未绑定/参考过期显示未知；不再出现 Team 借用 Plus、Enterprise 美元换算或 Command Code/OpenDesign 自动 Token。
 3. 设置 → 网络与隐私 → 局域网额度共享：发送端和接收端两组表单可见，默认关闭。
 4. 路由可视化：打开后先显示缓存再增量刷新；账号行两行排版；OpenDesign 多 Key 关联到 Pane 账号。
+5. 设置 → 常规 → 用量与显示 → WSL 用量统计：默认关闭；开关即时生效，跨窗口同步；7 天/全部历史底部显示当前扫描范围。
+
+## WSL 验收
+
+- 关闭时：不调用 `wsl.exe`、不访问 WSL 目录；本机 `docker-desktop` 应保持 `Stopped`。
+- 开启时：只读取已经运行的发行版；停止的发行版不主动启动；`docker-desktop` 等内部发行版跳过。
+- 历史：切换前可能包含 WSL 的旧汇总保留，不被 Windows-only 扫描覆盖；重新开启后按完整扫描替换一次。
+- 实机证据见 `.scratch/v0.13.8/wsl-verification.md`。本机没有 Ubuntu 类用户发行版，运行中日志统计仍需另一台设备补验。
 
 ## 双机 LAN 验收
 
