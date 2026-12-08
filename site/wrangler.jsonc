@@ -5,6 +5,8 @@
   "name": "pane",
   "main": "worker.js",
   "compatibility_date": "2026-10-01",
+  // Windows distribution hold. Set to "0" and redeploy to roll back.
+  "vars": { "WINDOWS_HOLD": "1" },
   "assets": {
     "directory": "./out",
     "binding": "ASSETS",

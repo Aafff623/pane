@@ -46,6 +46,35 @@ const MANIFEST_URL = `https://github.com/${REPO}/releases/latest/download/latest
 const GITEE_ASSET = (version) =>
   `https://gitee.com/${GITEE_REPO}/releases/download/v${version}/Pane_${version}_x64-setup.exe`;
 
+// Windows distribution hold. Default is ON; set the WINDOWS_HOLD wrangler
+// var to "0" and redeploy to roll back. The hold never deletes release
+// assets: direct GitHub/Gitee URLs still work for hash verification, while
+// the site and updater stop recommending the investigated Windows build.
+function windowsHold(env) {
+  return env?.WINDOWS_HOLD !== "0";
+}
+
+function windowsHoldResponse() {
+  const html = `<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Windows download paused — Pane</title>
+<style>body{font:16px/1.6 system-ui,sans-serif;max-width:680px;margin:12vh auto;padding:0 24px;color:#e8eaf0;background:#0f1115}a{color:#8ab4f8}</style>
+<h1>Windows download paused</h1>
+<p>We are investigating a Kaspersky malware detection affecting the current Windows installer and its inner executable. The cause is not yet confirmed.</p>
+<p><strong>Please do not disable your antivirus.</strong> If you already installed Pane, verify the file hashes on the release page and wait for an update.</p>
+<p>Windows 下载已暂停：正在调查 Kaspersky 对当前 Windows 安装包及内层程序的恶意软件检测，原因尚未确认。请不要关闭杀毒软件。</p>
+<p><a href="https://github.com/Aafff623/pane/releases/tag/v0.13.7">Security investigation details</a></p>
+</html>`;
+  return new Response(html, {
+    status: 503,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "x-frame-options": "DENY",
+    },
+  });
+}
+
 // latestRelease asks GitHub for the newest release. The cf.cacheTtl keeps the
 // API call off the request path for repeat visitors (GitHub allows 60
 // anonymous calls an hour per IP). Both /download/windows and /api/latest
@@ -74,7 +103,7 @@ async function latestWindowsInstaller() {
 // routing: version, tag, release page and the asset list. The page picks the
 // asset that matches the visitor (os + arch); unknown shapes just leave the
 // static download links in place.
-async function latestJson() {
+async function latestJson(env) {
   const release = await latestRelease();
   if (!release || typeof release.tag_name !== "string") {
     return new Response(JSON.stringify({ error: "unavailable" }), {
@@ -84,6 +113,7 @@ async function latestJson() {
   }
   const assets = (release.assets || [])
     .filter((item) => item?.name && item?.browser_download_url)
+    .filter((item) => !windowsHold(env) || !/-setup\.exe(?:\.sig)?$/i.test(item.name))
     .map((item) => ({ name: item.name, url: item.browser_download_url, size: item.size ?? null }));
   return new Response(
     JSON.stringify({
@@ -91,11 +121,15 @@ async function latestJson() {
       tag: release.tag_name,
       url: release.html_url ?? null,
       publishedAt: release.published_at ?? null,
+      windowsHold: windowsHold(env),
       assets,
     }),
     {
       status: 200,
-      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=300" },
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": windowsHold(env) ? "no-store" : "public, max-age=300",
+      },
     },
   );
 }
@@ -104,7 +138,13 @@ async function latestJson() {
 // Gitee-mirrored installer. Requests for /update/latest.json are made by
 // pane.exe (not a browser), so request.cf is always populated; the header
 // fallback exists for local dev and tests.
-async function updateManifest(req) {
+async function updateManifest(req, env) {
+  if (windowsHold(env)) {
+    return new Response(JSON.stringify({ windowsHold: true, error: "windows-distribution-paused" }), {
+      status: 503,
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
   const upstream = await fetch(MANIFEST_URL, { signal: AbortSignal.timeout(5000), cf: { cacheTtl: 300, cacheEverything: true } });
   if (!upstream.ok) return new Response("updater manifest unavailable", { status: 502 });
   const body = await upstream.text();
@@ -210,9 +250,10 @@ async function notFound(env, req) {
 async function handle(req, env) {
     const url = new URL(req.url);
     if (url.pathname === "/api/latest") {
-      return latestJson();
+      return latestJson(env);
     }
     if (url.pathname === "/download/windows") {
+      if (windowsHold(env)) return windowsHoldResponse();
       let target = RELEASES_PAGE;
       try {
         target = (await latestWindowsInstaller()) || RELEASES_PAGE;
@@ -223,7 +264,7 @@ async function handle(req, env) {
       return Response.redirect(target, 302);
     }
     if (url.pathname === "/update/latest.json") {
-      return updateManifest(req);
+      return updateManifest(req, env);
     }
     // The in-app workshop fetches the index through Rust, but the static
     // files still carry no CORS header — a browser/demo or a future web

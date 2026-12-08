@@ -20,8 +20,8 @@ function assetFetch(request) {
   }
 }
 
-const env = { ASSETS: { fetch: assetFetch } };
-const call = (path, init) => worker.fetch(new Request(`http://localhost${path}`, init), env);
+const env = { ASSETS: { fetch: assetFetch }, WINDOWS_HOLD: "1" };
+const call = (path, init, environment = env) => worker.fetch(new Request(`http://localhost${path}`, init), environment);
 
 test("static export: pages, languages and assets", () => {
   const en = readFileSync(p("index.html"), "utf8");
@@ -144,14 +144,21 @@ test("worker: download redirect and API fallbacks", async () => {
       );
     const map = await call("/api/latest");
     assert.equal(map.status, 200);
-    assert.equal((await map.json()).version, "9.9.9");
+    const latest = await map.json();
+    assert.equal(latest.version, "9.9.9");
+    assert.equal(latest.windowsHold, true);
+    assert.ok(!latest.assets.some((asset) => /-setup\.exe$/i.test(asset.name)));
 
     const download = await call("/download/windows");
-    assert.equal(download.status, 302);
-    assert.equal(download.headers.get("location"), "https://example.test/Pane-setup.exe");
+    assert.equal(download.status, 503);
+    assert.match(await download.text(), /Windows download paused/);
+
+    const rollback = await call("/download/windows", undefined, { ...env, WINDOWS_HOLD: "0" });
+    assert.equal(rollback.status, 302);
+    assert.equal(rollback.headers.get("location"), "https://example.test/Pane-setup.exe");
 
     globalThis.fetch = async () => new Response("nope", { status: 500 });
-    const fallback = await call("/download/windows");
+    const fallback = await call("/download/windows", undefined, { ...env, WINDOWS_HOLD: "0" });
     assert.equal(fallback.status, 302);
     assert.match(fallback.headers.get("location"), /releases\/latest$/);
   } finally {
@@ -169,7 +176,11 @@ test("worker: CN updater manifest uses the Gitee mirror when ready", async () =>
       }
       return new Response(null, { status: 200 });
     };
-    const res = await call("/update/latest.json", { headers: { "CF-IPCountry": "CN" } });
+    const held = await call("/update/latest.json", { headers: { "CF-IPCountry": "CN" } });
+    assert.equal(held.status, 503);
+    assert.equal((await held.json()).windowsHold, true);
+
+    const res = await call("/update/latest.json", { headers: { "CF-IPCountry": "CN" } }, { ...env, WINDOWS_HOLD: "0" });
     assert.equal(res.status, 200);
     const doc = await res.json();
     assert.match(doc.platforms["windows-x86_64"].url, /gitee\.com\/fan-tengda\/pane/);

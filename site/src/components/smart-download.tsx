@@ -29,6 +29,25 @@ export function SmartDownload({ label, macLabel, className, variant = "primary" 
     let alive = true;
     (async () => {
       const os = detectOS();
+      if (os === "windows") {
+        try {
+          const res = await fetch("/api/latest", { headers: { Accept: "application/json" } });
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.windowsHold) {
+              const zh = /^zh/i.test(document.documentElement.lang);
+              if (alive) {
+                setTarget({
+                  label: zh ? "Windows 下载暂停" : "Windows download paused",
+                  href: data.url ?? SITE_FACTS.releases,
+                  external: true,
+                });
+              }
+            }
+          }
+        } catch {}
+        return;
+      }
       if (os === "macos") {
         let href = SITE_FACTS.releases;
         // Show the macOS label immediately; upgrade the URL once the release
