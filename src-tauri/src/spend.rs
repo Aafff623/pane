@@ -1383,6 +1383,9 @@ fn recent_files_matching<F: Fn(&Path) -> bool>(
     stack.push((root.to_path_buf(), 0));
 
     while let Some((dir, depth)) = stack.pop() {
+        if !crate::wsl::scan_current() {
+            return;
+        }
         dirs_visited += 1;
         if dirs_visited > MAX_SCAN_DIRS {
             eprintln!(
@@ -2280,17 +2283,23 @@ fn likely_undercount_days(local: &FileData, cc: &FileData) -> HashSet<i32> {
 /// that cut — pi days were already diffed against cc-switch's pi coverage
 /// by the caller.
 fn claude(extra: FileData, cc: FileData, cc_days: &HashSet<i32>) -> (ProviderSpend, FileData, FileData, FileData) {
-    let roots: Vec<PathBuf> = match env_path("CLAUDE_CONFIG_DIR") {
-        Some(dir) => vec![dir.join("projects")],
-        None => crate::wsl::roots_for(".claude/projects"),
-    };
+    let roots = crate::wsl::explicit_or_roots(
+        env_path("CLAUDE_CONFIG_DIR").map(|dir| dir.join("projects")),
+        ".claude/projects",
+    );
 
     let mut all = FileData::default();
     let mut files = Vec::new();
     for root in roots {
+        if !crate::wsl::scan_current() {
+            break;
+        }
         files.clear();
         recent_jsonl_files(&root, &mut files);
         for file in &files {
+            if !crate::wsl::scan_current() {
+                break;
+            }
             let data = file_days_with_state::<ClaudeFileState>(file, "claude", &mut |state, line, data| {
                 claude_line(state, line, data)
             });
@@ -2342,11 +2351,20 @@ fn claude_extra_accounts() -> (Vec<ProviderSpend>, FileData, FileData, FileData)
     let mut qwen_extra = FileData::default();
     let mut kimi_extra = FileData::default();
     for acct in providers::claude::discover_extra_accounts() {
+        if !crate::wsl::scan_current() {
+            break;
+        }
+        if crate::wsl::is_wsl_path(&acct.dir) && !crate::wsl::enabled() {
+            continue;
+        }
         let root = acct.dir.join("projects");
         let mut files = Vec::new();
         recent_jsonl_files(&root, &mut files);
         let mut all = FileData::default();
         for file in files {
+            if !crate::wsl::scan_current() {
+                break;
+            }
             let data = file_days_with_state::<ClaudeFileState>(&file, "claude", &mut |state, line, data| {
                 claude_line(state, line, data)
             });
@@ -2997,6 +3015,9 @@ fn codex_session_files(home: &Path) -> Vec<PathBuf> {
 fn codex_scan(home: &Path) -> FileData {
     let mut all = FileData::default();
     for file in codex_session_files(home) {
+        if !crate::wsl::scan_current() {
+            break;
+        }
         let data = file_days_with_state::<CodexFileState>(&file, "codex", &mut |state, line, data| {
             codex_line(state, line, data)
         });
@@ -3006,12 +3027,12 @@ fn codex_scan(home: &Path) -> FileData {
 }
 
 fn codex(extra: FileData, cc: FileData) -> (ProviderSpend, FileData) {
-    let roots: Vec<PathBuf> = match env_path("CODEX_HOME") {
-        Some(dir) => vec![dir],
-        None => crate::wsl::roots_for(".codex"),
-    };
+    let roots = crate::wsl::explicit_or_roots(env_path("CODEX_HOME"), ".codex");
     let mut all = FileData::default();
     for root in roots {
+        if !crate::wsl::scan_current() {
+            break;
+        }
         merge_data(&mut all, codex_scan(&root));
     }
     // cc-switch's Codex ledger is the same logs through the same algorithm
@@ -3035,6 +3056,12 @@ fn codex_extra_accounts() -> (Vec<ProviderSpend>, FileData) {
     let mut spends = Vec::new();
     let mut kimi_extra = FileData::default();
     for acct in providers::codex::discover_extra_accounts() {
+        if !crate::wsl::scan_current() {
+            break;
+        }
+        if crate::wsl::is_wsl_path(&acct.dir) && !crate::wsl::enabled() {
+            continue;
+        }
         let mut data = codex_scan(&acct.dir);
         merge_data(&mut kimi_extra, split_kimi_routed(&mut data));
         spends.push(build_spend(acct.id, acct.name, data));

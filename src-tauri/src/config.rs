@@ -149,6 +149,10 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     obj.entry("proxy")
         .or_insert(json!({ "enabled": false, "url": "" }));
     obj.entry("showTotalSpend").or_insert(json!(true));
+    // WSL spend collection is opt-in (#132). Missing/legacy/invalid values
+    // are read as "off" in wsl.rs; seeding the explicit value keeps the
+    // setting writable and visible in the panel.
+    obj.entry("wslMode").or_insert(json!("off"));
     obj.entry("welcomeDismissed").or_insert(json!(false));
     // First-run spotlight tour: false until the user finishes or skips it
     // (or replays it from Settings). Frontend-owned; seeded here so the
@@ -287,6 +291,7 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     "shortcutBindingsMigrated",
     "proxy",
     "showTotalSpend",
+    "wslMode",
     "welcomeDismissed",
     "tourSeen",
     "tourPending",
@@ -374,6 +379,12 @@ fn apply_config_patch(cfg: &mut Value, patch: &Value) {
                     target.insert(k.clone(), mode);
                 } else if k == "highContrast" {
                     target.insert(k.clone(), json!(v.as_bool().unwrap_or(false)));
+                } else if k == "wslMode" {
+                    let mode = match v.as_str() {
+                        Some("running") => json!("running"),
+                        _ => json!("off"),
+                    };
+                    target.insert(k.clone(), mode);
                 } else {
                     target.insert(k.clone(), v.clone());
                 }
@@ -399,7 +410,12 @@ pub(crate) fn persist_config_in(dir: &Path, cfg: &Value) -> Result<(), String> {
 pub(crate) fn set_config_in(dir: &Path, patch: Value) -> Result<Value, String> {
     let _guard = CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = config_with_defaults(load_config_from(dir));
+    let wsl_before = crate::wsl::mode_from_config(&cfg);
     apply_config_patch(&mut cfg, &patch);
+    // A switch must stop the next WSL I/O from a scan already in flight.
+    if crate::wsl::mode_from_config(&cfg) != wsl_before {
+        crate::wsl::bump_generation();
+    }
     persist_config_in(dir, &cfg)?;
     Ok(cfg)
 }
@@ -477,5 +493,17 @@ mod tests {
         assert_eq!(cfg["colorPalette"], "default");
         assert_eq!(cfg["highContrast"], false);
         assert_eq!(cfg["sidebarMode"], "auto");
+    }
+
+    #[test]
+    fn wsl_mode_is_whitelisted_and_invalid_values_fall_back_off() {
+        assert_eq!(config_with_defaults(json!({}))["wslMode"], "off");
+        let mut cfg = json!({});
+        apply_config_patch(&mut cfg, &json!({ "wslMode": "running" }));
+        assert_eq!(cfg["wslMode"], "running");
+        apply_config_patch(&mut cfg, &json!({ "wslMode": "both" }));
+        assert_eq!(cfg["wslMode"], "off");
+        apply_config_patch(&mut cfg, &json!({ "wslMode": true }));
+        assert_eq!(cfg["wslMode"], "off");
     }
 }

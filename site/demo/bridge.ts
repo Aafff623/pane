@@ -355,12 +355,12 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
       ? { ...demoRouting(), cursor: args.cursor, reset: false, routes: [], groups: null }
       : demoRouting(); break;
     case 'fetch_modeldial_quota': result = {
-      demo: true, published: '2026-12-04',
+      demo: true, published: '2026-12-04', source: 'ModelDial', source_url: 'https://modeldial.com/subscriptions',
       plans: {
-        'Claude · Pro': { five_hour: { low: 80_000_000, high: 120_000_000 }, weekly: { low: 650_000_000, high: 950_000_000 }, monthly: null },
-        'Kimi CN · Plus': { five_hour: { low: 17_000_000, high: 36_000_000 }, weekly: null, monthly: { low: 210_000_000, high: 450_000_000 } },
-        'MiniMax · CN Go · MiniMax M4': { five_hour: null, weekly: { low: 40_000_000, high: 40_000_000 }, monthly: null },
-        'MiniMax · CN Go · MiniMax M3.1 Flash': { five_hour: { low: 20_000_000, high: 20_000_000 }, weekly: { low: 200_000_000, high: 200_000_000 }, monthly: null },
+        'Claude · Pro': { five_hour: { low: 80_000_000, high: 120_000_000, samples: 2 }, weekly: { low: 650_000_000, high: 950_000_000, samples: 2 }, monthly: null },
+        'Kimi CN · Plus': { five_hour: { low: 17_000_000, high: 36_000_000, samples: 2 }, weekly: null, monthly: { low: 210_000_000, high: 450_000_000, samples: 2 } },
+        'MiniMax · CN Go · MiniMax M4': { five_hour: null, weekly: { low: 40_000_000, high: 40_000_000, samples: 1 }, monthly: null },
+        'MiniMax · CN Go · MiniMax M3.1 Flash': { five_hour: { low: 20_000_000, high: 20_000_000, samples: 1 }, weekly: { low: 200_000_000, high: 200_000_000, samples: 1 }, monthly: null },
       },
     }; break;
     case 'fetch_modeldial_radar': result = {

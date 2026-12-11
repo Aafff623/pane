@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::sync::{Mutex, OnceLock};
 
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 /// How far back the ZCode scanner reads `model_usage`. Only days inside
 /// this window can be re-merged after a migration clears them.
@@ -38,6 +38,10 @@ struct HistoryFile {
     version: u32,
     /// YYYY-MM-DD -> provider id -> daily rollup.
     days: BTreeMap<String, BTreeMap<String, ProviderDay>>,
+    /// YYYY-MM-DD -> provider id -> "native" | "all" | "mixed".
+    /// Missing means a pre-v6 rollup whose WSL content cannot be known.
+    #[serde(default)]
+    scopes: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 static STORE: OnceLock<Mutex<Result<HistoryFile, String>>> = OnceLock::new();
@@ -109,6 +113,12 @@ fn migrate(mut file: HistoryFile) -> Result<HistoryFile, String> {
         // records simply default to false until a scan re-merges them.
         file.version = 5;
     }
+    if file.version == 5 {
+        // v5→v6: track whether a cell came from a Windows-only scan or a
+        // WSL-union scan. Old cells have no source, so they stay unscoped
+        // and a native-only scan must not overwrite them.
+        file.version = 6;
+    }
     file.days.retain(|_, providers| !providers.is_empty());
     if file.version != VERSION { return Err("unsupported spend history version".into()); }
     Ok(file)
@@ -131,7 +141,18 @@ fn day_key(day_ce: i32) -> Option<String> {
     NaiveDate::from_num_days_from_ce_opt(day_ce).map(|d| d.format("%Y-%m-%d").to_string())
 }
 
-fn merge_into(file: &mut HistoryFile, daily: &[crate::spend::ProviderDays]) {
+/// Providers whose cells can contain WSL log data: the direct scanners plus
+/// the cards they feed through model routing. Other providers never read a
+/// WSL root and can keep updating while WSL collection is off.
+fn may_include_wsl(provider: &str) -> bool {
+    matches!(
+        provider,
+        "claude" | "codex" | "copilot" | "minimax" | "aihubmix" | "kimi" | "moonshot" | "qwen"
+    ) || provider.starts_with("claude@")
+        || provider.starts_with("codex@")
+}
+
+fn merge_into(file: &mut HistoryFile, scope: &str, daily: &[crate::spend::ProviderDays]) {
     let mut grouped: BTreeMap<String, BTreeMap<String, BTreeMap<String, ModelDay>>> = BTreeMap::new();
     for provider in daily {
         let estimated: std::collections::HashSet<(i32, String)> = provider.estimated.iter().cloned().collect();
@@ -154,8 +175,25 @@ fn merge_into(file: &mut HistoryFile, daily: &[crate::spend::ProviderDays]) {
     }
 
     for (day, providers) in grouped {
-        let target = file.days.entry(day).or_default();
+        let target = file.days.entry(day.clone()).or_default();
+        let scopes = file.scopes.entry(day).or_default();
         for (provider, models) in providers {
+            let old_scope = scopes.get(&provider).cloned();
+            // A Windows-only scan cannot rebuild a rollup that may include
+            // WSL (legacy cells are unscoped). Keep the old total rather than
+            // silently replacing it with a partial one. Re-enabling WSL uses
+            // scope "all" and overwrites normally.
+            if scope == "native"
+                && target.contains_key(&provider)
+                && old_scope.as_deref() != Some("native")
+                && may_include_wsl(&provider)
+            {
+                if old_scope.is_none() {
+                    scopes.insert(provider, "mixed".into());
+                }
+                continue;
+            }
+            scopes.insert(provider.clone(), scope.into());
             let cell = target.entry(provider).or_default();
             cell.models = models;
             cell.cost = cell.models.values().map(|m| m.cost).sum();
@@ -167,12 +205,12 @@ fn merge_into(file: &mut HistoryFile, daily: &[crate::spend::ProviderDays]) {
 
 /// Replace the cells present in this scan, while preserving providers/days
 /// absent from it (for example a disabled provider or a failed Cursor fetch).
-pub fn merge_daily(daily: &[crate::spend::ProviderDays]) -> Result<(), String> {
+pub fn merge_daily(daily: &[crate::spend::ProviderDays], scope: &str) -> Result<(), String> {
     if daily.is_empty() { return Ok(()); }
     let mut state = store().lock().map_err(|_| "spend history lock poisoned")?;
     let file = state.as_mut().map_err(|err| err.clone())?;
     let mut next = file.clone();
-    merge_into(&mut next, daily);
+    merge_into(&mut next, scope, daily);
     persist(&next)?;
     *file = next;
     Ok(())
@@ -457,7 +495,7 @@ mod tests {
         let mut day2 = BTreeMap::new();
         day2.insert("kimi".to_string(), cell(52_811_343.0));
         days.insert("2026-08-31".to_string(), day2);
-        let file = HistoryFile { version: VERSION, days };
+        let file = HistoryFile { version: VERSION, days, ..HistoryFile::default() };
         let today = NaiveDate::from_ymd_opt(2026, 9, 2).unwrap();
         let rows = range_from(&file, None, today);
         assert_eq!(rows.len(), 1, "kimi and moonshot must fold into one row");
@@ -487,7 +525,7 @@ mod tests {
         let mut day2 = BTreeMap::new();
         day2.insert("kimi".to_string(), cell(52_811_343.0));
         days.insert("2026-08-31".to_string(), day2);
-        let file = HistoryFile { version: VERSION, days };
+        let file = HistoryFile { version: VERSION, days, ..HistoryFile::default() };
         let today = NaiveDate::from_ymd_opt(2026, 9, 2).unwrap();
         let rows = daily_rows_from(&file, None, today);
         assert_eq!(rows.len(), 2, "two days, one row each — no kimi duplicate");
@@ -504,18 +542,65 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
         let input = vec![days(today, "a", "m", 1.0, 10.0)];
         let mut file = HistoryFile { version: VERSION, ..HistoryFile::default() };
-        merge_into(&mut file, &input);
+        merge_into(&mut file, "all", &input);
         let once = file.clone();
-        merge_into(&mut file, &input);
+        merge_into(&mut file, "all", &input);
         assert_eq!(file, once);
+    }
+
+    #[test]
+    fn native_scan_preserves_a_possible_wsl_mixed_cell() {
+        let today = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let mut file = HistoryFile { version: VERSION, ..HistoryFile::default() };
+        merge_into(&mut file, "all", &[days(today, "claude", "m", 10.0, 100.0)]);
+        // A v5 rollup had no source. Treat it as mixed rather than letting a
+        // Windows-only scan replace it with a partial total.
+        file.scopes.clear();
+        merge_into(&mut file, "native", &[days(today, "claude", "m", 3.0, 30.0)]);
+        assert_eq!(file.days["2026-10-01"]["claude"].tokens, 100.0);
+        assert_eq!(file.days["2026-10-01"]["claude"].cost, 10.0);
+        assert_eq!(file.scopes["2026-10-01"]["claude"], "mixed");
+    }
+
+    #[test]
+    fn native_scan_updates_providers_that_never_read_wsl() {
+        let today = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let mut file = HistoryFile { version: VERSION, ..HistoryFile::default() };
+        merge_into(&mut file, "all", &[days(today, "zcode", "m", 10.0, 100.0)]);
+        file.scopes.clear();
+        merge_into(&mut file, "native", &[days(today, "zcode", "m", 3.0, 30.0)]);
+        assert_eq!(file.days["2026-10-01"]["zcode"].tokens, 30.0);
+        assert_eq!(file.scopes["2026-10-01"]["zcode"], "native");
+    }
+
+    #[test]
+    fn native_scan_updates_its_own_cells_normally() {
+        let today = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let mut file = HistoryFile { version: VERSION, ..HistoryFile::default() };
+        merge_into(&mut file, "native", &[days(today, "codex", "m", 1.0, 10.0)]);
+        merge_into(&mut file, "native", &[days(today, "codex", "m", 3.0, 30.0)]);
+        assert_eq!(file.days["2026-10-01"]["codex"].tokens, 30.0);
+        assert_eq!(file.scopes["2026-10-01"]["codex"], "native");
+    }
+
+    #[test]
+    fn reenabling_wsl_replaces_mixed_history_without_double_counting() {
+        let today = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let mut file = HistoryFile { version: VERSION, ..HistoryFile::default() };
+        merge_into(&mut file, "all", &[days(today, "claude", "m", 10.0, 100.0)]);
+        file.scopes.clear();
+        merge_into(&mut file, "native", &[days(today, "claude", "m", 3.0, 30.0)]);
+        merge_into(&mut file, "all", &[days(today, "claude", "m", 12.0, 120.0)]);
+        assert_eq!(file.days["2026-10-01"]["claude"].tokens, 120.0);
+        assert_eq!(file.scopes["2026-10-01"]["claude"], "all");
     }
 
     #[test]
     fn merge_replaces_cell_keeps_others() {
         let today = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
         let mut file = HistoryFile { version: VERSION, ..HistoryFile::default() };
-        merge_into(&mut file, &[days(today, "a", "m", 1.0, 10.0), days(today, "b", "m", 2.0, 20.0)]);
-        merge_into(&mut file, &[days(today, "a", "m", 3.0, 30.0)]);
+        merge_into(&mut file, "all", &[days(today, "a", "m", 1.0, 10.0), days(today, "b", "m", 2.0, 20.0)]);
+        merge_into(&mut file, "all", &[days(today, "a", "m", 3.0, 30.0)]);
         let row = &file.days["2026-10-01"];
         assert_eq!(row["a"].cost, 3.0);
         assert_eq!(row["b"].cost, 2.0);
@@ -528,9 +613,9 @@ mod tests {
         let mut file = HistoryFile::default();
         let mut input = days(today, "a", "old", 1.0, 10.0);
         input.days.insert((today.num_days_from_ce(), "second".into()), (2.0, 20.0));
-        merge_into(&mut file, &[input, days(old, "a", "old", 4.0, 40.0)]);
+        merge_into(&mut file, "all", &[input, days(old, "a", "old", 4.0, 40.0)]);
         assert_eq!(file.days["2026-10-01"]["a"].models.len(), 2);
-        merge_into(&mut file, &[days(today, "a", "new", 3.0, 30.0)]);
+        merge_into(&mut file, "all", &[days(today, "a", "new", 3.0, 30.0)]);
         let current = &file.days["2026-10-01"]["a"];
         assert_eq!(current.models.len(), 1);
         assert!(current.models.contains_key("new"));
@@ -541,9 +626,9 @@ mod tests {
     fn empty_or_missing_scan_does_not_erase_history() {
         let today = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
         let mut file = HistoryFile::default();
-        merge_into(&mut file, &[days(today, "archived@id", "m", 0.0, 100.0)]);
+        merge_into(&mut file, "all", &[days(today, "archived@id", "m", 0.0, 100.0)]);
         let before = file.clone();
-        merge_into(&mut file, &[]);
+        merge_into(&mut file, "all", &[]);
         assert_eq!(file, before);
         let result = range_from(&file, None, today);
         assert_eq!(result[0].tokens, 100.0);
@@ -554,7 +639,7 @@ mod tests {
     fn range_spend_filters_and_counts_active_days() {
         let today = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
         let mut file = HistoryFile { version: VERSION, ..HistoryFile::default() };
-        merge_into(&mut file, &[
+        merge_into(&mut file, "all", &[
             days(today - Duration::days(2), "a", "m", 1.0, 10.0),
             days(today - Duration::days(1), "a", "m", 2.0, 20.0),
             days(today, "a", "m", 3.0, 30.0),
@@ -571,7 +656,7 @@ mod tests {
     fn daily_rows_expose_models_and_respect_cutoff() {
         let today = NaiveDate::from_ymd_opt(2026, 10, 5).unwrap();
         let mut file = HistoryFile::default();
-        merge_into(&mut file, &[
+        merge_into(&mut file, "all", &[
             days(today, "zcode", "GLM-5.3", 1.0, 30.0),
             days(today, "zcode", "glm-5.3-flash", 0.5, 10.0),
             days(today - Duration::days(40), "old", "m", 9.0, 90.0),
@@ -592,7 +677,7 @@ mod tests {
     fn daily_rows_skip_all_zero_cells() {
         let today = NaiveDate::from_ymd_opt(2026, 10, 5).unwrap();
         let mut file = HistoryFile::default();
-        merge_into(&mut file, &[days(today, "ghost", "m", 0.0, 0.0)]);
+        merge_into(&mut file, "all", &[days(today, "ghost", "m", 0.0, 0.0)]);
         assert!(daily_rows_from(&file, None, today).is_empty());
     }
 
