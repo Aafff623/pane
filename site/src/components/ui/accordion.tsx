@@ -2,8 +2,8 @@
 
 import * as React from "react";
 
-import * as AccordionPrimitive from "@radix-ui/react-accordion";
 import { CaretDownIcon } from "@phosphor-icons/react";
+import * as AccordionPrimitive from "@radix-ui/react-accordion";
 
 import { cn } from "@/lib/utils";
 
@@ -12,13 +12,7 @@ const Accordion = AccordionPrimitive.Root;
 const AccordionItem = React.forwardRef<
   React.ElementRef<typeof AccordionPrimitive.Item>,
   React.ComponentPropsWithoutRef<typeof AccordionPrimitive.Item>
->(({ className, ...props }, ref) => (
-  <AccordionPrimitive.Item
-    ref={ref}
-    className={cn("border-b", className)}
-    {...props}
-  />
-));
+>(({ className, ...props }, ref) => <AccordionPrimitive.Item ref={ref} className={cn("border-b", className)} {...props} />);
 AccordionItem.displayName = "AccordionItem";
 
 const AccordionTrigger = React.forwardRef<
@@ -29,13 +23,18 @@ const AccordionTrigger = React.forwardRef<
     <AccordionPrimitive.Trigger
       ref={ref}
       className={cn(
-        "flex flex-1 items-center justify-between py-4 text-left text-base font-medium transition-all hover:underline [&[data-state=open]>svg]:rotate-180",
+        "group text-foreground hover:text-primary focus-visible:ring-ring focus-visible:ring-offset-background flex flex-1 items-center justify-between gap-5 py-[18px] text-left text-[1.02rem] font-semibold tracking-[-0.015em] transition-colors focus-visible:ring-2 focus-visible:ring-offset-4 focus-visible:outline-none [&[data-state=open]_.faq-chevron]:rotate-180",
         className,
       )}
       {...props}
     >
-      {children}
-      <CaretDownIcon aria-hidden="true" weight="bold" className="text-muted-foreground size-4 shrink-0 transition-transform duration-200" />
+      <span>{children}</span>
+      <CaretDownIcon
+        aria-hidden="true"
+        weight="bold"
+        size={14}
+        className="faq-chevron text-muted-foreground group-hover:text-foreground shrink-0 transition-[transform,color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
+      />
     </AccordionPrimitive.Trigger>
   </AccordionPrimitive.Header>
 ));
@@ -47,10 +46,12 @@ const AccordionContent = React.forwardRef<
 >(({ className, children, ...props }, ref) => (
   <AccordionPrimitive.Content
     ref={ref}
-    className="data-[state=closed]:animate-accordion-up data-[state=open]:animate-accordion-down overflow-hidden text-base"
+    className="data-[state=closed]:animate-accordion-up data-[state=open]:animate-accordion-down overflow-hidden"
     {...props}
   >
-    <div className={cn("pt-0 pb-4", className)}>{children}</div>
+    <div className={cn("text-muted-foreground max-w-[62ch] pt-0 pr-10 pb-[18px] text-[0.9375rem] leading-[1.72]", className)}>
+      {children}
+    </div>
   </AccordionPrimitive.Content>
 ));
 AccordionContent.displayName = AccordionPrimitive.Content.displayName;

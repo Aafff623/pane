@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 
+import { DownloadSimpleIcon } from "@phosphor-icons/react";
+
 import { SITE_FACTS } from "@/content/facts";
 import { cn } from "@/lib/utils";
 
@@ -9,7 +11,6 @@ type Props = {
   label: string;
   macLabel?: string;
   className?: string;
-  variant?: "primary" | "outline";
 };
 
 type Target = { label: string; href: string; external: boolean };
@@ -22,7 +23,7 @@ function detectOS() {
   return "other";
 }
 
-export function SmartDownload({ label, macLabel, className, variant = "primary" }: Props) {
+export function SmartDownload({ label, macLabel, className }: Props) {
   const [target, setTarget] = useState<Target>({ label, href: "/download/windows", external: false });
 
   useEffect(() => {
@@ -50,8 +51,6 @@ export function SmartDownload({ label, macLabel, className, variant = "primary" 
       }
       if (os === "macos") {
         let href = SITE_FACTS.releases;
-        // Show the macOS label immediately; upgrade the URL once the release
-        // API answers (it may be slow or offline).
         if (alive) setTarget({ label: macLabel ?? label, href, external: true });
         try {
           const res = await fetch("/api/latest", { headers: { Accept: "application/json" } });
@@ -80,14 +79,12 @@ export function SmartDownload({ label, macLabel, className, variant = "primary" 
       {...(target.external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
       data-slot="button"
       className={cn(
-        "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-base leading-6 font-semibold transition-colors [&_svg]:size-4",
-        variant === "primary"
-          ? "bg-primary text-primary-foreground shadow-sm hover:brightness-[0.97]"
-          : "border-border bg-card text-foreground shadow-xs hover:bg-accent",
+        "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-[15px] leading-6 font-semibold transition-[background-color,color,box-shadow,transform] duration-200 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none [&_svg]:size-[18px] [&_svg]:shrink-0",
         className,
       )}
     >
-      <span data-button-content className="inline-flex items-center justify-center [gap:inherit]">
+      <span data-button-content className="inline-flex items-center justify-center gap-2">
+        <DownloadSimpleIcon weight="bold" aria-hidden="true" />
         {target.label}
       </span>
     </a>

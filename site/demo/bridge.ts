@@ -85,7 +85,7 @@ let config: Record<string, any> = {
   colorPalette: sessionStorage.getItem(paletteStorageKey) ?? 'default',
   glassEffects: true, shortcut: 'Alt+2', categoryShortcut: 'Shift+1', localShortcuts: {},
   // Sample accounts are already curated; visitors should land in the panel.
-  proxy: { enabled: false, url: '' }, showTotalSpend: true, welcomeDismissed: true, setupPicked: true,
+  proxy: { enabled: false, url: '' }, showTotalSpend: true, welcomeDismissed: true, setupPicked: true, setupPickedVersion: '1',
   lastSeenVersion: version, configNoticeVersion: version, reduceAnimations: matchMedia('(prefers-reduced-motion: reduce)').matches,
   jumpAnimation: 'smooth', hideUsageWhileSharing: false, locale, windowForm: 'floating',
   silentStart: false, startupAnimation: false, lastStartupBootId: 1, overviewExpanded: [],

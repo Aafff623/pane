@@ -1,0 +1,126 @@
+.section {
+  padding: clamp(56px, 7vw, 96px) 0;
+  border-top: 1px solid var(--border);
+}
+
+.grid {
+  display: grid;
+  gap: 32px;
+}
+
+.intro {
+  min-width: 0;
+}
+
+.intro h2 {
+  margin: 14px 0 0;
+}
+
+.lead {
+  margin: 24px 0 0;
+  max-width: 40ch;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--border);
+}
+
+.item {
+  display: grid;
+  grid-template-columns: minmax(150px, 210px) minmax(0, 1fr);
+  gap: 12px 24px;
+  align-items: baseline;
+  padding: 17px 0 18px;
+  border-bottom: 1px solid var(--border);
+  transition:
+    opacity 0.45s var(--ease-out-quint),
+    transform 0.45s var(--ease-out-quint);
+}
+
+.term {
+  display: flex;
+  align-items: baseline;
+  gap: 11px;
+}
+
+.tag {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.item h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.0625rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.4;
+}
+
+:global(html[lang="zh-CN"]) .item h3 {
+  letter-spacing: -0.005em;
+}
+
+.item p {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.9rem;
+  line-height: 1.65;
+  text-wrap: pretty;
+}
+
+:global(.js) :global(.reveal):not(:global(.is-in)) .item {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.item:nth-child(2) {
+  transition-delay: 0.05s;
+}
+.item:nth-child(3) {
+  transition-delay: 0.1s;
+}
+.item:nth-child(4) {
+  transition-delay: 0.15s;
+}
+.item:nth-child(5) {
+  transition-delay: 0.2s;
+}
+.item:nth-child(6) {
+  transition-delay: 0.25s;
+}
+
+@media (min-width: 1040px) {
+  .grid {
+    grid-template-columns: minmax(0, 4.2fr) minmax(0, 7.8fr);
+    gap: clamp(36px, 5vw, 72px);
+    align-items: start;
+  }
+  .intro {
+    position: sticky;
+    top: 96px;
+  }
+}
+
+@media (max-width: 599px) {
+  .item {
+    grid-template-columns: 1fr;
+    gap: 6px;
+    padding: 14px 0 15px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .item {
+    transition: none;
+  }
+  :global(.js) :global(.reveal):not(:global(.is-in)) .item {
+    transform: none;
+  }
+}

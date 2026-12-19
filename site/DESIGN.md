@@ -2,150 +2,90 @@
 
 适用于 `site/` 下的营销页面：首页、`/demo/`、`/privacy/`、`/terms/`，中英两套路由。
 
-**不适用于**桌面应用面板和设置界面——那是 [`docs/desktop-ui-conventions.md`](../docs/desktop-ui-conventions.md)。两套界面服务不同场景：落地页一屏讲一件事，面板一屏装几十个服务商的数据。把它们统一成一套字号和留白标准会毁掉其中一个。
+**不适用于**桌面应用面板和设置界面——那是 [`docs/desktop-ui-conventions.md`](../docs/desktop-ui-conventions.md)。两套界面服务不同场景：这里第一屏先建立「真实桌面工具」的可信感，面板那边一屏装几十个服务商的数据。
 
-## 一、设计基调
+## 一、设计方向
 
-参考苹果官网的极简：大量留白、克制的色彩、靠排版而非装饰建立层级。一屏一个主张，不是一屏塞满功能。
+**工程规格表的纸面感。** 不画氛围插画、不做玻璃拟态、不堆渐变光斑。首屏由暖纸底、Geist 大字、真实 Pane 深色面板截图（按语言分别生成，2× 清晰度）和四格硬数据组成；整页像一份本地优先工具的规格页：细分隔线、小号等宽索引（folio）、真实产品前端、可核实的边界说明。
 
-## 二、色彩
+从参考站只留有用的部分：`note.tomato.loan` 的「大标题 + 真实产品界面 + 一处强调词」，`island.nodelane.net` 的强收口 CTA；不复制它们的动漫插画、蓝紫渐变卡、玻璃胶囊导航与巨型页脚字标。
 
-### 90 / 10
-大约 90% 的面积是中性色（`--background`、`--card`、`--foreground`、`--muted-foreground`、`--border`），10% 是单一强调色 `--primary`。
+## 二、品牌资产（锁定）
 
-实测比这个更克制：每个区块大约 1 处 `--primary` 对 9–14 处中性色。可以更严，不要更松。
+- 名称 `Pane` 与 `public/pane-logo.png`（蓝黑仪表盘图标）。
+- 产品真实界面：`public/img/pane-hero-en.webp` / `pane-hero-zh.webp` 是从 `/pane-demo/index.html?theme=dark&lang=…` 以 878×1280 视口、2× 密度实拍后裁掉底部混排区域得到的真实面板；Panel 区仍是可交互的 `/pane-demo/` iframe。
+- Pane 真实色彩资产：炭黑面板、lime 数据色（甜甜圈主段）、青/蓝/珊瑚数据色、产品蓝 `#0066b8`、Geist 字体。
 
-强调色只用于：**一个主行动按钮**、**一个关键数字**、**当前导航项**。不要用它做装饰性线条、背景块或图标着色。
+## 三、色彩
 
-### 只用 token，不写字面色值
-现有 token（`src/styles/globals.css`）已经处理了明暗两套：
+Token 在 `src/styles/globals.css` 顶部，明暗两套：
 
-| 用途 | Token | 浅色 | 深色 |
+| 用途 | Token | 浅色（纸面） | 深色（石墨） |
 |---|---|---|---|
-| 页面底色 | `--background` | `#f9f9f9` | `#08090a` |
-| 正文 | `--foreground` | `#0a0a0a` | `#eef1f2` |
-| 次要文字 | `--muted-foreground` | `#666666` | `#9ba3a8` |
-| 强调 | `--primary` | `#087d6d` | `#64d7c2` |
-| 边框 | `--border` | `#dedede` | `#242a2e` |
+| 页面底色 | `--background` | `#f3f1eb` | `#111214` |
+| 正文 | `--foreground` | `#15171a` | `#eeeae2` |
+| 卡片/表面 | `--card` | `#faf9f5` | `#17191c` |
+| 次要文字 | `--muted-foreground` | `#55524b` | `#a7a399` |
+| 行动蓝 | `--primary` | `#0066b8` | `#7ab8ff` |
+| 边框 | `--border` | `#d6d1c6` | `#2c2f34` |
+| 深色带 | `--band` | `#15171a` | `#1a1c20` |
+| 信号色 | `--signal` | `#b8e36f` | `#b8e36f` |
 
-### 允许的例外
-- **品牌插画和产品截图**（`hero.module.css` 里的暗角、`panel-stage` 的点阵底纹）——这是产品展示的一部分，不是装饰性渐变。
-- **图表和环形进度**的渐变——数据可视化语言。
-- 深色主题下 hero 的暗角需要加深，否则截图会浮在纯黑上。
+- 约 85% 是纸/石墨中性色；`--primary` 只用于主按钮、链接与标题里的一个强调词；`--signal`（取产品环形图 lime，压成可作装饰的 `#b8e36f`）只做 folio 方块、选中条、深色带里的关键词与勾块，不做文字颜色。
+- 不使用 `backdrop-filter`、渐变背景、径向光斑、玻璃卡片、多色投影。
+- 深色带（Local-first、Footer）在浅色页是 `#15171a`，在深色页是 `#1a1c20` 加上下细线。
 
-明确禁止：装饰性的彩色渐变块、霓虹光晕、多色阴影。
+## 四、字体与字号
 
-### 字重与明度
-标题用 `font-semibold`（600）配 `--foreground`；正文 `font-normal`（400）配 `--foreground` 或 `--muted-foreground`。对比来自字重和明度，不来自字号跳级。
+- 正文与标题统一用 **Geist**（`public/fonts/geist-variable.woff2`，本地 `@font-face`，不走 Google 网络请求；随附 OFL 文本 `public/fonts/Geist-OFL.txt`），与桌面应用的默认字体一致。中文回退 `HarmonyOS Sans SC / MiSans / PingFang SC / Noto Sans SC / Microsoft YaHei UI`。
+- 等宽辅助信息用系统等宽栈（`--font-mono`），只用于 folio、图注、平台规格、版本号。
+- 字重：标题 700（不用 800/750，避免中文合成粗体发糊）；中文标题字距 `-0.018em`，英文 `-0.035em`。
+- 首屏标题 `clamp(2.55rem, 4.85vw, 4.15rem)` / 1.04 / 700；区块标题 `clamp(2rem, 3.6vw, 3.1rem)`；区块说明 `clamp(1rem, 1.15vw, 1.075rem)` / 1.72。正文最小 11px，只有图注/规格敢用 11–12px。
 
-## 三、字体与字号
+## 五、布局与区块
 
-### 现状是 Inter，不是 Geist
-`src/app/layout.tsx` 用 `next/font/google` 加载 Inter，暴露为 `--font-inter`。要换成 Geist 是一次真实的替换：改 import、改 CSS 变量、重新确认中亚欧字符的回退。
+容器 `1280px`，左右 20/32/40px；圆角只保留 `6 / 8 / 10 / 12 / 14px`。不用胶囊按钮，主按钮 8px 圆角。
 
-**换之前先确认值得。** Inter 和 Geist 在这个体量上视觉差异很小，但换字体要重新检查每一处的换行和行高。
+1. **Navbar**：sticky 实色细底栏（高 64px），左品牌 + 等宽 meta，中间文字导航，右侧 GitHub / 语言 / 主题 / 行动蓝 Download。移动端为全屏纸面菜单（非玻璃抽屉），大号链接 + 底部蓝色 CTA，`Esc` 关闭并把焦点还给按钮。
+2. **Hero**：左右 5.1 / 6.9 分栏。左：folio 方块 meta、两行标题（第二行行动蓝强调）、说明、主按钮 + 下划线文字链接、四格硬数据（80 来源 / 0 Pane 账号 / 0 遥测 / MIT）。右：真实 Pane 深色面板 2× 截图，细黑框 + 极轻阴影，不加旋转、不加浮动徽标；图注用等宽字给出 `Real Pane front end · sample data` 与 `Alt + 2 summons · Esc dismisses`。移动端图在文下，首屏可见面板头部。
+3. **SourcesLedger（folio 01）**：28 个已有服务商 logo 的 7×4 细线表格（移动端 2 列显示前 8 个 + 更多入口），logo 灰度、悬停恢复彩色；没有跑马灯与胶囊。
+4. **PanelShowcase（folio 02，`#panel-anatomy`）**：左 390px sticky 列表，7 个问题式标签（How much is left? / Is this fresh? …）带 01–07 等宽序号；选中项左侧 2px lime 条与卡片底，描述以 220/160ms 展开。右：带 `PANEL / LIVE DEMO / 0x` 顶栏的平面舞台，嵌入真实 iframe（固定深色主题，`theme="dark"`），底部说明与 shortcut 浮层（不再有玻璃、光晕、Live 徽标）。
+5. **Capabilities（folio 03，`#features`）**：左 sticky 标题，右两列六项能力清单；细分隔线，单色 Phosphor 图标，无编号装饰、无卡片盒。
+6. **LocalFirst（folio 04，`#trust`）**：全宽深色带。左：声明式标题、说明与四条信任事实（lime 小方块）。右：`DATA BOUNDARY` 三行规格表（Reads / Writes / Network，逐条具体到公开价目表匿名 GET 与 `127.0.0.1`），下方 `0 / 0 / 1` 三格事实与隐私说明链接。
+7. **DownloadSection（folio 05，`#download`）**：左：标题、主按钮、全部版本、快捷键说明与版本/镜像/源码/MIT/WinGet 小字；右：两个大号 `Alt` + `2` 键帽（产品自身记忆点）与三行平台规格表（Windows / macOS Beta / Linux）。没有蓝色渐变横幅与光斑。
+8. **FAQ（folio 06，`#faq`）**：左 sticky 标题，右扁平 Accordion；细线分隔、纯箭头旋转，无圆形按钮壳。
+9. **Footer**：深色带，品牌 + 三列链接 + 免责声明/版权；无巨型水印字标。
 
-### 字号阶梯
-现有页面实际用的（实测分布，不是理想阶梯）：
+每个区块开头统一 `folio → h2 → 说明`（`tests/site.test.mjs` 绑定）。
 
-| 用途 | Class | 实际 | 用在哪 |
-|---|---|---|---|
-| 首屏/区块标题 | `text-3xl md:text-4xl lg:text-5xl` | 30 / 36 / 48px | 每个区块的 `h2` |
-| 卡片标题 | `text-base` | 16px | 下载区事实卡的 `dt`、导航 |
-| 正文 | `text-base` / `text-sm` | 16 / **14px** | 区块描述用 16，卡片内文用 14 |
-| 次级动作、徽标 | `text-sm` | 14px | eyebrow、"新窗口打开" |
-| 页脚、极小标签 | `text-xs` | 12px | 版权行、快捷键的 `+` |
+## 六、动效
 
-**正文不用 12px，但 12px 守卫的是"标签"而不是"段落"。** 页脚和版权行用 12px 是有意的：它们在视觉上是收尾，不是要读的内容。落地页的读者在手机上阅读，长段落别降到 14px 以下。
+- 全部原生 CSS，无运行时库、无无限循环动画（无浮动、无光斑漂移、无轨道旋转、无跑马灯）。
+- 首屏文案 5 项 `riseIn` 0.6s `cubic-bezier(0.22,1,0.36,1)`，间隔 60ms；等待滚动元素由 `Reveal` 控制 `opacity/translateY(12px)` 0.55s，`.js` 在首帧前写入避免闪灭重播。
+- Tab 展开 `grid-template-rows` 0.22s + opacity 0.16s；Accordion 0.24s/0.18s；按钮 hover 仅颜色与 1px 位移。
+- `prefers-reduced-motion: reduce` 关闭位移与首屏动画、保留 150ms 透明度过渡；`motion_check` 桌面与手机均 0 问题。
 
-### 间距
-Tailwind 默认栅格是 4px，`p-4` = 16px。现有页面遵循这个栅格，保持一致即可，不需要额外发明。
+## 七、内容与双语
 
-留白要比面板大方。区块间距 `py-14 md:py-20`（56 / 80px）是现有节奏，不要压缩。
+- 事实全部来自 `src/content/facts.ts`（80 来源、v0.13.6、仓库/发布/镜像/许可）。
+- 首屏标题保持测试绑定的两段式：EN `Your AI usage.` + `One panel.`；ZH `你的 AI 用量，` + `一屏看清。`
+- 文案避免营销模板句：不写「Seven areas」内部结构，不把 Header/Action bar 当卖点，面板标签用用户问题；本地优先只在 Hero 数据、Local-first 带与 FAQ 出现，不在每节重复。
+- 中英 `src/components/i18n.ts` key 结构一一对应；`/zh/` 首屏用中文界面截图，`/` 用英文界面截图，均显示 v0.13.6。
 
-### 圆角
-按尺寸分档，不要混用。这些是 `--radius: 8px` 派生出来的实际值，不是 Tailwind 默认值：
+## 八、素材与渲染验收
 
-| Class | 实际 | 用于 |
-|---|---|---|
-| `rounded-xs` / `rounded-sm` | 4px | 极小的标签 |
-| `rounded-md` | 6px | 小按钮、徽标、logo |
-| `rounded-lg` | 8px | 导航项、次级按钮 |
-| `rounded-xl` | 12px | 卡片 |
-| `rounded-2xl` | 16px | 大容器、demo 外框 |
-| `rounded-3xl` | 24px | 大号展示块 |
-| `rounded-full` | 999px | 头像、圆点、胶囊 |
+1. `npm run build`（静态导出 + postbuild 中文 lang → `out/`）
+2. `npm test` 9 项通过（页面/资源、分享元数据、folio 开场、worker、事实绑定、demo 来源哈希）
+3. `shoot.mjs` 1440×900 / 390×844 实拍无控制台错误、无横向溢出、无坏图；中英、明暗、demo、privacy 各走一遍
+4. 实操：7 个面板标签切换并确认 iframe 收到 `pane-demo-guide` 且固定 dark；FAQ 展开；主题切换；移动菜单 `Esc` 关闭并归还焦点
+5. `motion_check.mjs --audit` 桌面与手机 0 工程问题、无 reduced-motion 位移残留；逐帧图人工确认
+6. OG 分享图 `public/og-cover.png` 用同一套纸面/产品截图版式重新生成（1200×630）
 
-## 四、布局与内容
+## 九、取舍记录
 
-### 一屏一个主张
-每个区块只承担一件事。首屏是"这是什么"，解剖区是"长什么样"，工作流是"怎么用"，信任区是"安不安全"，下载区是"怎么装"。
-
-### 层级靠排版，不靠解释文字
-区块开头用统一的三行结构：eyebrow（`text-primary text-sm font-medium tracking-wider`）→ 标题 → 一句话描述。这是全站唯一的"标题 + 描述"模式，保持一致。
-
-**不要在一个区块里再套 subsection 的标题 + 描述。** 需要解释时，用一张图、一个对比或一个具体的例子，不是再加一段话。
-
-### 禁止嵌套卡片
-一张卡片里不再套带边框的卡片。`demo-embed.tsx` 现在的结构是 `rounded-2xl` 外框 → 顶栏 → 内层 `rounded-xl` 嵌 iframe——这是**唯一允许的例外**，因为内层是产品截图的画框，不是内容卡片。
-
-新增区块时，需要"分组"就用间距和标题，不要加边框。
-
-### 文案必须可核实
-页面上的每个数字和事实都要能对到代码或仓库：
-
-- `src/content/facts.ts` 的 `version`、`providers` 由测试绑定到仓库根的 `package.json` 和 `src/providerCatalog.ts`（站点目录外）
-- "WinGet 审核中"是 PR 状态，不是"已上架"
-- macOS 标 Beta，因为构建矩阵里有但它不是主要验证平台
-- 不要写"绝对安全""零风险"——隐私页列了每一次出网请求，用可核实的话替代绝对化表述
-
-## 五、中英双语
-
-站点只有两种语言：`en`（`/`）和 `zh`（`/zh/`）。桌面应用是三语言（`en` / `zh` / `ru`）——这里不跟它对齐。
-
-两套消息树（`src/components/i18n.ts`）的 key 必须一一对应，且**含义对等**。不是逐字翻译。
-
-现有测试绑定：
-- key 数量一致
-- 每个页面的 `og:`/`twitter:` 元数据用它自己的语言（英文页不能出现中文分享卡）
-
-改文案时两边都要改。只改一边会让另一个语言出现旧内容。
-
-## 六、交互
-
-### 按意图显示
-次要操作在悬停、聚焦或滚动进入时出现。已实现：导航的移动端菜单、demo 的"新窗口打开"按钮。
-
-### 首屏动画
-`HeroFilm` 是产品演示动效，由 `pane-motion` 驱动。必须尊重 `prefers-reduced-motion`——现有实现已处理，新增动效时照做。
-
-### 演示 iframe
-`PaneDemoFrame` 负责主题同步（跟随页面明暗）和语言。高度用 `min(660px, calc(100dvh - 13rem))` 并带 `min-h`，因为面板内部滚动，固定高度会在手机上裁掉内容。
-
-## 七、渲染验收
-
-**以浏览器真实画面为准。** 类型检查和静态导出通过，不能证明页面是对的。
-
-这轮踩过的坑：
-
-| 现象 | 为什么查代码发现不了 |
-|---|---|
-| 英文页发出中文分享卡 | Next 元数据浅合并，页面只覆盖 `title` 时继承 layout 的中文 OG |
-| iframe 在手机上裁掉一半 | `h-[660px]` 语法正确，只有真机看才发现 |
-| 分享卡语言不一致 | 构建产物 `<head>` 里才有答案，源文件里看着没问题 |
-
-**验收清单：**
-
-1. `npm run build` 通过（静态导出到 `out/`）
-2. `npm test` 通过（含分享元数据语言一致性、demo 来源哈希）
-3. 起一个静态服务打开 `out/`，**不能只看源码**
-4. 覆盖 1440 / 768 / 390 三个宽度
-5. 中英两条路径各走一遍：首页 → 演示 → 下载 → 法务页
-6. 明暗两套主题各看首屏和演示区
-7. `prefers-reduced-motion` 下首屏动画降级
-
-## 八、明确的取舍记录
-
-- **字体**：现在是 Inter。换 Geist 是一个选项，但需要重做换行与行高校验，收益有限。
-- **图标**：界面操作统一使用 `@phosphor-icons/react`。默认用 Regular，小尺寸的下拉箭头用 Bold。
-- **单色规则**：不追求字面上的"90% 中性色"，而是保证强调色**在需要的地方才出现**。品牌插画里的颜色是产品展示，不计入这个比例。
+- **不用 AI 插画**：上一版黄昏书桌插画踩中 `oil-art-landing` 拉黑清单（日常室内暖光 + 悬浮发光玻璃 + 紫蓝光晕），且与本地开发者工具气质错位；改为真实产品截图做首屏主角。
+- **用本地 Geist 而不是 Google Inter**：与产品默认字体一致，离线可控（69 KB）。
+- **面板区 iframe 固定深色**：避免同页 hero 深色截图与浅色 demo 像两个产品；`/demo/` 页仍跟随主题。
+- **Hero 用 `<picture>`/裸 `<img>`**：静态导出下 `unoptimized` 的 `next/image` 无法给本地截图提供合适 srcset，已用 eslint 注释说明。
+- **演示弹窗修复**：`site/demo/bridge.ts` 补 `setupPickedVersion: "1"`，重打 `public/pane-demo/`，访客进入面板不再被升级勾选弹窗挡住。
+- **旧的 `pane-panel-dark.png` 与 `public/video/` 已删除**；`pane-optical-glass.webp` 因旧测试绑定资源存在而保留。

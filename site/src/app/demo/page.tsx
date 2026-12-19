@@ -21,11 +21,11 @@ export const metadata: Metadata = {
 
 export default function DemoPage() {
   return (
-    <section className="py-16 md:py-24">
+    <section className="py-14 md:py-20">
       <div className="container max-w-5xl">
         <div className="mx-auto max-w-[760px] text-center">
-          <h1 className="text-3xl tracking-tight md:text-5xl">{copy.title}</h1>
-          <p className="text-muted-foreground mx-auto mt-6 max-w-[640px] leading-relaxed">{copy.description}</p>
+          <h1 className="font-display text-4xl font-bold tracking-[-0.035em] md:text-5xl">{copy.title}</h1>
+          <p className="section-lead mx-auto mt-5 max-w-[640px]">{copy.description}</p>
         </div>
         <div className="mt-12">
           <DemoEmbed lang="en" />

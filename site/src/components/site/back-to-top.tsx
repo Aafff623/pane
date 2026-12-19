@@ -78,7 +78,7 @@ export function BackToTop() {
           .querySelector<HTMLElement>("header a")
           ?.focus({ preventScroll: true });
       }}
-      className="bg-background text-foreground hover:bg-accent focus-visible:ring-ring fixed right-4 bottom-4 z-40 flex size-12 items-center justify-center rounded-lg border shadow-md focus-visible:ring-2 focus-visible:outline-none md:right-8 md:bottom-8"
+      className="bg-background/85 text-foreground hover:bg-accent focus-visible:ring-ring fixed right-4 bottom-4 z-40 hidden size-11 md:flex items-center justify-center rounded-full border shadow-lg backdrop-blur-xl focus-visible:ring-2 focus-visible:outline-none md:right-7 md:bottom-7"
     >
       <span data-button-content>
         <ArrowUpIcon className="size-4" aria-hidden="true" />

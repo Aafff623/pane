@@ -1,5 +1,3 @@
-import { Inter } from "next/font/google";
-
 import type { Metadata, Viewport } from "next";
 
 import { Footer } from "@/components/blocks/footer";
@@ -7,21 +5,12 @@ import { Navbar } from "@/components/blocks/navbar";
 import { BackToTop } from "@/components/site/back-to-top";
 import "@/styles/globals.css";
 
-const themeScript = `(function(){try{var t=localStorage.getItem("pane-theme");if(t!=="dark"&&t!=="light"){t="light"}document.documentElement.classList.toggle("dark",t==="dark");document.documentElement.style.colorScheme=t}catch(e){}})();`;
-
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-inter",
-  display: "swap",
-  fallback: ["Arial", "Helvetica", "sans-serif"],
-  adjustFontFallback: false,
-  preload: true,
-});
+const bootScript = `(function(){try{var t=localStorage.getItem("pane-theme");if(t!=="dark"&&t!=="light"){t=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}document.documentElement.classList.toggle("dark",t==="dark");document.documentElement.style.colorScheme=t}catch(e){}document.documentElement.classList.add("js");})();`;
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f9f9f9" },
-    { media: "(prefers-color-scheme: dark)", color: "#08090a" },
+    { media: "(prefers-color-scheme: light)", color: "#f3f1eb" },
+    { media: "(prefers-color-scheme: dark)", color: "#111214" },
   ],
 };
 
@@ -50,9 +39,6 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    // No title/description here: a root-level value would also apply to `/`,
-    // where the locale is English. Each page sets its own pair so an English
-    // page never ships a Chinese card.
     images: ["/og-cover.png"],
   },
   alternates: {
@@ -67,9 +53,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={inter.variable} data-scroll-behavior="smooth" suppressHydrationWarning>
+    <html lang="en" data-scroll-behavior="smooth" suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <link rel="preload" href="/fonts/geist-variable.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        <script dangerouslySetInnerHTML={{ __html: bootScript }} />
       </head>
       <body className="antialiased">
         <a
@@ -79,9 +66,7 @@ export default function RootLayout({
           Skip to content · 跳到主要内容
         </a>
         <Navbar />
-        <main id="main-content" className="mx-auto w-full max-w-[1200px]">
-          {children}
-        </main>
+        <main id="main-content">{children}</main>
         <Footer />
         <BackToTop />
       </body>

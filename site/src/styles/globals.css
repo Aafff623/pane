@@ -5,73 +5,103 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist-variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
-  --background: #f9f9f9;
-  --foreground: #0a0a0a;
-  --card: #f9f9f9;
-  --card-foreground: #0a0a0a;
-  --popover: #f9f9f9;
-  --popover-foreground: #0a0a0a;
-  --primary: #087d6d;
+  --background: #f3f1eb;
+  --foreground: #15171a;
+  --card: #faf9f5;
+  --card-foreground: #15171a;
+  --popover: #faf9f5;
+  --popover-foreground: #15171a;
+  --primary: #0066b8;
   --primary-foreground: #ffffff;
-  --secondary: #eeeeee;
-  --secondary-foreground: #0a0a0a;
-  --muted: #eeeeee;
-  --muted-foreground: #666666;
-  --accent: #e3f1ed;
-  --accent-foreground: #0a0a0a;
-  --destructive: oklch(0.6 0.2 25);
+  --secondary: #e9e5dc;
+  --secondary-foreground: #15171a;
+  --muted: #ece9e1;
+  --muted-foreground: #55524b;
+  --accent: #e3edf6;
+  --accent-foreground: #15171a;
+  --destructive: oklch(0.58 0.21 25);
   --destructive-foreground: oklch(0.98 0.01 90);
-  --border: #dedede;
-  --input: #dedede;
-  --ring: #087d6d;
+  --border: #d6d1c6;
+  --input: #d6d1c6;
+  --ring: #0066b8;
 
-  --ink: #0a0a0a;
-  --ink-foreground: #f9f9f9;
+  --ink: #15171a;
+  --ink-foreground: #f2efe7;
 
-  --radius: 8px;
+  --band: #15171a;
+  --band-foreground: #f2efe7;
+  --band-muted: #aba79c;
+  --band-line: rgb(242 239 231 / 0.16);
 
-  /* Soft, warm, low shadows — cards lift gently rather than punch. */
-  --shadow-2xs: 0 1px 2px 0 oklch(0.22 0.01 70 / 0.04);
-  --shadow-xs: 0 1px 2px 0 oklch(0.22 0.01 70 / 0.05);
-  --shadow-sm: 0 1px 2px 0 oklch(0.22 0.01 70 / 0.06), 0 2px 6px -2px oklch(0.22 0.01 70 / 0.06);
-  --shadow: 0 2px 4px -1px oklch(0.22 0.01 70 / 0.06), 0 6px 16px -4px oklch(0.22 0.01 70 / 0.08);
-  --shadow-md: 0 4px 8px -2px oklch(0.22 0.01 70 / 0.07), 0 10px 24px -6px oklch(0.22 0.01 70 / 0.1);
-  --shadow-lg: 0 8px 16px -4px oklch(0.22 0.01 70 / 0.08), 0 18px 36px -10px oklch(0.22 0.01 70 / 0.12);
-  --shadow-xl: 0 16px 32px -8px oklch(0.22 0.01 70 / 0.1), 0 28px 56px -14px oklch(0.22 0.01 70 / 0.14);
-  --shadow-2xl: 0 28px 60px -14px oklch(0.22 0.01 70 / 0.18);
+  --signal: #b8e36f;
+  --signal-foreground: #15171a;
 
-  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --radius: 10px;
+
+  --shadow-2xs: 0 1px 2px 0 rgb(21 23 26 / 0.04);
+  --shadow-xs: 0 1px 2px 0 rgb(21 23 26 / 0.05);
+  --shadow-sm: 0 1px 2px 0 rgb(21 23 26 / 0.05), 0 2px 6px -2px rgb(21 23 26 / 0.06);
+  --shadow: 0 2px 6px -2px rgb(21 23 26 / 0.07), 0 8px 18px -8px rgb(21 23 26 / 0.08);
+  --shadow-md: 0 4px 10px -4px rgb(21 23 26 / 0.08), 0 14px 30px -14px rgb(21 23 26 / 0.12);
+  --shadow-lg: 0 8px 20px -8px rgb(21 23 26 / 0.1), 0 24px 48px -20px rgb(21 23 26 / 0.16);
+  --shadow-xl: 0 16px 36px -14px rgb(21 23 26 / 0.14), 0 36px 72px -28px rgb(21 23 26 / 0.2);
+  --shadow-2xl: 0 28px 70px -22px rgb(21 23 26 / 0.28);
+
+  --font-sans: "Geist", "HarmonyOS Sans SC", MiSans, "PingFang SC", "Noto Sans SC", "Source Han Sans SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
   --font-serif: var(--font-sans);
-  --font-mono: var(--font-sans);
+  --font-mono: ui-monospace, "Cascadia Mono", "Cascadia Code", "SFMono-Regular", Consolas, Menlo, monospace;
 
   --display-family: var(--font-sans);
   --text-family: var(--font-sans);
-  --display-weight: 600;
+  --display-weight: 700;
   --text-weight: 400;
+
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out-soft: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-
 .dark {
-  --background: #08090a;
-  --foreground: #eef1f2;
-  --card: #0d0f11;
-  --card-foreground: #eef1f2;
-  --popover: #111417;
-  --popover-foreground: #eef1f2;
-  --primary: #64d7c2;
-  --primary-foreground: #06110e;
-  --secondary: #171b1d;
-  --secondary-foreground: #eef1f2;
-  --muted: #171b1d;
-  --muted-foreground: #9ba3a8;
-  --accent: #12211e;
-  --accent-foreground: #eef1f2;
-  --border: #242a2e;
-  --input: #242a2e;
-  --ring: #64d7c2;
-  --ink: #f3f7f6;
-  --ink-foreground: #08090a;
+  --background: #111214;
+  --foreground: #eeeae2;
+  --card: #17191c;
+  --card-foreground: #eeeae2;
+  --popover: #17191c;
+  --popover-foreground: #eeeae2;
+  --primary: #58abff;
+  --primary-foreground: #05182c;
+  --secondary: #1d2024;
+  --secondary-foreground: #eeeae2;
+  --muted: #191b1f;
+  --muted-foreground: #a7a399;
+  --accent: #1b2632;
+  --accent-foreground: #eeeae2;
+  --border: #2c2f34;
+  --input: #2c2f34;
+  --ring: #58abff;
+  --ink: #f0ece4;
+  --ink-foreground: #111214;
+
+  --band: #1a1c20;
+  --band-foreground: #f2efe7;
+  --band-muted: #aba79c;
+  --band-line: rgb(242 239 231 / 0.16);
+
+  --signal: #b8e36f;
+  --signal-foreground: #15171a;
+
+  --shadow-lg: 0 8px 20px -8px rgb(0 0 0 / 0.5), 0 24px 48px -20px rgb(0 0 0 / 0.55);
+  --shadow-xl: 0 16px 36px -14px rgb(0 0 0 / 0.55), 0 36px 72px -28px rgb(0 0 0 / 0.6);
+  --shadow-2xl: 0 28px 70px -22px rgb(0 0 0 / 0.65);
 }
 
 @theme inline {
@@ -96,15 +126,17 @@
   --color-ring: var(--ring);
   --color-ink: var(--ink);
   --color-ink-foreground: var(--ink-foreground);
+  --color-signal: var(--signal);
+  --color-signal-foreground: var(--signal-foreground);
 
-  --radius-xs: calc(var(--radius) - 4px);
+  --radius-xs: calc(var(--radius) - 6px);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 2 - 4px);
-  --radius-2xl: calc(var(--radius) * 2);
-  --radius-3xl: calc(var(--radius) * 3);
-  --radius-4xl: calc(var(--radius) * 4);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 16px);
+  --radius-4xl: calc(var(--radius) + 24px);
 
   --shadow-2xs: var(--shadow-2xs);
   --shadow-xs: var(--shadow-xs);
@@ -119,7 +151,7 @@
   --breakpoint-md: 768px;
   --breakpoint-lg: 1024px;
   --breakpoint-xl: 1280px;
-  --breakpoint-2xl: 1400px; /* default is 1536px */
+  --breakpoint-2xl: 1400px;
 
   --font-sans: var(--font-sans);
   --font-serif: var(--font-serif);
@@ -139,8 +171,8 @@
   --text-6xl: 4rem;
   --text-6xl--line-height: 1;
 
-  --animate-accordion-down: accordion-down 0.2s ease-out;
-  --animate-accordion-up: accordion-up 0.2s ease-out;
+  --animate-accordion-down: accordion-down 0.24s var(--ease-out-quint);
+  --animate-accordion-up: accordion-up 0.18s cubic-bezier(0.4, 0, 1, 1);
 
   @keyframes accordion-down {
     from {
@@ -162,9 +194,14 @@
 
 @utility container {
   margin-inline: auto;
-  padding-inline: 1.5rem;
+  padding-inline: 1.25rem;
+  width: 100%;
+  max-width: 1280px;
+  @media (width >= 768px) {
+    padding-inline: 2rem;
+  }
   @media (width >= 1400px) {
-    max-width: 1200px;
+    padding-inline: 2.5rem;
   }
 }
 
@@ -172,15 +209,26 @@
   * {
     @apply border-border;
   }
+  html {
+    -webkit-text-size-adjust: 100%;
+    background: var(--background);
+  }
   body {
     @apply bg-background text-foreground text-base leading-6;
+    font-family: var(--font-text);
+    font-feature-settings: "ss01", "cv01";
+    overflow-x: clip;
+  }
+  ::selection {
+    background: var(--signal);
+    color: var(--signal-foreground);
   }
   *,
   ::after,
   ::before,
   ::backdrop,
   ::file-selector-button {
-    border-color: var(--color-gray-200, currentColor);
+    border-color: var(--border);
   }
 }
 
@@ -197,24 +245,56 @@
     font-weight: var(--display-weight);
   }
   .font-mono {
-    font-family: var(--font-mono), monospace;
+    font-family: var(--font-mono);
   }
-  /* Instrument numerals: metric values read as measured readings. Tabular
-     figures are what make a number block look calibrated rather than merely
-     bold. The face is the app's own sans — this site ships no mono webfont,
-     so declaring one here would only ever fall back. */
   .metric-value {
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.02em;
     font-feature-settings: "tnum" 1;
   }
-  /* Macro display headline — heavy, upright. Used on hero H1s. */
-  .macro {
+  .folio {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 10px;
+    color: var(--muted-foreground);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+  .folio::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    align-self: center;
+    background: var(--signal);
+    outline: 1px solid color-mix(in srgb, var(--foreground) 40%, transparent);
+    outline-offset: 1px;
+  }
+  .section-title {
     font-family: var(--font-display);
-    font-weight: var(--display-weight);
-    letter-spacing: 0;
-    line-height: 1;
+    font-weight: 700;
+    font-size: clamp(2rem, 3.6vw, 3.1rem);
+    line-height: 1.08;
+    letter-spacing: -0.035em;
     text-wrap: balance;
+  }
+  .section-lead {
+    color: var(--muted-foreground);
+    font-size: clamp(1rem, 1.15vw, 1.075rem);
+    line-height: 1.72;
+    text-wrap: pretty;
+  }
+  .meta-mono {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    letter-spacing: 0.02em;
+    color: var(--muted-foreground);
+  }
+  html[lang="zh-CN"] .section-title {
+    letter-spacing: -0.018em;
   }
 }
 
@@ -237,7 +317,7 @@
   --tw-prose-td-borders: var(--border);
   font-family: var(--font-text);
   font-size: var(--text-body);
-  line-height: 1.7;
+  line-height: 1.78;
 }
 .prose :where(h1) {
   font-size: 2rem;
@@ -247,7 +327,7 @@
 }
 .prose :where(h1, h2, h3) {
   font-family: var(--font-display);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
 }
 .prose :where(p, li, blockquote, pre, code, table, th, td, figcaption) {
   font-size: var(--text-body);
@@ -265,18 +345,6 @@
   }
 }
 
-@supports (corner-shape: squircle) {
-  *,
-  *::before,
-  *::after {
-    corner-shape: squircle;
-  }
-
-  .rounded-full {
-    corner-shape: round;
-  }
-}
-
 html,
 body {
   scroll-behavior: smooth;
@@ -286,15 +354,39 @@ body {
 }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   [data-button-content] {
-    transition: transform 160ms ease;
+    transition: transform 160ms var(--ease-out-quint);
   }
   [data-slot="button"]:not(:disabled):not([aria-disabled="true"]):hover > [data-button-content] {
-    transform: scale(1.1);
+    transform: translateY(-1px);
   }
 }
+
+/* Scroll reveal: hidden only after the boot script marks the document as
+   JS-capable, so the page stays readable without JavaScript. */
+.js .reveal {
+  opacity: 0;
+  transform: translateY(10px);
+  transition:
+    opacity 0.45s var(--ease-out-quint),
+    transform 0.45s var(--ease-out-quint);
+  transition-delay: var(--reveal-delay, 0ms);
+}
+.js .reveal.is-in {
+  opacity: 1;
+  transform: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html,
   body {
     scroll-behavior: auto;
+  }
+  .js .reveal {
+    opacity: 0;
+    transform: none;
+    transition: opacity 0.15s linear;
+  }
+  .js .reveal.is-in {
+    opacity: 1;
   }
 }

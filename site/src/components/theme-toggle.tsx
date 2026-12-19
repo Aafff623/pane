@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+
 import { MoonIcon, SunIcon } from "@phosphor-icons/react";
 
 export function ThemeToggle() {
@@ -27,9 +28,9 @@ export function ThemeToggle() {
       aria-label={dark ? "切换为浅色" : "切换为深色"}
       aria-pressed={dark}
       title={dark ? "Light theme" : "Dark theme"}
-      className="text-foreground hover:bg-accent inline-flex size-8 items-center justify-center rounded-lg transition-colors"
+      className="text-foreground hover:bg-accent inline-flex size-9 items-center justify-center rounded-lg transition-colors"
     >
-      {dark ? <SunIcon size={16} aria-hidden="true" /> : <MoonIcon size={16} aria-hidden="true" />}
+      {dark ? <SunIcon size={17} aria-hidden="true" /> : <MoonIcon size={17} aria-hidden="true" />}
     </button>
   );
 }

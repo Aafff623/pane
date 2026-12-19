@@ -1,25 +1,22 @@
-import { Background } from "@/components/background";
-import { AgentWorkflow } from "@/components/blocks/agent-workflow";
-import { ClosingCta } from "@/components/blocks/closing-cta";
+import { Capabilities } from "@/components/blocks/capabilities";
 import { DownloadSection } from "@/components/blocks/download";
 import { FAQ } from "@/components/blocks/faq";
 import { Hero } from "@/components/blocks/hero";
-import { PanelAnatomy } from "@/components/blocks/panel-anatomy";
-import { Trust } from "@/components/blocks/trust";
+import { LocalFirst } from "@/components/blocks/local-first";
+import { PanelShowcase } from "@/components/blocks/panel-showcase";
+import { SourcesLedger } from "@/components/blocks/sources-ledger";
 import type { Lang } from "@/components/i18n";
 
 export function HomePage({ lang }: { lang: Lang }) {
   return (
     <>
       <Hero lang={lang} />
-      <PanelAnatomy lang={lang} />
-      <AgentWorkflow lang={lang} />
-      <Trust lang={lang} />
-      <FAQ lang={lang} />
+      <SourcesLedger lang={lang} />
+      <PanelShowcase lang={lang} />
+      <Capabilities lang={lang} />
+      <LocalFirst lang={lang} />
       <DownloadSection lang={lang} />
-      <Background variant="bottom" className="mx-auto mb-12 w-[calc(100%_-_2rem)] max-w-[1320px] sm:w-[calc(100%_-_3rem)]">
-        <ClosingCta lang={lang} />
-      </Background>
+      <FAQ lang={lang} />
     </>
   );
 }

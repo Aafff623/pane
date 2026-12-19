@@ -9,8 +9,8 @@ export default function manifest(): MetadataRoute.Manifest {
     description: "Local-first AI usage dashboard for quotas, balances, reset times and local CLI token spend.",
     start_url: "/",
     display: "standalone",
-    background_color: "#f9f9f9",
-    theme_color: "#087d6d",
+    background_color: "#f3f1eb",
+    theme_color: "#0066b8",
     icons: [
       { src: "/icon.png", sizes: "512x512", type: "image/png" },
       { src: "/icon.png", sizes: "512x512", type: "image/png", purpose: "maskable" },

@@ -86,31 +86,26 @@ test("share metadata: every page states its own locale", () => {
   }
 });
 
-test("design: sections share one opening and the accent stays scarce", () => {
-  // site/DESIGN.md: every content section opens with eyebrow -> title ->
-  // one-line description, and `--primary` is reserved for actions and key
-  // numbers. Both are easy to drift per-file, so pin them here.
-  // `closing-cta` has no section id of its own, only the heading's.
-  const OWNS_OPENING = ["panel-anatomy", "features", "trust", "faq", "download", "closing-cta-heading"];
+test("design: each home section opens with a folio, heading and description", () => {
+  // site/DESIGN.md: home sections keep one index-sheet rhythm (folio mark ->
+  // h2 -> short description), and the single visible h1 stays the hero claim.
+  const SECTIONS = ["panel-anatomy", "features", "trust", "faq", "download"];
 
   for (const page of ["index.html", "zh/index.html"]) {
     const html = readFileSync(p(page), "utf8");
+    assert.equal((html.match(/<h1\b/g) ?? []).length, 1, `${page} has exactly one h1`);
 
-    for (const id of OWNS_OPENING) {
+    for (const id of SECTIONS) {
       const at = html.indexOf(`id="${id}"`);
       assert.ok(at >= 0, `${page} has #${id}`);
-      // The closing CTA's eyebrow sits just BEFORE its heading id, so widen the
-      // window backwards for it.
-      const from = Math.max(0, at - 260);
-      const head = html.slice(from, at + 900);
-      assert.match(head, /tracking-wider/, `#${id} must open with an eyebrow`);
+      const head = html.slice(Math.max(0, at - 300), at + 1800);
+      assert.match(head, /folio/i, `#${id} must open with a folio marker`);
       assert.match(head, /<h2/, `#${id} must open with an h2`);
-      assert.match(head, /leading-relaxed/, `#${id} must carry its one-line description`);
+      assert.match(head, /<p[^>]*>/, `#${id} must carry a short description`);
     }
 
-    // The eyebrow is a label, not an action: it must not wear the accent.
-    const eyebrowPrimary = /tracking-wider[^"]*text-primary|text-primary[^"]*tracking-wider/;
-    assert.doesNotMatch(html, eyebrowPrimary, `${page}: eyebrows must not use the accent`);
+    assert.match(html, /Real Pane front end|真实 Pane 前端/, `${page} names the real product capture`);
+    assert.doesNotMatch(html, /lorem ipsum/i, `${page} has no placeholder copy`);
   }
 });
 
