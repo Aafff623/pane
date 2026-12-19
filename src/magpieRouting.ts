@@ -1,3 +1,7 @@
+import { resolveHarness } from "./harnessNames.ts";
+
+export { harnessName, harnessVisualAlias } from "./harnessNames.ts";
+
 export interface RoutingCursor { pid: number; seq: number; metadata_rev?: string; catalog_at?: number; active?: boolean; activity_pending?: boolean }
 export interface RoutingGroup { id: string; name: string }
 export interface RoutingConfiguration {
@@ -58,8 +62,9 @@ export function mergeRouting(
 
 export function routingGroups(routes: Iterable<RoutingTrace>, harness: string) {
   const groups = new Map<string | null, { group: RoutingGroup | null; routes: RoutingTrace[] }>();
+  const target = resolveHarness(harness).id;
   for (const route of [...routes].sort((left, right) => right.seq - left.seq)) {
-    if (route.agent !== harness) continue;
+    if (resolveHarness(route.agent).id !== target) continue;
     const id = route.group?.id ?? null;
     if (!groups.has(id)) groups.set(id, { group: route.group, routes: [] });
     groups.get(id)!.routes.push(route);
@@ -155,8 +160,12 @@ export function routingAgents(routes: Iterable<RoutingTrace>): string[] {
 }
 
 export function configurationEvidence(configuration: RoutingConfiguration | null, harness: string) {
+  const target = resolveHarness(harness).id;
+  const visible = Object.entries(configuration?.visible ?? {})
+    .filter(([key]) => resolveHarness(key).id === target)
+    .flatMap(([, groups]) => groups);
   return {
-    visible: configuration?.visible[harness] ?? [],
+    visible,
     bindings: configuration?.bindings ?? [],
   };
 }

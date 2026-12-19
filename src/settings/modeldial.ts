@@ -82,7 +82,7 @@ export function modelDialDiagnostics(): HTMLElement {
   return area;
 }
 
-function panel(title: string, source: string, sourceLabel: string, load: () => Promise<void>) {
+function panel(title: string, source: string, sourceLabel: string, load: (force: boolean) => Promise<void>) {
   const detail = document.createElement("details");
   detail.className = "stats-block modeldial-panel";
   detail.append(label(document.createElement("summary"), title));
@@ -99,13 +99,13 @@ function panel(title: string, source: string, sourceLabel: string, load: () => P
   const body = document.createElement("div");
   detail.append(tools, status, body);
   let requested = false;
-  const fetchData = async () => {
+  const fetchData = async (force = false) => {
     if (refresh.disabled) return;
     requested = true;
     refresh.disabled = true;
     status.textContent = t("stats.loading");
     try {
-      await load();
+      await load(force);
       status.textContent = "";
     } catch {
       status.textContent = t("modeldial.unavailable");
@@ -114,9 +114,9 @@ function panel(title: string, source: string, sourceLabel: string, load: () => P
     }
   };
   detail.addEventListener("toggle", () => {
-    if (detail.open && !requested) void fetchData();
+    if (detail.open && !requested) void fetchData(false);
   });
-  refresh.addEventListener("click", () => void fetchData());
+  refresh.addEventListener("click", () => void fetchData(true));
   return { detail, body, tools };
 }
 
@@ -139,8 +139,8 @@ export function mountModelDialStats(
   const message = (key: string) => `<p class="modeldial-meta">${escape(t(key))}</p>`;
   let reference: ModelDialQuotaReference | null = null;
   let quotaPlan = "";
-  const quotas = panel("modeldial.quotas", links.subscriptions, "modeldial.source", async () => {
-    reference = await invoke<ModelDialQuotaReference | null>("fetch_modeldial_quota");
+  const quotas = panel("modeldial.quotas", links.subscriptions, "modeldial.source", async (force) => {
+    reference = await invoke<ModelDialQuotaReference | null>("fetch_modeldial_quota", { force });
     if (!reference) throw new Error("ModelDial quotas unavailable");
     renderQuotas();
   });

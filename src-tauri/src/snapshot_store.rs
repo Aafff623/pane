@@ -395,13 +395,17 @@ pub(crate) fn merge_snapshot(
             let evicted = cache.remove(&snapshot.id).is_some();
             return (evicted, Vec::new(), Vec::new());
         }
-        if let Some(previous) = cache.get(&snapshot.id) {
-            restore_last_success_after_error(
-                snapshot,
-                &previous.snap,
-                now_ms.saturating_sub(previous.at),
-                *streak,
-            );
+        let cached_age = cache
+            .get(&snapshot.id)
+            .map(|previous| now_ms.saturating_sub(previous.at));
+        if let Some(age) = cached_age {
+            if age > SNAPSHOT_CACHE_MS {
+                let evicted = cache.remove(&snapshot.id).is_some();
+                return (evicted, Vec::new(), Vec::new());
+            }
+            if let Some(previous) = cache.get(&snapshot.id) {
+                restore_last_success_after_error(snapshot, &previous.snap, age, *streak);
+            }
         }
     }
     (false, Vec::new(), Vec::new())
@@ -848,6 +852,145 @@ mod tests {
         assert!(changed, "eviction must be persisted");
         assert_eq!(rejected.status, "error");
         assert!(!cache.contains_key("opencode"));
+    }
+
+    #[test]
+    fn firecrawl_failure_restores_last_success_as_stale_without_advancing_capture_time() {
+        let mut cache = HashMap::new();
+        let mut failures = HashMap::new();
+        let captured_at = 1_000_000;
+        let reset_at = 1_796_000_000_000;
+        let mut good = Snapshot::ok(
+            "firecrawl",
+            "Firecrawl",
+            None,
+            vec![
+                Metric::text("Credits", "4/4 keys · 每 Key 独立进度（团队余额可能共享）".into()),
+                Metric::progress("Firecrawl", 0.0, Some("剩余 10935 credits（套餐 1000；含额外额度）".into()))
+                    .with_reset(Some(reset_at), Some(30 * 86_400_000))
+                    .with_available(true),
+            ],
+        );
+        assert!(merge_snapshot(&mut good, &mut cache, &mut failures, captured_at).0);
+
+        for (attempt, warned) in [(1, false), (2, true)] {
+            let mut error = Snapshot::error(
+                "firecrawl",
+                "Firecrawl",
+                "Firecrawl 查询失败: 接口失效（HTTP 410 Gone）".into(),
+            );
+            let (changed, _, _) = merge_snapshot(
+                &mut error,
+                &mut cache,
+                &mut failures,
+                captured_at + STALE_GRACE_MS + 1,
+            );
+            assert!(!changed, "fallback must not rewrite the cached capture time");
+            assert_eq!(error.status, "ok");
+            assert_eq!(error.stale, warned, "failure {attempt}");
+            assert_eq!(error.metrics[1].resets_at, Some(reset_at));
+            assert!(error.metrics[1]
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("10935 credits"));
+            assert_eq!(cache["firecrawl"].at, captured_at);
+            if warned {
+                assert!(error
+                    .warning
+                    .as_deref()
+                    .is_some_and(|warning| warning.contains("410")));
+            } else {
+                assert_eq!(error.warning, None);
+            }
+        }
+
+        let recovered_at = captured_at + STALE_GRACE_MS + 2;
+        let mut recovered = Snapshot::ok(
+            "firecrawl",
+            "Firecrawl",
+            None,
+            vec![Metric::progress(
+                "Firecrawl",
+                0.0,
+                Some("剩余 10930 credits（套餐 1000；含额外额度）".into()),
+            )
+            .with_reset(Some(reset_at), Some(30 * 86_400_000))
+            .with_available(true)],
+        );
+        let (changed, _, _) =
+            merge_snapshot(&mut recovered, &mut cache, &mut failures, recovered_at);
+        assert!(changed);
+        assert_eq!(recovered.status, "ok");
+        assert!(!recovered.stale);
+        assert_eq!(recovered.warning, None);
+        assert!(failures.is_empty());
+        assert_eq!(cache["firecrawl"].at, recovered_at);
+        assert!(recovered.metrics[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("10930 credits"));
+    }
+
+    #[test]
+    fn firecrawl_rejected_key_evicts_last_good_balance() {
+        let mut cache = HashMap::new();
+        let mut failures = HashMap::new();
+        let mut good = Snapshot::ok(
+            "firecrawl",
+            "Firecrawl",
+            None,
+            vec![Metric::progress(
+                "Firecrawl",
+                0.0,
+                Some("剩余 10935 credits（套餐 1000；含额外额度）".into()),
+            )],
+        );
+        assert!(merge_snapshot(&mut good, &mut cache, &mut failures, 1_000).0);
+
+        let mut rejected = Snapshot::error(
+            "firecrawl",
+            "Firecrawl",
+            "Firecrawl 查询失败: 凭据异常（HTTP 401 Unauthorized），key 无效".into(),
+        );
+        let (changed, _, _) = merge_snapshot(&mut rejected, &mut cache, &mut failures, 2_000);
+        assert!(changed);
+        assert_eq!(rejected.status, "error");
+        assert!(!cache.contains_key("firecrawl"));
+    }
+
+    #[test]
+    fn expired_last_good_snapshot_is_evicted_instead_of_lingering_in_cache() {
+        let mut cache = HashMap::new();
+        let mut failures = HashMap::new();
+        let captured_at = 1_000;
+        let mut good = Snapshot::ok(
+            "firecrawl",
+            "Firecrawl",
+            None,
+            vec![Metric::progress(
+                "Firecrawl",
+                0.0,
+                Some("剩余 10935 credits（套餐 1000；含额外额度）".into()),
+            )],
+        );
+        assert!(merge_snapshot(&mut good, &mut cache, &mut failures, captured_at).0);
+
+        let mut expired = Snapshot::error(
+            "firecrawl",
+            "Firecrawl",
+            "Firecrawl 查询失败: 接口失效（HTTP 410 Gone）".into(),
+        );
+        let (changed, _, _) = merge_snapshot(
+            &mut expired,
+            &mut cache,
+            &mut failures,
+            captured_at + SNAPSHOT_CACHE_MS + 1,
+        );
+        assert!(changed, "expired cache eviction must be persisted");
+        assert_eq!(expired.status, "error");
+        assert!(!cache.contains_key("firecrawl"));
     }
     #[test]
     fn fold_keeps_moonshot_when_kimi_has_no_wallet() {

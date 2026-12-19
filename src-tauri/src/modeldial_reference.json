@@ -1,0 +1,532 @@
+{
+  "published": "2026-12-19",
+  "plans": {
+    "Antigravity · AI Pro": {
+      "five_hour": {
+        "low": 13733112.4119389,
+        "high": 110000000.0,
+        "standard": 13733112.4119389
+      },
+      "weekly": {
+        "low": 48065893.44178615,
+        "high": 385000000.0,
+        "standard": 48065893.44178615
+      },
+      "monthly": null
+    },
+    "Antigravity · AI Ultra 20×": {
+      "five_hour": {
+        "low": 274662248.27937806,
+        "high": 2197297986.2350245,
+        "standard": 274662248.27937806
+      },
+      "weekly": {
+        "low": 1002517206.2197298,
+        "high": 8020137649.757838,
+        "standard": 1002517206.2197298
+      },
+      "monthly": null
+    },
+    "Antigravity · AI Ultra 5×": {
+      "five_hour": {
+        "low": 68665562.06984451,
+        "high": 549324496.5587561,
+        "standard": 68665562.06984451
+      },
+      "weekly": {
+        "low": 250629301.55493245,
+        "high": 2005034412.4394596,
+        "standard": 250629301.55493245
+      },
+      "monthly": null
+    },
+    "Claude · Max 20x": {
+      "five_hour": null,
+      "weekly": {
+        "low": 6600000000.0,
+        "high": 9761538461.538462,
+        "standard": 6600000000.0
+      },
+      "monthly": null
+    },
+    "Claude · Max 20x · Fable": {
+      "five_hour": null,
+      "weekly": {
+        "low": 738461538.4615384,
+        "high": 900000000.0,
+        "standard": 738461538.4615384
+      },
+      "monthly": null
+    },
+    "Claude · Max 20x · Opus": {
+      "five_hour": null,
+      "weekly": {
+        "low": 6600000000.0,
+        "high": 6600000000.0,
+        "standard": 6600000000.0
+      },
+      "monthly": null
+    },
+    "Claude · Max 20x · Sonnet": {
+      "five_hour": null,
+      "weekly": {
+        "low": 9761538461.538462,
+        "high": 9761538461.538462,
+        "standard": 9761538461.538462
+      },
+      "monthly": null
+    },
+    "Claude · Max 5x": {
+      "five_hour": {
+        "low": 420000000.0,
+        "high": 600000000.0,
+        "standard": 420000000.0
+      },
+      "weekly": {
+        "low": 3230769230.769231,
+        "high": 4615384615.384615,
+        "standard": 3230769230.769231
+      },
+      "monthly": null
+    },
+    "Claude · Max 5x · Fable": {
+      "five_hour": {
+        "low": 54000000.0,
+        "high": 96000000.0,
+        "standard": 54000000.0
+      },
+      "weekly": {
+        "low": 369230769.2307692,
+        "high": 460000000.0,
+        "standard": 369230769.2307692
+      },
+      "monthly": null
+    },
+    "Claude · Max 5x · Opus": {
+      "five_hour": {
+        "low": 420000000.0,
+        "high": 420000000.0,
+        "standard": 420000000.0
+      },
+      "weekly": {
+        "low": 3230769230.769231,
+        "high": 3230769230.769231,
+        "standard": 3230769230.769231
+      },
+      "monthly": null
+    },
+    "Claude · Max 5x · Sonnet": {
+      "five_hour": {
+        "low": 600000000.0,
+        "high": 600000000.0,
+        "standard": 600000000.0
+      },
+      "weekly": {
+        "low": 4615384615.384615,
+        "high": 4615384615.384615,
+        "standard": 4615384615.384615
+      },
+      "monthly": null
+    },
+    "Claude · Pro": {
+      "five_hour": {
+        "low": 87000000.00000001,
+        "high": 126000000.0,
+        "standard": 87000000.00000001
+      },
+      "weekly": {
+        "low": 669230769.2307693,
+        "high": 969230769.2307692,
+        "standard": 669230769.2307693
+      },
+      "monthly": null
+    },
+    "Claude · Pro · Opus": {
+      "five_hour": {
+        "low": 87000000.00000001,
+        "high": 87000000.00000001,
+        "standard": 87000000.00000001
+      },
+      "weekly": {
+        "low": 669230769.2307693,
+        "high": 669230769.2307693,
+        "standard": 669230769.2307693
+      },
+      "monthly": null
+    },
+    "Claude · Pro · Sonnet": {
+      "five_hour": {
+        "low": 126000000.0,
+        "high": 126000000.0,
+        "standard": 126000000.0
+      },
+      "weekly": {
+        "low": 969230769.2307692,
+        "high": 969230769.2307692,
+        "standard": 969230769.2307692
+      },
+      "monthly": null
+    },
+    "GLM · Lite · China": {
+      "five_hour": {
+        "low": 12281240.405280933,
+        "high": 37040466.70988055,
+        "standard": 12281240.405280933
+      },
+      "weekly": {
+        "low": 61406202.026404664,
+        "high": 185202333.5494027,
+        "standard": 61406202.026404664
+      },
+      "monthly": null
+    },
+    "GLM · Lite · International": {
+      "five_hour": {
+        "low": 12281240.405280933,
+        "high": 37040466.70988055,
+        "standard": 12281240.405280933
+      },
+      "weekly": {
+        "low": 61406202.026404664,
+        "high": 185202333.5494027,
+        "standard": 61406202.026404664
+      },
+      "monthly": null
+    },
+    "GLM · Max · China": {
+      "five_hour": {
+        "low": 171937365.67393306,
+        "high": 518566533.9383276,
+        "standard": 171937365.67393306
+      },
+      "weekly": {
+        "low": 859686828.3696653,
+        "high": 2592832669.691638,
+        "standard": 859686828.3696653
+      },
+      "monthly": null
+    },
+    "GLM · Max · International": {
+      "five_hour": {
+        "low": 171937365.67393306,
+        "high": 518566533.9383276,
+        "standard": 171937365.67393306
+      },
+      "weekly": {
+        "low": 859686828.3696653,
+        "high": 2592832669.691638,
+        "standard": 859686828.3696653
+      },
+      "monthly": null
+    },
+    "GLM · Pro · China": {
+      "five_hour": {
+        "low": 73687442.4316856,
+        "high": 222242800.25928327,
+        "standard": 73687442.4316856
+      },
+      "weekly": {
+        "low": 368437212.158428,
+        "high": 1111214001.2964163,
+        "standard": 368437212.158428
+      },
+      "monthly": null
+    },
+    "GLM · Pro · International": {
+      "five_hour": {
+        "low": 73687442.4316856,
+        "high": 222242800.25928327,
+        "standard": 73687442.4316856
+      },
+      "weekly": {
+        "low": 368437212.158428,
+        "high": 1111214001.2964163,
+        "standard": 368437212.158428
+      },
+      "monthly": null
+    },
+    "Kimi CN · Max": {
+      "five_hour": {
+        "low": 61312078.47946045,
+        "high": 257367134.2169605,
+        "standard": 61312078.47946045
+      },
+      "weekly": null,
+      "monthly": {
+        "low": 766400980.9932556,
+        "high": 3217089177.712006,
+        "standard": 766400980.9932556
+      }
+    },
+    "Kimi CN · Plus": {
+      "five_hour": {
+        "low": 17517736.70841727,
+        "high": 36766733.45956578,
+        "standard": 17517736.70841727
+      },
+      "weekly": null,
+      "monthly": {
+        "low": 218971708.85521588,
+        "high": 459584168.2445723,
+        "standard": 218971708.85521588
+      }
+    },
+    "Kimi CN · Pro": {
+      "five_hour": {
+        "low": 17044757.817290004,
+        "high": 71548063.31231502,
+        "standard": 17044757.817290004
+      },
+      "weekly": null,
+      "monthly": {
+        "low": 216468424.27958304,
+        "high": 908660404.0664006,
+        "standard": 216468424.27958304
+      }
+    },
+    "Kimi CN · Ultra": {
+      "five_hour": {
+        "low": 122624156.9589209,
+        "high": 514734268.433921,
+        "standard": 122624156.9589209
+      },
+      "weekly": null,
+      "monthly": {
+        "low": 1532801961.9865112,
+        "high": 6434178355.424012,
+        "standard": 1532801961.9865112
+      }
+    },
+    "MiMo · CN Lite": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 169246646.02683178,
+        "high": 447598253.2751092,
+        "standard": 169246646.02683178
+      }
+    },
+    "MiMo · CN Max": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 3384932920.5366354,
+        "high": 8951965065.502184,
+        "standard": 3384932920.5366354
+      }
+    },
+    "MiMo · CN Pro": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 1568627450.980392,
+        "high": 4148471615.720524,
+        "standard": 1568627450.980392
+      }
+    },
+    "MiMo · CN Standard": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 454076367.38906085,
+        "high": 1200873362.4454148,
+        "standard": 454076367.38906085
+      }
+    },
+    "MiMo · Lite": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 169246646.02683178,
+        "high": 447598253.2751092,
+        "standard": 169246646.02683178
+      }
+    },
+    "MiMo · Max": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 3384932920.5366354,
+        "high": 8951965065.502184,
+        "standard": 3384932920.5366354
+      }
+    },
+    "MiMo · Pro": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 1568627450.980392,
+        "high": 4148471615.720524,
+        "standard": 1568627450.980392
+      }
+    },
+    "MiMo · Standard": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 454076367.38906085,
+        "high": 1200873362.4454148,
+        "standard": 454076367.38906085
+      }
+    },
+    "MiniMax · Build · MiniMax M3.1 Flash": {
+      "five_hour": {
+        "low": 958928571.4285716,
+        "high": 958928571.4285716,
+        "standard": 958928571.4285716
+      },
+      "weekly": {
+        "low": 11746875000.0,
+        "high": 11746875000.0,
+        "standard": 11746875000.0
+      },
+      "monthly": null
+    },
+    "MiniMax · CN Build · MiniMax M3.1 Flash": {
+      "five_hour": {
+        "low": 230280000.0,
+        "high": 230280000.0,
+        "standard": 230280000.0
+      },
+      "weekly": {
+        "low": 2302800000.0,
+        "high": 2302800000.0,
+        "standard": 2302800000.0
+      },
+      "monthly": null
+    },
+    "MiniMax · CN Build · MiniMax M4": {
+      "five_hour": null,
+      "weekly": {
+        "low": 453995793.9011566,
+        "high": 453995793.9011566,
+        "standard": 453995793.9011566
+      },
+      "monthly": null
+    },
+    "MiniMax · CN Explore · MiniMax M3.1 Flash": {
+      "five_hour": {
+        "low": 57570000.0,
+        "high": 57570000.0,
+        "standard": 57570000.0
+      },
+      "weekly": {
+        "low": 575700000.0,
+        "high": 575700000.0,
+        "standard": 575700000.0
+      },
+      "monthly": null
+    },
+    "MiniMax · CN Explore · MiniMax M4": {
+      "five_hour": null,
+      "weekly": {
+        "low": 113498948.47528917,
+        "high": 113498948.47528917,
+        "standard": 113498948.47528917
+      },
+      "monthly": null
+    },
+    "MiniMax · CN Go · MiniMax M3.1 Flash": {
+      "five_hour": {
+        "low": 19190000.0,
+        "high": 19190000.0,
+        "standard": 19190000.0
+      },
+      "weekly": {
+        "low": 191900000.0,
+        "high": 191900000.0,
+        "standard": 191900000.0
+      },
+      "monthly": null
+    },
+    "MiniMax · CN Go · MiniMax M4": {
+      "five_hour": null,
+      "weekly": {
+        "low": 37832982.82509638,
+        "high": 37832982.82509638,
+        "standard": 37832982.82509638
+      },
+      "monthly": null
+    },
+    "MiniMax · CN Scale · MiniMax M4": {
+      "five_hour": null,
+      "weekly": {
+        "low": 1248488433.2281806,
+        "high": 1248488433.2281806,
+        "standard": 1248488433.2281806
+      },
+      "monthly": null
+    },
+    "MiniMax · Explore · MiniMax M3.1 Flash": {
+      "five_hour": {
+        "low": 383571428.5714286,
+        "high": 383571428.5714286,
+        "standard": 383571428.5714286
+      },
+      "weekly": {
+        "low": 4698750000.0,
+        "high": 4698750000.0,
+        "standard": 4698750000.0
+      },
+      "monthly": null
+    },
+    "MiniMax · Go · MiniMax M3.1 Flash": {
+      "five_hour": {
+        "low": 127857142.85714288,
+        "high": 127857142.85714288,
+        "standard": 127857142.85714288
+      },
+      "weekly": {
+        "low": 1566250000.0,
+        "high": 1566250000.0,
+        "standard": 1566250000.0
+      },
+      "monthly": null
+    },
+    "Plus": {
+      "five_hour": {
+        "low": 7115135.834411384,
+        "high": 79187817.25888324,
+        "standard": 7115135.834411384
+      },
+      "weekly": {
+        "low": 42690815.0064683,
+        "high": 475126903.5532994,
+        "standard": 42690815.0064683
+      },
+      "monthly": null
+    },
+    "Pro 100": {
+      "five_hour": null,
+      "weekly": {
+        "low": 438461538.4615384,
+        "high": 4707692307.692307,
+        "standard": 438461538.4615384
+      },
+      "monthly": null
+    },
+    "Pro 200": {
+      "five_hour": null,
+      "weekly": {
+        "low": 876923076.9230769,
+        "high": 9415384615.384617,
+        "standard": 876923076.9230769
+      },
+      "monthly": null
+    },
+    "Pro 500": {
+      "five_hour": null,
+      "weekly": {
+        "low": 2123076923.0769231,
+        "high": 24276923076.923077,
+        "standard": 2123076923.0769231
+      },
+      "monthly": null
+    }
+  },
+  "enterprise_tokens_per_usd": {
+    "low": 1269035.5329949239,
+    "high": 10152284.263959391,
+    "standard": 1269035.5329949239
+  }
+}

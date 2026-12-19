@@ -469,33 +469,34 @@ pub async fn firecrawl_snapshot() -> Snapshot {
     }
 }
 
+#[derive(Debug)]
 struct FirecrawlKeyUsage {
     plan: f64,
     remaining: f64,
-    /// billing_period_end in epoch ms.
+    /// billingPeriodEnd in epoch ms.
     reset: Option<i64>,
     period: Option<i64>,
 }
 
-/// The balance includes grants/top-ups, while plan_credits is only the plan.
+/// The balance includes grants/top-ups, while planCredits is only the plan.
 /// Even a balance below the plan cannot prove actual consumed plan credits.
 fn parse_firecrawl_usage(data: &Value) -> Result<FirecrawlKeyUsage, String> {
     let remaining = data
-        .get("remaining_credits")
+        .get("remainingCredits")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite() && *v >= 0.0)
-        .ok_or("返回中缺少有效 remaining_credits")?;
+        .ok_or("返回中缺少有效 remainingCredits")?;
     let plan = data
-        .get("plan_credits")
+        .get("planCredits")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite() && *v >= 0.0)
-        .ok_or("返回中缺少有效 plan_credits")?;
+        .ok_or("返回中缺少有效 planCredits")?;
     let reset = data
-        .get("billing_period_end")
+        .get("billingPeriodEnd")
         .and_then(Value::as_str)
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.timestamp_millis());
-    let start = data.get("billing_period_start")
+    let start = data.get("billingPeriodStart")
         .and_then(Value::as_str)
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.timestamp_millis());
@@ -536,25 +537,28 @@ fn firecrawl_key_metric(label: &str, usage: &FirecrawlKeyUsage) -> Metric {
     row.with_reset(usage.reset, usage.period)
 }
 
-/// `GET /v1/team/credit-usage` preserves the total balance and billing end.
+fn firecrawl_status_error(status: reqwest::StatusCode, retry: &str) -> String {
+    match status.as_u16() {
+        401 | 403 => format!("凭据异常（HTTP {status}），key 无效"),
+        410 => format!("接口失效（HTTP {status}）"),
+        429 => format!("限流（HTTP {status}{retry}）"),
+        _ => format!("HTTP {status}{retry}"),
+    }
+}
+
+/// `GET /v2/team/credit-usage` preserves the total balance and billing end.
 async fn firecrawl_fetch_key(key: &str) -> Result<FirecrawlKeyUsage, String> {
     let resp = bearer(
-        "https://api.firecrawl.dev/v1/team/credit-usage",
+        "https://api.firecrawl.dev/v2/team/credit-usage",
         key,
         "firecrawl",
     )
     .send()
     .await
     .map_err(|e| format!("Firecrawl 请求失败: {e}"))?;
-    if matches!(resp.status().as_u16(), 401 | 403) {
-        return Err("key 无效".into());
-    }
     if !resp.status().is_success() {
-        return Err(format!(
-            "HTTP {}{}",
-            resp.status(),
-            super::retry_hint(&resp)
-        ));
+        let retry = super::retry_hint(&resp);
+        return Err(firecrawl_status_error(resp.status(), &retry));
     }
     let body = json_body(resp, 64 * 1024, "Firecrawl").await?;
     let data = body.pointer("/data").ok_or("返回中没有 data")?;
@@ -584,7 +588,7 @@ fn firecrawl_snapshot_from_results(
                 rows.push(firecrawl_key_metric(&label, &u).with_available(true));
             }
             Err(e) => {
-                rows.push(Metric::text(&label, "查询失败".into()).with_available(false));
+                rows.push(Metric::text(&label, format!("查询失败：{e}")).with_available(false));
                 first_error.get_or_insert(e);
             }
         }
@@ -928,34 +932,44 @@ mod tests {
     }
 
     #[test]
-    fn firecrawl_balance_and_reset_parse() {
+    fn firecrawl_v2_balance_and_reset_parse() {
         let body = json!({
             "success": true,
             "data": {
-                "remaining_credits": 967.0,
-                "plan_credits": 1000.0,
-                "billing_period_start": "2026-09-30T01:34:41.381Z",
-                "billing_period_end": "2026-10-30T01:34:41.381Z"
+                "remainingCredits": 967.0,
+                "planCredits": 1000.0,
+                "billingPeriodStart": "2026-11-28T11:08:14.197Z",
+                "billingPeriodEnd": "2026-12-28T11:08:14.197Z"
             }
         });
         let usage = parse_firecrawl_usage(body.pointer("/data").unwrap()).unwrap();
         assert_eq!(usage.remaining, 967.0);
         assert_eq!(usage.plan, 1000.0);
-        assert!(usage.reset.is_some());
+        assert_eq!(
+            usage.reset,
+            Some(
+                chrono::DateTime::parse_from_rfc3339("2026-12-28T11:08:14.197Z")
+                    .unwrap()
+                    .timestamp_millis()
+            )
+        );
         assert_eq!(usage.period, Some(30 * 86_400_000));
     }
 
     #[test]
-    fn firecrawl_extra_credits_preserve_balance_and_show_a_plan_bar() {
+    fn firecrawl_extra_credits_preserve_balance_and_never_go_negative() {
         let usage = parse_firecrawl_usage(&json!({
-            "remaining_credits": 10890,
-            "plan_credits": 1000,
-            "billing_period_end": "2026-10-28T11:08:14.197Z"
+            "remainingCredits": 10935,
+            "planCredits": 1000,
+            "billingPeriodStart": "2026-11-28T11:08:14.197Z",
+            "billingPeriodEnd": "2026-12-28T11:08:14.197Z"
         }))
         .unwrap();
         let reset = usage.reset;
-        let exhausted =
-            parse_firecrawl_usage(&json!({"remaining_credits": 0, "plan_credits": 1000})).unwrap();
+        let exhausted = parse_firecrawl_usage(
+            &json!({"remainingCredits": 0, "planCredits": 1000}),
+        )
+        .unwrap();
         let snap = firecrawl_snapshot_from_results(vec![
             ("new key".into(), Ok(usage)),
             ("old key".into(), Ok(exhausted)),
@@ -971,8 +985,9 @@ mod tests {
         let row = &snap.metrics[1];
         assert_eq!(row.kind, "progress");
         assert_eq!(row.used_percent, Some(0.0));
-        assert!(row.detail.as_deref().unwrap().contains("10890 credits"));
+        assert!(row.detail.as_deref().unwrap().contains("10935 credits"));
         assert!(row.detail.as_deref().unwrap().contains("含额外额度"));
+        assert!(row.detail.as_deref().unwrap().contains("套餐 1000"));
         assert_eq!(row.resets_at, reset);
         assert_eq!(
             snap.metrics[2].detail.as_deref(),
@@ -983,8 +998,8 @@ mod tests {
 
     #[test]
     fn firecrawl_nonzero_balance_shows_plan_consumption() {
-        let usage = parse_firecrawl_usage(&json!({"remaining_credits": 967, "plan_credits": 1000}))
-            .unwrap();
+        let usage =
+            parse_firecrawl_usage(&json!({"remainingCredits": 967, "planCredits": 1000})).unwrap();
         let snap = firecrawl_snapshot_from_results(vec![("key".into(), Ok(usage))]).unwrap();
         // One key → exactly one balance row.
         assert_eq!(snap.metrics.len(), 1);
@@ -994,10 +1009,148 @@ mod tests {
             snap.metrics[0].detail.as_deref(),
             Some("剩余 967 credits（套餐 1000）")
         );
-        assert!(parse_firecrawl_usage(&json!({"plan_credits": 1000})).is_err());
+        assert!(parse_firecrawl_usage(&json!({"planCredits": 1000})).is_err());
         assert!(
             firecrawl_snapshot_from_results(vec![("key".into(), Err("key 无效".into()))]).is_err()
         );
+    }
+
+    #[test]
+    fn firecrawl_zero_balance_is_exhausted_not_unknown() {
+        let usage = parse_firecrawl_usage(
+            &json!({"remainingCredits": 0, "planCredits": 1000}),
+        )
+        .unwrap();
+        let row = firecrawl_key_metric("key", &usage);
+        assert_eq!(row.kind, "progress");
+        assert_eq!(row.used_percent, Some(100.0));
+        assert_eq!(row.detail.as_deref(), Some("剩余 0 credits（套餐 1000）"));
+    }
+
+    #[test]
+    fn firecrawl_missing_billing_period_keeps_balance_without_reset() {
+        for period in [
+            json!({}),
+            json!({"billingPeriodStart": null, "billingPeriodEnd": ""}),
+        ] {
+            let mut data = json!({"remainingCredits": 900, "planCredits": 1000});
+            for (key, value) in period.as_object().unwrap() {
+                data[key] = value.clone();
+            }
+            let usage = parse_firecrawl_usage(&data).unwrap();
+            assert_eq!(usage.reset, None);
+            assert_eq!(usage.period, None);
+            let row = firecrawl_key_metric("key", &usage);
+            assert_eq!(row.kind, "progress");
+            assert_eq!(row.resets_at, None);
+            assert_eq!(row.period_ms, None);
+            assert_eq!(
+                row.detail.as_deref(),
+                Some("剩余 900 credits（套餐 1000）")
+            );
+        }
+    }
+
+    #[test]
+    fn firecrawl_missing_or_invalid_fields_name_the_field() {
+        for (body, expected) in [
+            (json!({"planCredits": 1000}), "remainingCredits"),
+            (json!({"remainingCredits": 1000}), "planCredits"),
+            (
+                json!({"remainingCredits": -1, "planCredits": 1000}),
+                "remainingCredits",
+            ),
+            (
+                json!({"remainingCredits": 1000, "planCredits": -1}),
+                "planCredits",
+            ),
+        ] {
+            let error = parse_firecrawl_usage(&body).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn firecrawl_status_errors_distinguish_credentials_dead_api_and_rate_limit() {
+        let status = |code: u16| reqwest::StatusCode::from_u16(code).unwrap();
+
+        for code in [401, 403] {
+            let error = firecrawl_status_error(status(code), "");
+            assert!(error.contains("凭据异常"), "{error}");
+            assert!(error.to_ascii_lowercase().contains(&format!("http {code}")), "{error}");
+            assert!(crate::providers::credential_rejected(&error), "{error}");
+        }
+
+        let gone = firecrawl_status_error(status(410), "");
+        assert!(gone.contains("接口失效"), "{gone}");
+        assert!(gone.contains("410"), "{gone}");
+        assert!(!crate::providers::credential_rejected(&gone));
+
+        let limited = firecrawl_status_error(status(429), " retry_after_s=60");
+        assert!(limited.contains("限流"), "{limited}");
+        assert!(limited.contains("429"), "{limited}");
+        assert!(limited.contains("retry_after_s=60"), "{limited}");
+
+        let server = firecrawl_status_error(status(503), "");
+        assert_eq!(server, "HTTP 503 Service Unavailable");
+    }
+
+    #[test]
+    fn firecrawl_partial_failure_keeps_success_and_labels_failed_key() {
+        let fresh = parse_firecrawl_usage(&json!({
+            "remainingCredits": 10935,
+            "planCredits": 1000,
+            "billingPeriodEnd": "2026-12-28T11:08:14.197Z"
+        }))
+        .unwrap();
+        let snap = firecrawl_snapshot_from_results(vec![
+            ("key 1".into(), Ok(fresh)),
+            (
+                "key 2".into(),
+                Err("接口失效（HTTP 410 Gone）".into()),
+            ),
+        ])
+        .unwrap();
+        assert_eq!(snap.status, "ok");
+        assert_eq!(snap.metrics.len(), 3);
+        assert!(snap.metrics[0]
+            .value
+            .as_deref()
+            .unwrap()
+            .contains("1/2 keys"));
+        assert_eq!(snap.metrics[1].available, Some(true));
+        assert_eq!(snap.metrics[1].kind, "progress");
+        assert_eq!(snap.metrics[1].used_percent, Some(0.0));
+        assert_eq!(snap.metrics[2].available, Some(false));
+        let failed = snap.metrics[2].value.as_deref().unwrap();
+        assert!(failed.contains("查询失败"), "{failed}");
+        assert!(failed.contains("接口失效"), "{failed}");
+
+        let recovered = firecrawl_snapshot_from_results(vec![
+            (
+                "key 1".into(),
+                Ok(parse_firecrawl_usage(&json!({"remainingCredits": 10930, "planCredits": 1000})).unwrap()),
+            ),
+            (
+                "key 2".into(),
+                Ok(parse_firecrawl_usage(&json!({"remainingCredits": 995, "planCredits": 1000})).unwrap()),
+            ),
+        ])
+        .unwrap();
+        assert!(recovered
+            .metrics
+            .iter()
+            .all(|row| row.available != Some(false)));
+        assert!(recovered.metrics[0]
+            .value
+            .as_deref()
+            .unwrap()
+            .contains("2/2 keys"));
+        assert!(recovered.metrics[2]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("995 credits"));
     }
 
     #[test]
@@ -1078,7 +1231,7 @@ mod tests {
         assert_eq!(tavily.metrics[2].available, Some(false));
 
         let usage =
-            parse_firecrawl_usage(&json!({"remaining_credits": 967, "plan_credits": 1000}))
+            parse_firecrawl_usage(&json!({"remainingCredits": 967, "planCredits": 1000}))
                 .unwrap();
         let firecrawl = firecrawl_snapshot_from_results(vec![
             ("one".into(), Ok(usage)),
@@ -1092,8 +1245,7 @@ mod tests {
         // One key renders alone — a single available row, no headline.
         let single = firecrawl_snapshot_from_results(vec![(
             "only".into(),
-            Ok(parse_firecrawl_usage(&json!({"remaining_credits": 1, "plan_credits": 1000}))
-                .unwrap()),
+            Ok(parse_firecrawl_usage(&json!({"remainingCredits": 1, "planCredits": 1000})).unwrap()),
         )])
         .unwrap();
         assert_eq!(single.metrics.len(), 1);

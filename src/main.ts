@@ -1345,28 +1345,30 @@ let nextModelDialRead = 0;
 let pendingModelDialRead: Promise<ModelDialQuotaReference | null> | undefined;
 let modelDialStats: ReturnType<typeof mountModelDialStats> | undefined;
 
-function readModelDialQuota(): Promise<ModelDialQuotaReference | null> {
-  if (pendingModelDialRead) return pendingModelDialRead;
-  pendingModelDialRead = invoke<ModelDialQuotaReference | null>("fetch_modeldial_quota")
+function readModelDialQuota(force = false): Promise<ModelDialQuotaReference | null> {
+  if (!force && pendingModelDialRead) return pendingModelDialRead;
+  const request = invoke<ModelDialQuotaReference | null>("fetch_modeldial_quota", { force })
     .catch(() => null)
     .then((reference) => {
-      nextModelDialRead = Date.now() + (reference ? 60 : 15) * 60_000;
-      if (modelDialQuota !== reference) {
+      nextModelDialRead = Date.now() + (reference ? 5 : 2) * 60_000;
+      if (JSON.stringify(modelDialQuota) !== JSON.stringify(reference)) {
         modelDialQuota = reference;
         requestRender();
       }
       return reference;
-    }).finally(() => { pendingModelDialRead = undefined; });
-  return pendingModelDialRead;
+    }).finally(() => { if (pendingModelDialRead === request) pendingModelDialRead = undefined; });
+  if (!force) pendingModelDialRead = request;
+  return request;
 }
 
-async function refreshModelDialQuota(): Promise<void> {
-  if (Date.now() < nextModelDialRead || !lastSnapshots.some((snapshot) =>
+async function refreshModelDialQuota(force = false): Promise<void> {
+  if (!force && Date.now() < nextModelDialRead) return;
+  if (!lastSnapshots.some((snapshot) =>
     snapshot.status === "ok" && supportsModelDial(providerFamily(snapshot.id))
       && snapshot.metrics.some((metric) => isModelDialQuotaMetric(providerFamily(snapshot.id), metric)
         || enterpriseWorkspaceUsd(providerFamily(snapshot.id), snapshot.plan, metric) !== null)
   )) return;
-  await readModelDialQuota();
+  await readModelDialQuota(force);
 }
 let lastRtkSavings: RtkSavings | null = null;
 let rtkLoaded = false;
@@ -4647,7 +4649,7 @@ function showSpendPop(anchor: HTMLElement): void {
     const rows = shown
       .map(
         (m) =>
-          `<div class="spend-pop-model"><span class="spend-pop-model-name">${escapeHtml(m.model)}</span><span class="spend-pop-val">${escapeHtml(
+          `<div class="spend-pop-model"><span class="spend-pop-model-name">${escapeHtml(m.displayModel ?? m.model)}</span><span class="spend-pop-val">${escapeHtml(
             m.missing_pricing
               ? `${fmtTokens(m.tokens)} · ${t("spend.unpriced")}`
               : fmtSpendVal({ cost: m.cost, tokens: m.tokens, models: [] }) +
@@ -8747,8 +8749,15 @@ function openGroupMenu(
     && shownSnapshot?.metrics.some((metric) => isModelDialQuotaMetric(family, metric));
   const noteId = isOverview ? family : cardId;
   const name = notedName(noteId, providerDisplayName(family));
-  const menuButton = (action: string, title: string, icon: UiIconName, submenu = false) =>
-    `<button type="button" class="group-menu-item" role="menuitem" data-card-menu-action="${action}"${
+  const familyAccounts = accountsCache.get(family) ?? [];
+  const shownAccount = contextAccount
+    ? familyAccounts.find((entry) => entry.id === contextAccount)
+    : managedAccountForCard(family, shownId, familyAccounts);
+  const archiveAccountId = shownAccount?.id;
+  const archiveAccountLabel = archiveAccountId ? labelForAccount(archiveAccountId, familyAccounts, name) : "";
+  const serviceDisabled = isCardDisabled(family);
+  const menuButton = (action: string, title: string, icon: UiIconName, submenu = false, danger = false) =>
+    `<button type="button" class="group-menu-item${danger ? " danger" : ""}" role="menuitem" data-card-menu-action="${action}"${
       submenu ? ' aria-haspopup="menu" aria-expanded="false" aria-controls="card-group-submenu"' : ""}>
       <span class="group-menu-check" aria-hidden="true">${uiIcon(icon)}</span>
       <span class="group-menu-label">${escapeHtml(title)}</span>
@@ -8797,6 +8806,10 @@ function openGroupMenu(
       ${contextAccount ? `<div class="group-menu-sep" role="separator"></div>
         ${menuButton("account-note", t("customize.noteAccountMenu"), "pencil")}
         ${menuButton("account-pin", t(providerLayout(family).pinnedAccount === contextAccount ? "customize.acctUnpin" : "customize.acctPin"), "pushPin")}` : ""}
+      <div class="group-menu-sep" role="separator"></div>
+      ${menuButton("toggle-service", serviceEnabledLabel(family), serviceDisabled ? "eye" : "eyeSlash")}
+      ${archiveAccountId ? menuButton("archive-account", t("card.menu.archiveAccount"), "archive") : ""}
+      ${menuButton("remove-service", t("card.menu.remove"), "trash", false, true)}
     </div>
     <div id="card-group-submenu" class="group-menu provider-context-menu card-group-submenu" role="menu"
       aria-label="${escapeHtml(t("overview.moveGroup"))}" hidden>
@@ -8896,6 +8909,26 @@ function openGroupMenu(
     else if (action === "token-reference" && shownSnapshot) void openCardTokenReference(shownSnapshot);
     else if (action === "pools") openOverviewPoolSettings(family);
     else if (action === "new-group") void applyGroupChoice(cardId, "__new__");
+    else if (action === "toggle-service") void setProviderEnabled(family, isCardDisabled(family));
+    else if (action === "archive-account" && archiveAccountId) {
+      void archiveAccountById(family, archiveAccountId, archiveAccountLabel).catch((err) => {
+        document.querySelector("#status")!.textContent = t("customize.acctRemoveFailed", { err: String(err) });
+      });
+    }
+    else if (action === "remove-service") {
+      void appConfirm({
+        title: t("customize.providerDeleteTitle"),
+        message: t("customize.providerDeleteConfirm", { name }),
+        confirmLabel: t("customize.providerDelete"),
+        danger: true,
+        checkboxLabel: t("settings.deleteKeepUsage"),
+        checkboxDefault: true,
+      }).then(async (res) => {
+        if (!res.ok) return;
+        if (!res.checked) await invoke("remove_usage_history", { cardId: family }).catch(() => {});
+        removeProviderCard(family);
+      });
+    }
     else if (action === "account-pin" && contextAccount) setPinnedAccount(family, contextAccount);
     else if (action === "note" || (action === "account-note" && contextAccount)) {
       const account = action === "account-note" ? contextAccount : undefined;

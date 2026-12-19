@@ -3,9 +3,11 @@ import { t } from "../i18n";
 import { providerVisual } from "../providerVisuals";
 import { providerCatalog } from "../providerCatalog";
 import { uiIcon } from "../uiIcons";
-import { mergeRouting, routingGroups, routingAccountRows, routingSessions, routingConnection, reconciledCatalog, routingAgents, configurationEvidence, type RoutingAccount, type RoutingConfiguration, type RoutingCursor, type RoutingGroup, type RoutingRead, type RoutingRow, type RoutingTrace } from "../magpieRouting";
+import { displayModelName } from "../modelCatalog";
+import { harnessChoices, harnessIconHtml } from "../harnessCatalog";
+import { resolveHarness } from "../harnessNames";
+import { mergeRouting, routingGroups, routingAccountRows, routingSessions, routingConnection, reconciledCatalog, routingAgents, configurationEvidence, harnessName, type RoutingAccount, type RoutingConfiguration, type RoutingCursor, type RoutingGroup, type RoutingRead, type RoutingRow, type RoutingTrace } from "../magpieRouting";
 
-const harnessNames = new Map([["codex", "Codex"], ["claude", "Claude Code"], ["opencode", "OpenCode"]]);
 const NOTE_MAX_CODE_POINTS = 48;
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (character) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -13,7 +15,10 @@ const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (character) => ({
 
 const stateOrder = ["responding", "waiting", "fallback", "cooldown", "failed", "responded", "canceled", "unknownState", "idle"] as const;
 const stateLabel = (state: RoutingAccount["state"]) => t(`routing.${state}`);
-const accountModel = (account: RoutingAccount) => [account.model, account.effort].filter(Boolean).join(" · ") || "—";
+const accountModel = (account: RoutingAccount) => {
+  const model = account.model ? displayModelName(account.model) : "";
+  return [model, account.effort].filter(Boolean).join(" · ") || "—";
+};
 const sessionName = (route: RoutingTrace) => route.session_title || (route.session
   ? t("routing.session", { id: route.session.slice(0, 8) }) : t("routing.unknownSession"));
 const noteKey = (account: RoutingAccount) => account.key;
@@ -54,7 +59,7 @@ function quotaText(account: RoutingAccount): { compact: string; detail: string }
 function readingDetail({ account, route }: RoutingRow): string {
   const observed = Date.parse(route.observed);
   return [sessionName(route), stateLabel(account.state), accountModel(account),
-    account.served_model ? t("routing.served", { model: account.served_model }) : "",
+    account.served_model ? t("routing.served", { model: displayModelName(account.served_model) }) : "",
     quotaText(account).detail,
     Number.isFinite(observed) ? t("routing.quotaAt", { time: new Date(observed).toLocaleString() }) : "",
   ].filter(Boolean).join(" · ");
@@ -117,7 +122,7 @@ function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded:
       <h5 class="mp-route-provider-head"><span class="mp-route-brand" aria-hidden="true">${icon}</span><span class="mp-route-cut" title="${escapeHtml(name)}">${escapeHtml(name)}</span></h5>
       <ul class="mp-route-accounts">${rows.join("")}</ul>
     </li>`).join("");
-  const name = group?.name ?? t("routing.direct");
+  const name = group?.name ? displayModelName(group.name) : t("routing.direct");
   return `<section class="mp-route-group" data-state="${groupState}" data-mp-agents="${escapeHtml(JSON.stringify([...new Set(routes.map((route) => route.agent))]))}">
     <h4 class="mp-route-cut" title="${escapeHtml(name)}">${escapeHtml(name)}</h4>
     ${sections ? `<ul class="mp-route-providers">${sections}</ul>` : `<p class="mp-route-message">${escapeHtml(t("routing.unknown"))}</p>`}
@@ -173,6 +178,7 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
   let catalog: RoutingGroup[] = [];
   let configuration: RoutingConfiguration | null = null;
   let harness = "";
+  let harnessMenuOpen = false;
   let presentationStamp = "";
   let started = false;
   let status: RoutingRead["status"] | "loading" = "loading";
@@ -181,6 +187,13 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
   const scrollPositions = new Map<string, number>();
   let frame: number | undefined;
   const resize = new ResizeObserver(scheduleConnections);
+  if (typeof window !== "undefined") window.addEventListener("click", (event) => {
+    if (!harnessMenuOpen || !host) return;
+    const target = event.target as Element | null;
+    if (target && host.contains(target) && target.closest(".mp-harness")) return;
+    harnessMenuOpen = false;
+    paint(true);
+  });
 
   function scheduleConnections() {
     if (!host || suspended || frame !== undefined) return;
@@ -198,7 +211,8 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
       else expanded.delete(key);
     }
     const focused = document.activeElement;
-    if (!force && status === "ready" && host.contains(focused) && focused?.matches("[data-mp-harness]")) {
+    if (!force && status === "ready" && (harnessMenuOpen
+      || (focused && host.contains(focused) && focused.closest(".mp-harness")))) {
       pendingPaint = true;
       return;
     }
@@ -208,8 +222,21 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
     const focusedDetail = host.contains(focused) && focused instanceof HTMLElement
       ? focused.closest<HTMLDetailsElement>("details")?.dataset.mpDisclosure : undefined;
     const agents = routingAgents(traces.values());
-    if (!agents.includes(harness)) harness = agents[0] ?? "";
-    const groups = [...routingGroups(traces.values(), harness)];
+    let choices: ReturnType<typeof harnessChoices> = [];
+    let harnessLabel = "";
+    if (agents.length) {
+      choices = harnessChoices(agents);
+      const currentHarness = resolveHarness(harness).id;
+      if (harness && choices.some((choice) => choice.id === currentHarness)) {
+        harness = currentHarness;
+      } else {
+        harness = resolveHarness(agents[0]).id;
+      }
+      harnessLabel = choices.find((choice) => choice.id === harness)?.name ?? harnessName(harness);
+    } else {
+      harness = "";
+    }
+    const groups = agents.length ? [...routingGroups(traces.values(), harness)] : [];
     const origins = routingAgents(groups.flatMap(({ routes }) => routes));
     const observed = new Set([...traces.values()].map((route) => route.group?.id));
     const configured = configuration?.groups ?? [];
@@ -221,13 +248,25 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
     host.innerHTML = status !== "ready" ? message(`routing.${status}`) : `
       <div class="mp-route-toolbar">
         <span class="mp-route-gateway">Magpie</span>
-        ${agents.length ? `<select data-mp-harness aria-label="${escapeHtml(t("routing.harness"))}">${agents.map((agent) =>
-          `<option value="${escapeHtml(agent)}"${agent === harness ? " selected" : ""}>${escapeHtml(harnessNames.get(agent) ?? agent)}</option>`).join("")}</select>` : ""}
+        ${choices.length ? `<div class="mp-harness">
+          <button type="button" class="mp-harness-trigger" data-mp-harness-toggle aria-haspopup="listbox" aria-expanded="${harnessMenuOpen}" aria-label="${escapeHtml(t("routing.harness"))}: ${escapeHtml(harnessLabel)}">
+            ${harnessIconHtml(harness)}
+            <span class="mp-harness-label">${escapeHtml(harnessLabel)}</span>
+            <span class="mp-harness-caret" aria-hidden="true">${uiIcon("caretDown")}</span>
+          </button>
+          <div class="mp-harness-menu" role="listbox" aria-label="${escapeHtml(t("routing.harness"))}"${harnessMenuOpen ? "" : " hidden"}>
+            ${choices.map((choice) => `<button type="button" role="option" class="mp-harness-option${choice.id === harness ? " is-active" : ""}" data-mp-harness-option="${escapeHtml(choice.id)}" aria-selected="${choice.id === harness}">
+              ${harnessIconHtml(choice.id)}
+              <span class="mp-harness-label">${escapeHtml(choice.name)}</span>
+              ${choice.id === harness ? `<span class="mp-harness-check" aria-hidden="true">${uiIcon("checkCircle")}</span>` : ""}
+            </button>`).join("")}
+          </div>
+        </div>` : ""}
       </div>
       ${groups.length ? `<div class="mp-route-map"><svg class="mp-route-connections" aria-hidden="true"></svg>
         <div class="mp-route-origins">${origins.map((origin) => {
-          const name = harnessNames.get(origin) ?? origin;
-          return `<div class="mp-route-origin" data-mp-origin="${escapeHtml(origin)}">${providerVisual(origin)?.iconSvg ?? uiIcon("terminal")}<span class="mp-route-cut" title="${escapeHtml(name)}">${escapeHtml(name)}</span></div>`;
+          const name = harnessName(origin);
+          return `<div class="mp-route-origin" data-mp-origin="${escapeHtml(origin)}">${harnessIconHtml(origin)}<span class="mp-route-cut" title="${escapeHtml(name)}">${escapeHtml(name)}</span></div>`;
         }).join("")}</div>
         <div class="mp-route-scroll" data-mp-scroll="${escapeHtml(harness)}" tabindex="0" role="region" aria-label="${escapeHtml(t("routing.toggle"))}">
         <div class="mp-route-groups">${groups.map(({group, routes}) => groupCard(group, routes, expanded, notes, presentation)).join("")}</div>
@@ -251,6 +290,23 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
       [...host.querySelectorAll<HTMLDetailsElement>("details[data-mp-disclosure]")]
         .find((detail) => detail.dataset.mpDisclosure === focusedDetail)
         ?.querySelector("summary")?.focus({ preventScroll: true });
+    }
+  }
+
+  function setHarnessMenu(open: boolean, focus = false) {
+    harnessMenuOpen = open;
+    if (!host) return;
+    const trigger = host.querySelector<HTMLButtonElement>("[data-mp-harness-toggle]");
+    const menu = host.querySelector<HTMLElement>(".mp-harness-menu");
+    trigger?.setAttribute("aria-expanded", String(open));
+    if (menu) menu.hidden = !open;
+    if (!focus) return;
+    if (open) {
+      const options = [...host.querySelectorAll<HTMLButtonElement>("[data-mp-harness-option]")];
+      (options.find((option) => option.dataset.mpHarnessOption === harness) ?? options[0])
+        ?.focus({ preventScroll: true });
+    } else {
+      trigger?.focus({ preventScroll: true });
     }
   }
 
@@ -316,26 +372,40 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
       traces.clear();
       catalog = [];
       configuration = null;
+      harnessMenuOpen = false;
     }
     host = next;
     started = true;
     if (!host) {
+      harnessMenuOpen = false;
       resize.disconnect();
       void poll();
       return;
     }
-    if (newHost) host.addEventListener("change", (event) => {
-      const select = event.target;
-      if (!(select instanceof HTMLSelectElement) || !select.matches("[data-mp-harness]")) return;
-      harness = select.value;
-      paint(true);
-      host?.querySelector<HTMLElement>("[data-mp-harness]")?.focus();
-    });
-    if (newHost) host.addEventListener("focusout", () => queueMicrotask(() => {
-      if (pendingPaint && !host?.querySelector("[data-mp-harness]")?.matches(":focus")) paint();
-    }));
     if (newHost) host.addEventListener("click", (event) => {
-      const button = (event.target as Element | null)?.closest<HTMLButtonElement>("[data-mp-note]");
+      const target = event.target as Element | null;
+      const toggle = target?.closest<HTMLButtonElement>("[data-mp-harness-toggle]");
+      if (toggle) {
+        event.preventDefault();
+        event.stopPropagation();
+        setHarnessMenu(!harnessMenuOpen, true);
+        return;
+      }
+      const option = target?.closest<HTMLButtonElement>("[data-mp-harness-option]");
+      if (option) {
+        event.preventDefault();
+        const nextHarness = option.dataset.mpHarnessOption ?? "";
+        if (nextHarness) harness = nextHarness;
+        harnessMenuOpen = false;
+        paint(true);
+        host?.querySelector<HTMLElement>("[data-mp-harness-toggle]")?.focus();
+        return;
+      }
+      if (harnessMenuOpen && !target?.closest(".mp-harness")) {
+        harnessMenuOpen = false;
+        paint(true);
+      }
+      const button = target?.closest<HTMLButtonElement>("[data-mp-note]");
       if (!button) return;
       event.preventDefault();
       event.stopPropagation();
@@ -346,6 +416,58 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
         detail: { key, current, bindingLabel: button.dataset.mpBind },
       }));
     });
+    if (newHost) host.addEventListener("keydown", (event) => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest(".mp-harness")) return;
+      const options = [...host!.querySelectorAll<HTMLButtonElement>("[data-mp-harness-option]")];
+      if (target.matches("[data-mp-harness-toggle]")) {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          if (!harnessMenuOpen) {
+            setHarnessMenu(true, true);
+            return;
+          }
+          const current = [...host!.querySelectorAll<HTMLButtonElement>("[data-mp-harness-option]")];
+          (current.find((option) => option.dataset.mpHarnessOption === harness) ?? current[0])?.focus();
+        }
+        if (event.key === "Escape" && harnessMenuOpen) {
+          event.preventDefault();
+          setHarnessMenu(false, true);
+        }
+        if (event.key === "Tab" && harnessMenuOpen) {
+          harnessMenuOpen = false;
+          queueMicrotask(() => paint(true));
+        }
+        return;
+      }
+      if (!target.matches("[data-mp-harness-option]")) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setHarnessMenu(false, true);
+        return;
+      }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const index = options.indexOf(target as HTMLButtonElement);
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        options[(index + delta + options.length) % options.length]?.focus();
+        return;
+      }
+      if (event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        (event.key === "Home" ? options[0] : options[options.length - 1])?.focus();
+        return;
+      }
+      if (event.key === "Tab") {
+        harnessMenuOpen = false;
+        queueMicrotask(() => paint(true));
+      }
+    });
+    if (newHost) host.addEventListener("focusout", () => setTimeout(() => {
+      const active = document.activeElement;
+      const insideHarness = Boolean(active && host?.contains(active) && active.closest(".mp-harness"));
+      if (pendingPaint && !insideHarness) paint();
+    }, 0));
     paint();
     void poll();
   }

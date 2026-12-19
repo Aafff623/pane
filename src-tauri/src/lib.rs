@@ -3317,8 +3317,8 @@ async fn fetch_spend() -> Vec<spend::ProviderSpend> {
 /// Read-only RTK command-output savings. Independent of Total Spend and the
 /// quota ledger; never touches `spend`, `usage_history` or config.
 #[tauri::command]
-async fn fetch_modeldial_quota() -> Option<modeldial_quota::QuotaReference> {
-    modeldial_quota::cached_reference().await
+async fn fetch_modeldial_quota(force: Option<bool>) -> Option<modeldial_quota::QuotaReference> {
+    modeldial_quota::cached_reference(force.unwrap_or(false)).await
 }
 
 #[tauri::command]

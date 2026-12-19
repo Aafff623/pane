@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { mergeRouting, routingGroups, providerRoutingRows, routingAccountRows, routingSessions, reconciledCatalog, routingConnection, routingAgents, configurationEvidence, linkedRoutingAccount } from "../src/magpieRouting.ts";
+import { allHarnesses, resolveHarness } from "../src/harnessNames.ts";
+import { mergeRouting, routingGroups, providerRoutingRows, routingAccountRows, routingSessions, reconciledCatalog, routingConnection, routingAgents, configurationEvidence, linkedRoutingAccount, harnessName, harnessVisualAlias } from "../src/magpieRouting.ts";
 
 const route = (id, seq, agent, group, session) => ({ id, seq, agent, group, session, accounts: [], observed: "" });
 const group = { id: "group/normal", name: "Normal" };
@@ -122,6 +123,78 @@ test("catalog retains unchanged results, clears empty or invalid updates and dis
 test("connections converge from the same Harness and end at each measured group", () => {
   assert.equal(routingConnection({ x: 90, y: 15 }, { x: 120, y: 25 }), "M 90 15 C 105 15, 105 25, 120 25");
   assert.equal(routingConnection({ x: 90, y: 15 }, { x: 120, y: 400 }), "M 90 15 C 105 15, 105 400, 120 400");
+});
+
+test("harness labels and product icons cover known tools and keep custom names readable", () => {
+  assert.equal(harnessName("codex"), "Codex");
+  assert.equal(harnessName("claude"), "Claude Code");
+  assert.equal(harnessName("opencode"), "OpenCode");
+  assert.equal(harnessName("dsh"), "DeepSeek Harness");
+  assert.equal(harnessName("omp"), "Oh My Pi");
+  assert.equal(harnessName("pi"), "Pi");
+  assert.equal(harnessName("productx"), "ProductX");
+  assert.equal(harnessName("my_custom_tool"), "My Custom Tool");
+  assert.equal(harnessVisualAlias("claude-code"), "claude");
+  assert.equal(harnessVisualAlias("deepseek-harness"), "dsh");
+  assert.equal(harnessVisualAlias("dsh"), "dsh");
+});
+
+test("Harness aliases and fuzzy names resolve to canonical products", () => {
+  const cases = [
+    ["Claude Code v2.1.3", "claude", "Claude Code"],
+    ["claudecode", "claude", "Claude Code"],
+    ["cc", "claude", "Claude Code"],
+    ["claud code", "claude", "Claude Code"],
+    ["deepseek-harness", "dsh", "DeepSeek Harness"],
+    ["ds", "dsh", "DeepSeek Harness"],
+    ["Open Code CLI", "opencode", "OpenCode"],
+    ["gh copilot", "copilot", "Copilot CLI"],
+    ["gmini cli", "gemini", "Gemini CLI"],
+    ["openai codex", "codex", "Codex"],
+    ["codex-cli/0.55", "codex", "Codex"],
+    ["factory droid", "factory", "Factory Droid"],
+    ["CherryStudio", "cherry-studio", "Cherry Studio"],
+    ["roo code", "roo", "Roo Code"],
+  ];
+  for (const [raw, id, name] of cases) {
+    assert.deepEqual(resolveHarness(raw), { id, name, matched: true }, raw);
+  }
+});
+
+test("Harness catalog covers the common desktop and CLI tools with unique identities", () => {
+  const catalog = allHarnesses();
+  assert.ok(catalog.length >= 35);
+  assert.equal(new Set(catalog.map(({ id }) => id)).size, catalog.length);
+  for (const entry of catalog) {
+    assert.deepEqual(resolveHarness(entry.name), { id: entry.id, name: entry.name, matched: true }, entry.name);
+    assert.deepEqual(resolveHarness(entry.id), { id: entry.id, name: entry.name, matched: true }, entry.id);
+  }
+});
+
+test("ambiguous or unrelated Harness names stay custom instead of guessing", () => {
+  for (const raw of ["open", "co", "normal", "unknown-agent", "ProductX"]) {
+    assert.equal(resolveHarness(raw).matched, false, raw);
+  }
+  assert.deepEqual(resolveHarness("ProductX"), { id: "productx", name: "ProductX", matched: false });
+});
+
+test("Harness filters compare canonical identities rather than raw trace aliases", () => {
+  const rows = [
+    route(1, 1, "claude-code", group, "first"),
+    route(2, 2, "dsh", group, "second"),
+    route(3, 3, "deepseek-harness", group, "third"),
+    route(4, 4, "codex", group, "fourth"),
+  ];
+  assert.deepEqual([...routingGroups(rows, "claude")].flatMap(({ routes }) => routes.map((item) => item.id)), [1]);
+  assert.deepEqual([...routingGroups(rows, "dsh")].flatMap(({ routes }) => routes.map((item) => item.id)), [3, 2]);
+});
+
+test("Harness menu markup and handlers share one option key and toggle in place", () => {
+  const source = readFileSync(new URL("../src/ui/magpieRoutingPanel.ts", import.meta.url), "utf8");
+  assert.match(source, /data-mp-harness-option=/);
+  assert.match(source, /dataset\.mpHarnessOption/);
+  assert.doesNotMatch(source, /mpHarnesOption/);
+  assert.match(source, /function setHarnessMenu/);
 });
 
 test("catalog visibility never creates a Harness and separate local bindings stay distinct", () => {

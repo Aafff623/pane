@@ -1,5 +1,8 @@
+import { modelIdentity } from "./modelCatalog.ts";
+
 export interface ModelSpend {
   model: string;
+  displayModel?: string;
   cost: number;
   tokens: number;
   stored_cost?: number | null;
@@ -43,17 +46,6 @@ function channelAlias(name: string): string {
   return name.trim().toLowerCase().replace(/[\s_-]+/g, "");
 }
 
-function modelIdentity(model: string): { key: string; name: string } {
-  const name = model.slice(model.lastIndexOf("/") + 1).trim() || model.trim();
-  const key = name.toLowerCase();
-  // These ledger labels are variants of the same Flash model. Other
-  // suffixes can name a genuinely different model, so keep them distinct.
-  if (/^deepseek-v4\.1-flash(?:-(?:fast|\d{4}|\d{8}))?$/.test(key)) {
-    return { key: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" };
-  }
-  return { key, name };
-}
-
 export function groupSpendModels(
   rows: readonly ModelSource[],
   catalog: readonly ChannelDefinition[],
@@ -81,7 +73,13 @@ export function groupSpendModels(
 
       let group = groups.get(identity.key);
       if (!group) {
-        group = { ...identity, w: { cost: 0, tokens: 0, models: [] }, estTokens: 0, parts: [] };
+        group = {
+          key: identity.key,
+          name: identity.name,
+          w: { cost: 0, tokens: 0, models: [] },
+          estTokens: 0,
+          parts: [],
+        };
         groups.set(identity.key, group);
       }
       group.w.cost += spend.cost;
@@ -96,7 +94,7 @@ export function groupSpendModels(
       part.w.cost += spend.cost;
       part.w.tokens += spend.tokens;
       if (row.estimated) part.estimated = true;
-      part.w.models.push({ ...spend, model });
+      part.w.models.push({ ...spend, model, displayModel: identity.name });
     }
   }
   return [...groups.values()];
