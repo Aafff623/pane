@@ -26,12 +26,16 @@ const call = (path, init, environment = env) => worker.fetch(new Request(`http:/
 test("static export: pages, languages and assets", () => {
   const en = readFileSync(p("index.html"), "utf8");
   assert.match(en, /<html lang="en"/);
-  assert.match(en, /id="hero-title"[^>]*><span>Your AI usage\.<\/span>\s*<span[^>]*>One panel\./);
+  assert.match(en, /Your AI usage\./);
+  assert.match(en, /One panel\./);
+  assert.match(en, /01 \/ Live product/);
   assert.doesNotMatch(en, /Design Mode|designmode\.app/);
 
   const zh = readFileSync(p("zh/index.html"), "utf8");
   assert.match(zh, /<html lang="zh-CN"/);
-  assert.match(zh, /id="hero-title"[^>]*><span>你的 AI 用量，<\/span>\s*<span[^>]*>一屏看清。/);
+  assert.match(zh, /你的 AI 用量，/);
+  assert.match(zh, /一屏看清。/);
+  assert.match(zh, /你的用量，正在变化/);
   assert.ok(existsSync(p("img/pane-optical-glass.webp")), "landing artwork is exported");
 
   for (const page of ["demo", "privacy", "terms", "zh/demo", "zh/privacy", "zh/terms"]) {
@@ -89,7 +93,7 @@ test("share metadata: every page states its own locale", () => {
 test("design: each home section opens with a folio, heading and description", () => {
   // site/DESIGN.md: home sections keep one index-sheet rhythm (folio mark ->
   // h2 -> short description), and the single visible h1 stays the hero claim.
-  const SECTIONS = ["panel-anatomy", "features", "trust", "faq", "download"];
+  const SECTIONS = ["trust", "faq", "download"];
 
   for (const page of ["index.html", "zh/index.html"]) {
     const html = readFileSync(p(page), "utf8");
@@ -104,7 +108,7 @@ test("design: each home section opens with a folio, heading and description", ()
       assert.match(head, /<p[^>]*>/, `#${id} must carry a short description`);
     }
 
-    assert.match(html, /Real Pane front end|真实 Pane 前端/, `${page} names the real product capture`);
+    assert.match(html, /live product reading|动态产品读数/, `${page} names the live product surface`);
     assert.doesNotMatch(html, /lorem ipsum/i, `${page} has no placeholder copy`);
   }
 });

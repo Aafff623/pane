@@ -39,6 +39,11 @@ export const messages = {
       previewCaption: "Real Pane front end · sample data",
       keyHint: "Alt + 2 summons · Esc dismisses",
     },
+    liveDemo: {
+      eyebrow: "01 / Live product",
+      title: "Your usage, in motion.",
+      description: "A live product reading built from Pane's real quota, spend and routing vocabulary. The values are fixed sample data, but the states and interactions are real.",
+    },
     sources: {
       folio: "01 / Sources",
       title: "It reads the tools you already use.",
@@ -209,6 +214,11 @@ export const messages = {
       previewAlt: "真实 Pane 桌面面板，展示示例花费与额度数据",
       previewCaption: "真实 Pane 前端 · 示例数据",
       keyHint: "Alt + 2 唤出 · Esc 收起",
+    },
+    liveDemo: {
+      eyebrow: "01 / Live product",
+      title: "你的用量，正在变化。",
+      description: "用 Pane 真实的额度、花费和路由语义构建的动态产品读数。数值是固定演示数据，状态和交互是真实的。",
     },
     sources: {
       folio: "01 / 来源",
