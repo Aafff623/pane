@@ -1,8 +1,8 @@
 .footer {
   border-top: 1px solid var(--border);
-  padding: 52px 0 22px;
-  background: var(--band);
-  color: var(--band-foreground);
+  padding: 64px 0 28px;
+  background: var(--background);
+  color: var(--foreground);
 }
 
 .top {
@@ -18,7 +18,7 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  color: var(--band-foreground);
+  color: var(--foreground);
   text-decoration: none;
 }
 
@@ -37,7 +37,7 @@
 
 .tagline {
   margin: 14px 0 0;
-  color: var(--band-muted);
+  color: var(--muted-foreground);
   font-size: 0.875rem;
   line-height: 1.65;
 }
@@ -50,7 +50,7 @@
 
 .colTitle {
   margin: 0;
-  color: var(--band-muted);
+  color: var(--muted-foreground);
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 500;
@@ -68,14 +68,14 @@
 }
 
 .colList a {
-  color: color-mix(in srgb, var(--band-foreground) 82%, var(--band-muted));
+  color: var(--muted-foreground);
   font-size: 0.875rem;
   text-decoration: none;
   transition: color 0.16s ease;
 }
 
 .colList a:hover {
-  color: var(--signal);
+  color: var(--foreground);
 }
 
 .bottom {
@@ -84,8 +84,8 @@
   gap: 10px;
   margin-top: 44px;
   padding-top: 18px;
-  border-top: 1px solid var(--band-line);
-  color: var(--band-muted);
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
   font-size: 11.5px;
   line-height: 1.65;
 }

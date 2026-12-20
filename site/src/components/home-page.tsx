@@ -1,9 +1,9 @@
 import { DownloadSection } from "@/components/blocks/download";
 import { FAQ } from "@/components/blocks/faq";
 import { LocalFirst } from "@/components/blocks/local-first";
-import { SourcesLedger } from "@/components/blocks/sources-ledger";
 import { LandingContainer, LandingEyebrow, LandingSection } from "@/components/landing/landing-primitives";
 import { LiveDemoSection } from "@/components/landing/live-demo-section";
+import { CtaBand, FeatureGrid, HarnessGrid, ProviderMarquee, UpdatesSection } from "@/components/landing/landing-sections";
 import { messages, type Lang } from "@/components/i18n";
 import { SmartDownload } from "@/components/smart-download";
 import Link from "next/link";
@@ -31,7 +31,9 @@ export function HomePage({ lang }: { lang: Lang }) {
         </LandingContainer>
       </section>
       <LiveDemoSection lang={lang} />
-      <SourcesLedger lang={lang} />
+      <ProviderMarquee lang={lang} />
+      <FeatureGrid lang={lang} />
+      <HarnessGrid lang={lang} />
       <LandingSection>
         <LandingContainer>
           <LandingEyebrow>03 / Product</LandingEyebrow>
@@ -48,7 +50,9 @@ export function HomePage({ lang }: { lang: Lang }) {
       </LandingSection>
       <LocalFirst lang={lang} />
       <DownloadSection lang={lang} />
+      <UpdatesSection lang={lang} />
       <FAQ lang={lang} />
+      <CtaBand lang={lang} />
     </>
   );
 }

@@ -8,10 +8,10 @@ export const messages = {
   en: {
     nav: {
       items: [
-        { label: "Panel", href: "#panel-anatomy" },
+        { label: "Product", href: "#product" },
         { label: "Features", href: "#features" },
+        { label: "Sources", href: "#sources" },
         { label: "Local-first", href: "#trust" },
-        { label: "FAQ", href: "#faq" },
         { label: "Download", href: "#download" },
       ],
       download: "Download",
@@ -159,7 +159,8 @@ export const messages = {
       tagline: "A local-first AI usage workspace for quotas, balances, reset times and local CLI spend.",
       product: "Product",
       productLinks: [
-        { label: "Panel", href: "/#panel-anatomy" },
+        { label: "Product", href: "/#product" },
+        { label: "Sources", href: "/#sources" },
         { label: "Features", href: "/#features" },
         { label: "Demo", href: "/demo" },
         { label: "Download", href: "/#download" },
@@ -185,10 +186,10 @@ export const messages = {
   zh: {
     nav: {
       items: [
-        { label: "面板", href: "#panel-anatomy" },
+        { label: "产品", href: "#product" },
         { label: "能力", href: "#features" },
+        { label: "数据源", href: "#sources" },
         { label: "本地优先", href: "#trust" },
-        { label: "常见问题", href: "#faq" },
         { label: "下载", href: "#download" },
       ],
       download: "下载",
@@ -334,7 +335,8 @@ export const messages = {
       tagline: "本地优先的 AI 用量工作台。额度、余额、重置时间与本地 CLI 花费，一个面板。",
       product: "产品",
       productLinks: [
-        { label: "面板", href: "/zh#panel-anatomy" },
+        { label: "产品", href: "/zh#product" },
+        { label: "数据源", href: "/zh#sources" },
         { label: "能力", href: "/zh#features" },
         { label: "演示", href: "/zh/demo" },
         { label: "下载", href: "/zh#download" },

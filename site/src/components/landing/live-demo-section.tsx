@@ -6,7 +6,7 @@ import { messages, type Lang } from "@/components/i18n";
 export function LiveDemoSection({ lang }: { lang: Lang }) {
   const copy = messages[lang].liveDemo;
   return (
-    <LandingSection className="border-t-0 pt-8 lg:pt-10">
+    <LandingSection id="product" className="border-t-0 pt-8 lg:pt-10">
       <LandingContainer>
         <div className="max-w-[640px]">
           <LandingEyebrow>{copy.eyebrow}</LandingEyebrow>

@@ -5,13 +5,10 @@ import { Navbar } from "@/components/blocks/navbar";
 import { BackToTop } from "@/components/site/back-to-top";
 import "@/styles/globals.css";
 
-const bootScript = `(function(){try{var t=localStorage.getItem("pane-theme");if(t!=="dark"&&t!=="light"){t=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}document.documentElement.classList.toggle("dark",t==="dark");document.documentElement.style.colorScheme=t}catch(e){}document.documentElement.classList.add("js");})();`;
+const bootScript = `(function(){document.documentElement.classList.remove("dark");document.documentElement.style.colorScheme="light";document.documentElement.classList.add("js");})();`;
 
 export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f3f1eb" },
-    { media: "(prefers-color-scheme: dark)", color: "#111214" },
-  ],
+  themeColor: "#f7f7f5",
 };
 
 export const metadata: Metadata = {
