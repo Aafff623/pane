@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import { ArrowUpRightIcon, CheckCircleIcon, ClockIcon, LightningIcon } from "@phosphor-icons/react/ssr";
+import { ArrowUpRightIcon } from "@phosphor-icons/react/ssr";
 
 import styles from "./landing-sections.module.css";
 import refinements from "./landing-refinements.module.css";
@@ -80,87 +80,13 @@ const FEATURES = {
   ],
 } as const;
 
-function QuotaVisual() {
-  return (
-    <div className={styles.visual}>
-      <div className={styles.windowBar}><span className={styles.windowDot} /><b>Quota overview</b><span>5h · 7d · month</span></div>
-      <div className={styles.quotaRows}>
-        {[["Codex", 45, "4d 10h"], ["Claude Code", 18, "2h 46m"], ["Firecrawl", 9, "8d 19h"], ["Tavily", 1, "12d 7h"]].map(([name, used, reset]) => (
-          <div className={styles.dataRow} key={name}>
-            <span className={styles.providerMark}>{String(name).slice(0, 1)}</span>
-            <b>{name}</b>
-            <span className={styles.bar}><i style={{ width: `${used}%` }} /></span>
-            <strong>{100 - Number(used)}%</strong>
-            <small>{reset}</small>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function SpendVisual() {
-  return (
-    <div className={styles.visual}>
-      <div className={styles.windowBar}><span className={styles.windowDot} /><b>Local spend</b><span>By model</span></div>
-      <div className={styles.spendHead}><strong>7.6B</strong><span>tokens · 30 days</span></div>
-      <div className={styles.spendBars}>
-        {[["DeepSeek V4.1 Flash", 78], ["GPT-6.3 Astra", 54], ["MiniMax M3.1", 37], ["GLM-5.3", 19]].map(([name, width], index) => (
-          <div key={name}><span>{name}</span><b><i style={{ width: `${width}%` }} data-tone={index} /></b></div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function AccountsVisual() {
-  return (
-    <div className={styles.visual}>
-      <div className={styles.windowBar}><span className={styles.windowDot} /><b>Account pools</b><span>3 / 3 available</span></div>
-      <div className={styles.accountRows}>
-        {[["lai***@g***.com", "Ready", "5h 100% · 7d 55%", "ok"], ["jun***@g***.com", "Active", "5h 95% · 7d 4%", "active"], ["aaw***@g***.com", "Reserve", "Weekly 40%", "idle"]].map(([email, state, quota, tone]) => (
-          <div className={styles.accountRow} key={email}>
-            <span className={styles.avatar}>{String(email).slice(0, 1).toUpperCase()}</span>
-            <div><b>{email}</b><small>{quota}</small></div>
-            <em data-tone={tone}>{state}</em>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function RoutingVisual() {
-  return (
-    <div className={styles.visual}>
-      <div className={styles.windowBar}><span className={styles.windowDot} /><b>Routing</b><span>Live</span></div>
-      <div className={styles.routingMap}>
-        <div className={styles.routingSource}><span>Codex</span><small>Claude Code</small></div>
-        <div className={styles.routingLines}><i /><i /><i /></div>
-        <div className={styles.routingTargets}>
-          <span><i />GPT-6.3 Astra<small>team</small></span>
-          <span><i />DeepSeek V4.1 Flash<small>fallback</small></span>
-          <span><i />Claude Sonnet 5.5<small>reserve</small></span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ReferenceVisual() {
-  return (
-    <div className={styles.visual}>
-      <div className={styles.windowBar}><span className={styles.windowDot} /><b>Remaining tokens</b><span>Reference · estimate</span></div>
-      <div className={styles.referenceList}>
-        <div><span className={styles.referenceBadge}>ModelDial</span><b>≈ 23.5M tokens</b><small>Plus reference × remaining 55%</small></div>
-        <div><span className={styles.referenceBadge}>Local</span><b>≈ 18.2M tokens</b><small>Based on your local pace</small></div>
-        <div><span className={styles.referenceBadge}>Vendor</span><b>842 credits</b><small>Reported directly by provider</small></div>
-      </div>
-    </div>
-  );
-}
-
-const VISUALS: Record<string, () => React.ReactNode> = { quota: QuotaVisual, spend: SpendVisual, accounts: AccountsVisual, routing: RoutingVisual, reference: ReferenceVisual };
+const VISUALS: Record<string, string> = {
+  quota: "/img/pane-real/quota-overview.png",
+  spend: "/img/pane-real/spend-attribution.png",
+  accounts: "/img/pane-real/account-settings.png",
+  routing: "/img/pane-real/routing-status.png",
+  reference: "/img/pane-real/reference-settings.png",
+};
 
 export function ProviderMarquee({ lang }: { lang: Lang }) {
   const copy = COPY[lang];
@@ -193,8 +119,8 @@ export function FeatureGrid({ lang }: { lang: Lang }) {
       <div className={styles.sectionHead}><p className={styles.eyebrow}>{copy.featuresEyebrow}</p><h2 id="features-title">{copy.featuresTitle}</h2><p>{copy.featuresBody}</p></div>
       <div className={styles.featureGrid}>
         {items.map((item, index) => {
-          const Visual = VISUALS[item.id]!;
-          return <article key={item.id} className={`${styles.featureCard} ${index < 2 ? styles.featureLarge : ""}`}><div className={styles.visualWrap}><Visual /></div><div className={styles.featureCopy}><span>0{index + 1}</span><h3>{item.title}</h3><p>{item.body}</p></div></article>;
+          const image = VISUALS[item.id]!;
+          return <article key={item.id} className={`${styles.featureCard} ${index < 2 ? styles.featureLarge : ""}`}><div className={styles.visualWrap}><img src={image} alt={item.title} loading="lazy" /></div><div className={styles.featureCopy}><span>0{index + 1}</span><h3>{item.title}</h3><p>{item.body}</p></div></article>;
         })}
       </div>
     </section>
