@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowUpRightIcon, CheckCircleIcon, ClockIcon, LightningIcon } from "@phosphor-icons/react/ssr";
 
 import styles from "./landing-sections.module.css";
+import refinements from "./landing-refinements.module.css";
 
 import type { Lang } from "@/components/i18n";
 import { SmartDownload } from "@/components/smart-download";
@@ -31,31 +32,31 @@ const PROVIDERS = [
 
 const COPY = {
   en: {
-    sourcesEyebrow: "02 / Sources",
+    sourcesEyebrow: "01 / Sources",
     sourcesTitle: "One panel for the tools you already use.",
     sourcesBody: "Pane reads local sign-ins, CLI logs and the provider APIs you enable. No re-login, no browser extension, no Pane account.",
-    featuresEyebrow: "03 / Product",
+    featuresEyebrow: "02 / Product",
     featuresTitle: "Usage is not one number.",
     featuresBody: "Quotas, accounts, model spend and routing all change at different rhythms. Pane keeps them in one calm surface.",
-    agentsEyebrow: "04 / Harnesses",
+    agentsEyebrow: "03 / Harness",
     agentsTitle: "Built around your actual agents.",
     agentsBody: "See which Harnesses are active, which route they use and which account serves each request.",
-    updatesEyebrow: "05 / Updates",
+    updatesEyebrow: "07 / Updates",
     updatesTitle: "A local tool that keeps moving.",
     ctaTitle: "See every quota before it disappears.",
     ctaBody: "Install Pane, press Alt + 2 and keep your AI capacity in one quiet place.",
   },
   zh: {
-    sourcesEyebrow: "02 / 来源",
+    sourcesEyebrow: "01 / 来源",
     sourcesTitle: "一块面板，接住你已经在用的工具。",
     sourcesBody: "Pane 读取本机登录态、CLI 日志和你启用的服务商 API。不用重新登录，不装浏览器插件，也不需要 Pane 账号。",
-    featuresEyebrow: "03 / 产品",
+    featuresEyebrow: "02 / 产品",
     featuresTitle: "用量从来不是一个数字。",
     featuresBody: "额度、账号、模型花费和路由各自变化。Pane 把它们收进一个安静、可持续更新的界面。",
-    agentsEyebrow: "04 / HARNESS",
+    agentsEyebrow: "03 / HARNESS",
     agentsTitle: "围绕你真正使用的 Agent 构建。",
     agentsBody: "看清哪些 Harness 正在工作、走哪条路由、由哪个账号承接请求。",
-    updatesEyebrow: "05 / 更新",
+    updatesEyebrow: "07 / 更新",
     updatesTitle: "一个持续演进的本地工具。",
     ctaTitle: "在额度消失前，先看见它。",
     ctaBody: "安装 Pane，按 Alt + 2，把 AI 容量放进一个安静的地方。",
@@ -208,8 +209,8 @@ export function HarnessGrid({ lang }: { lang: Lang }) {
   return (
     <section id="harnesses" className={styles.harnessSection} aria-labelledby="harness-title">
       <div className={styles.sectionHead}><p className={styles.eyebrow}>{copy.agentsEyebrow}</p><h2 id="harness-title">{copy.agentsTitle}</h2><p>{copy.agentsBody}</p></div>
-      <ul className={styles.harnessGrid}>
-        {AGENTS.map((name, index) => <li key={name}><img src={`/logos/providers/${AGENT_LOGOS[index]}.svg`} alt="" width={24} height={24} /><span>{name}</span><small>{index < 4 ? "live route" : "observed"}</small></li>)}
+      <ul className={`${styles.harnessGrid} ${refinements.harnessGrid}`}>
+        {AGENTS.map((name, index) => <li key={name}><img src={`/logos/providers/${AGENT_LOGOS[index]}.svg`} alt="" width={24} height={24} /><span>{name}</span><small>{index < 4 ? "route aware" : "supported"}</small></li>)}
       </ul>
     </section>
   );
@@ -232,13 +233,29 @@ const UPDATES = {
 
 export function UpdatesSection({ lang }: { lang: Lang }) {
   const copy = COPY[lang];
+  const rows = UPDATES[lang];
+  const latest = rows[0];
   return (
-    <section className={styles.updatesSection} id="updates" aria-labelledby="updates-title">
-      <div className={styles.sectionHead}><p className={styles.eyebrow}>{copy.updatesEyebrow}</p><h2 id="updates-title">{copy.updatesTitle}</h2></div>
-      <div className={styles.updatesGrid}>
-        {UPDATES[lang].map(([version, date, text], index) => <article key={version} className={styles.updateCard}><div><span className={styles.version}>v{version}</span><time>{date}</time></div><p>{text}</p>{index === 0 ? <span className={styles.latest}>latest</span> : null}</article>)}
+    <section className={`${styles.updatesSection} ${refinements.updatesSection}`} id="updates" aria-labelledby="updates-title">
+      <div className={refinements.updatesLayout}>
+        <div className={refinements.updatesIntro}>
+          <p className={styles.eyebrow}>{copy.updatesEyebrow}</p>
+          <h2 id="updates-title">{copy.updatesTitle}</h2>
+          <div className={refinements.latestCard}>
+            <span>{lang === "zh" ? `最新 · ${latest[1]}` : `Latest · ${latest[1]}`}</span>
+            <strong>v{latest[0]}</strong>
+            <p>{latest[2]}</p>
+          </div>
+        </div>
+        <div className={refinements.updatesList}>
+          {rows.map(([version, date, text]) => (
+            <a href="https://github.com/Aafff623/pane/releases" target="_blank" rel="noopener noreferrer" key={version}>
+              <time>{date}</time><span>{text}</span><b>v{version}</b><i aria-hidden="true">›</i>
+            </a>
+          ))}
+          <a className={styles.allSources} href="https://github.com/Aafff623/pane/releases" target="_blank" rel="noopener noreferrer">{lang === "zh" ? "查看全部版本" : "All releases"} <ArrowUpRightIcon size={14} /></a>
+        </div>
       </div>
-      <a className={styles.allSources} href="https://github.com/Aafff623/pane/releases" target="_blank" rel="noopener noreferrer">Read the changelog <ArrowUpRightIcon size={14} /></a>
     </section>
   );
 }
@@ -247,7 +264,7 @@ export function CtaBand({ lang }: { lang: Lang }) {
   const copy = COPY[lang];
   return (
     <section className={styles.ctaBand}>
-      <div><p className={styles.eyebrow}>06 / Install</p><h2>{copy.ctaTitle}</h2><p>{copy.ctaBody}</p></div>
+      <div><p className={styles.eyebrow}>09 / Install</p><h2>{copy.ctaTitle}</h2><p>{copy.ctaBody}</p></div>
       <div className={styles.ctaActions}><SmartDownload label={lang === "zh" ? "下载 Windows 版" : "Download for Windows"} macLabel={lang === "zh" ? "下载 macOS 版（Beta）" : "Download for macOS (Beta)"} className={styles.primaryButton} /><Link href={lang === "zh" ? "/zh/demo/" : "/demo/"} className={styles.secondaryButton}>{lang === "zh" ? "打开真实 Demo" : "Open live demo"}</Link></div>
     </section>
   );

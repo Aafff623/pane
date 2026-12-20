@@ -2,9 +2,10 @@ import { DownloadSection } from "@/components/blocks/download";
 import { FAQ } from "@/components/blocks/faq";
 import { LocalFirst } from "@/components/blocks/local-first";
 import { LandingContainer, LandingEyebrow, LandingSection } from "@/components/landing/landing-primitives";
-import { LiveDemoSection } from "@/components/landing/live-demo-section";
+import { LiveQuotaDemo } from "@/components/landing/live-quota-demo";
 import { CtaBand, FeatureGrid, HarnessGrid, ProviderMarquee, UpdatesSection } from "@/components/landing/landing-sections";
 import { messages, type Lang } from "@/components/i18n";
+import { PaneDemoFrame } from "@/components/pane-demo-frame";
 import { SmartDownload } from "@/components/smart-download";
 import Link from "next/link";
 
@@ -13,14 +14,14 @@ export function HomePage({ lang }: { lang: Lang }) {
   const demoHref = lang === "zh" ? "/zh/demo/" : "/demo/";
   return (
     <>
-      <section className="bg-[#f7f7f5] pb-20 pt-14 sm:pt-20 lg:pb-28 lg:pt-24">
+      <section className="bg-[#f7f7f5] pb-16 pt-10 sm:pt-14 lg:pb-24 lg:pt-16">
         <LandingContainer>
           <LandingEyebrow>{copy.hero.meta}</LandingEyebrow>
-          <h1 className="mt-5 max-w-[980px] font-display text-[clamp(3.2rem,8vw,7.4rem)] font-semibold leading-[.92] tracking-[-.07em] text-[#17191d]">
+          <h1 className="mt-4 max-w-[820px] font-display text-[clamp(2.8rem,5.3vw,4.9rem)] font-semibold leading-[.96] tracking-[-.06em] text-[#17191d]">
             {copy.hero.lead} <span className="text-[#69706c]">{copy.hero.finish}</span>
           </h1>
-          <div className="mt-7 flex max-w-[720px] flex-wrap items-end justify-between gap-7">
-            <p className="max-w-[570px] text-[17px] leading-7 text-[#646761]">{copy.hero.description}</p>
+          <div className="mt-5 flex max-w-[900px] flex-wrap items-end justify-between gap-7">
+            <p className="max-w-[560px] text-[16px] leading-7 text-[#646761]">{copy.hero.description}</p>
             <div className="flex flex-wrap gap-2.5">
               <SmartDownload label={copy.hero.primary} macLabel={copy.hero.macPrimary} className="rounded-full bg-[#17191d] px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-[#353734]" />
               <Link href={demoHref} className="rounded-full border border-[#c9cac4] px-5 py-3 text-sm font-medium text-[#17191d] transition-colors hover:bg-white">
@@ -28,23 +29,30 @@ export function HomePage({ lang }: { lang: Lang }) {
               </Link>
             </div>
           </div>
+          <div className="mt-10"><LiveQuotaDemo lang={lang} /></div>
         </LandingContainer>
       </section>
-      <LiveDemoSection lang={lang} />
       <ProviderMarquee lang={lang} />
       <FeatureGrid lang={lang} />
       <HarnessGrid lang={lang} />
-      <LandingSection>
+      <LandingSection id="demo" className="py-16 lg:py-20">
         <LandingContainer>
-          <LandingEyebrow>03 / Product</LandingEyebrow>
-          <h2 className="mt-3 max-w-[700px] font-display text-4xl font-semibold tracking-[-.045em] text-[#17191d] sm:text-5xl">
-            {lang === "zh" ? "不是一张总览图，而是一套持续更新的读数。" : "Not a screenshot. A reading that keeps changing."}
-          </h2>
-          <p className="mt-4 max-w-[560px] text-[16px] leading-7 text-[#646761]">
-            {lang === "zh" ? "额度、账户池、模型花费和路由状态来自同一套 Pane 产品界面。打开完整 Demo，直接操作真实前端。" : "Quotas, account pools, model spend and routing activity come from the same Pane product surface. Open the full demo and interact with the real front end."}
-          </p>
-          <div className="mt-10 overflow-hidden rounded-2xl border border-[#d8d8d2] bg-[#ecece8] p-2 sm:p-4">
-            <iframe className="h-[680px] w-full rounded-xl border border-[#d1d2cc] bg-[#f7f7f5]" src={`/pane-demo/index.html?theme=light&lang=${lang}`} title={lang === "zh" ? "Pane 完整产品演示" : "Pane full product demo"} loading="lazy" />
+          <div className="grid items-start gap-10 lg:grid-cols-[minmax(0,1fr)_460px] lg:gap-16">
+            <div>
+              <LandingEyebrow>04 / Live front end</LandingEyebrow>
+              <h2 className="mt-3 max-w-[620px] font-display text-4xl font-semibold tracking-[-.045em] text-[#17191d] sm:text-5xl">
+                {lang === "zh" ? "这不是截图，是真正会响应的 Pane。" : "Not a screenshot. The real Pane front end."}
+              </h2>
+              <p className="mt-4 max-w-[560px] text-[16px] leading-7 text-[#646761]">
+                {lang === "zh" ? "直接操作真实前端：切换标签、周期、账号、设置和外观。数据为固定样本，不会连接你的账号。" : "Open tabs, periods, accounts, settings and themes in the real front end. It runs on fixed sample data and never connects to your accounts."}
+              </p>
+              <Link href={demoHref} className="mt-6 inline-flex items-center gap-2 text-sm font-medium text-[#17191d] underline decoration-[#b7b9b2] underline-offset-4 hover:decoration-[#17191d]">
+                {lang === "zh" ? "打开完整页面" : "Open the full demo"} ↗
+              </Link>
+            </div>
+            <div className="overflow-hidden rounded-2xl border border-[#d5d6d0] bg-[#111214] p-2 shadow-[0_20px_50px_rgb(0_0_0_/_0.12)]">
+              <PaneDemoFrame lang={lang} theme="dark" title={lang === "zh" ? "Pane 真实前端演示" : "Pane live front end demo"} className="h-[640px] w-full rounded-xl border-0 bg-[#111214]" />
+            </div>
           </div>
         </LandingContainer>
       </LandingSection>

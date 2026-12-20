@@ -88,7 +88,7 @@ export const messages = {
       ],
     },
     trust: {
-      folio: "04 / Local-first",
+      folio: "05 / Local-first",
       title: "Your data stays on your computer.",
       description: "No Pane backend, no account, no telemetry. Pane reads what is already on your machine and writes one local snapshot.",
       cards: [
@@ -113,7 +113,7 @@ export const messages = {
       privacyLink: "Read the privacy note",
     },
     download: {
-      folio: "05 / Download",
+      folio: "06 / Download",
       title: "Install it. Press Alt + 2.",
       titleShort: "Install it.",
       description: "Pane is free and open source. Pick the installer for your system.",
@@ -133,7 +133,7 @@ export const messages = {
       wingetReview: "WinGet package under review",
     },
     faq: {
-      folio: "06 / FAQ",
+      folio: "08 / FAQ",
       title: "Before you install",
       description: "The short answers about Pane, its data and local credentials.",
       items: [
@@ -265,7 +265,7 @@ export const messages = {
       ],
     },
     trust: {
-      folio: "04 / 本地优先",
+      folio: "05 / 本地优先",
       title: "数据只留在本机。",
       description: "没有 Pane 后端、没有账号、没有遥测。Pane 只读取本机已有的东西，写出一份本地快照。",
       cards: [
@@ -290,7 +290,7 @@ export const messages = {
       privacyLink: "阅读隐私说明",
     },
     download: {
-      folio: "05 / 下载",
+      folio: "06 / 下载",
       title: "装好，按 Alt + 2。",
       titleShort: "装好，就能用。",
       description: "Pane 免费开源，按你的系统选择安装包。",
@@ -310,7 +310,7 @@ export const messages = {
       wingetReview: "WinGet 新包审核进度",
     },
     faq: {
-      folio: "06 / 问答",
+      folio: "08 / 问答",
       title: "安装前想知道的",
       description: "关于 Pane、数据与本机凭据的简短回答。",
       items: [

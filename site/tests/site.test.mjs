@@ -28,14 +28,14 @@ test("static export: pages, languages and assets", () => {
   assert.match(en, /<html lang="en"/);
   assert.match(en, /Your AI usage\./);
   assert.match(en, /One panel\./);
-  assert.match(en, /01 \/ Live product/);
+  assert.match(en, /Interactive sample/);
   assert.doesNotMatch(en, /Design Mode|designmode\.app/);
 
   const zh = readFileSync(p("zh/index.html"), "utf8");
   assert.match(zh, /<html lang="zh-CN"/);
   assert.match(zh, /你的 AI 用量，/);
   assert.match(zh, /一屏看清。/);
-  assert.match(zh, /你的用量，正在变化/);
+  assert.match(zh, /交互示例/);
   assert.ok(existsSync(p("img/pane-optical-glass.webp")), "landing artwork is exported");
 
   for (const page of ["demo", "privacy", "terms", "zh/demo", "zh/privacy", "zh/terms"]) {
@@ -108,7 +108,7 @@ test("design: each home section opens with a folio, heading and description", ()
       assert.match(head, /<p[^>]*>/, `#${id} must carry a short description`);
     }
 
-    assert.match(html, /live product reading|动态产品读数/, `${page} names the live product surface`);
+    assert.match(html, /Interactive sample|示例数据/, `${page} names the live product surface`);
     assert.doesNotMatch(html, /lorem ipsum/i, `${page} has no placeholder copy`);
   }
 });
