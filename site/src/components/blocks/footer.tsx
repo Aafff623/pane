@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import styles from "./footer.module.css";
+import { InteractiveFooter } from "./interactive-footer";
 
 import { langFromPath, messages } from "@/components/i18n";
 
@@ -60,6 +61,7 @@ export function Footer() {
           <p>{copy.disclaimer}</p>
           <p>{copy.copyright}</p>
         </div>
+        <InteractiveFooter lang={lang} />
       </div>
     </footer>
   );
