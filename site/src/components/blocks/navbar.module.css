@@ -55,7 +55,7 @@
 .brandName {
   font-family: var(--font-display);
   font-size: 1.04rem;
-  font-weight: 650;
+  font-weight: 400;
   letter-spacing: -0.03em;
 }
 
@@ -85,8 +85,8 @@
   padding: 6px 10px;
   border-radius: 999px;
   color: var(--foreground);
-  font-size: 0.8125rem;
-  font-weight: 500;
+  font-size: 0.875rem;
+  font-weight: 400;
   text-decoration: none;
   white-space: nowrap;
   transition:
@@ -133,8 +133,8 @@
   border-radius: 999px;
   background: var(--primary);
   color: var(--primary-foreground);
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-size: 0.875rem;
+  font-weight: 400;
   box-shadow: none;
 }
 
@@ -230,7 +230,7 @@
   color: var(--foreground);
   font-family: var(--font-display);
   font-size: 1.5rem;
-  font-weight: 650;
+  font-weight: 400;
   letter-spacing: -0.025em;
   text-decoration: none;
 }

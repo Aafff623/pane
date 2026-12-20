@@ -79,7 +79,7 @@ export function SmartDownload({ label, macLabel, className }: Props) {
       {...(target.external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
       data-slot="button"
       className={cn(
-        "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-[15px] leading-6 font-semibold transition-[background-color,color,box-shadow,transform] duration-200 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none [&_svg]:size-[18px] [&_svg]:shrink-0",
+        "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-[15px] leading-6 font-normal transition-[background-color,color,box-shadow,transform] duration-200 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background focus-visible:outline-none [&_svg]:size-[18px] [&_svg]:shrink-0",
         className,
       )}
     >

@@ -165,7 +165,7 @@ const VISUALS: Record<string, () => React.ReactNode> = { quota: QuotaVisual, spe
 export function ProviderMarquee({ lang }: { lang: Lang }) {
   const copy = COPY[lang];
   return (
-    <section id="sources" className={styles.sourcesSection} aria-labelledby="sources-title">
+    <section id="sources" className={`${styles.sourcesSection} ${refinements.marketing}`} aria-labelledby="sources-title">
       <div className={styles.sourcesHead}>
         <p className={styles.eyebrow}>{copy.sourcesEyebrow}</p>
         <h2 id="sources-title">{copy.sourcesTitle}</h2>
@@ -189,7 +189,7 @@ export function FeatureGrid({ lang }: { lang: Lang }) {
   const copy = COPY[lang];
   const items = FEATURES[lang];
   return (
-    <section className={styles.featureSection} id="features" aria-labelledby="features-title">
+    <section className={`${styles.featureSection} ${refinements.marketing}`} id="features" aria-labelledby="features-title">
       <div className={styles.sectionHead}><p className={styles.eyebrow}>{copy.featuresEyebrow}</p><h2 id="features-title">{copy.featuresTitle}</h2><p>{copy.featuresBody}</p></div>
       <div className={styles.featureGrid}>
         {items.map((item, index) => {
@@ -207,7 +207,7 @@ const AGENT_LOGOS = ["claude", "codex", "cursor", "copilot", "opencode", "antigr
 export function HarnessGrid({ lang }: { lang: Lang }) {
   const copy = COPY[lang];
   return (
-    <section id="harnesses" className={styles.harnessSection} aria-labelledby="harness-title">
+    <section id="harnesses" className={`${styles.harnessSection} ${refinements.marketing}`} aria-labelledby="harness-title">
       <div className={styles.sectionHead}><p className={styles.eyebrow}>{copy.agentsEyebrow}</p><h2 id="harness-title">{copy.agentsTitle}</h2><p>{copy.agentsBody}</p></div>
       <ul className={`${styles.harnessGrid} ${refinements.harnessGrid}`}>
         {AGENTS.map((name, index) => <li key={name}><img src={`/logos/providers/${AGENT_LOGOS[index]}.svg`} alt="" width={24} height={24} /><span>{name}</span><small>{index < 4 ? "route aware" : "supported"}</small></li>)}
@@ -236,7 +236,7 @@ export function UpdatesSection({ lang }: { lang: Lang }) {
   const rows = UPDATES[lang];
   const latest = rows[0];
   return (
-    <section className={`${styles.updatesSection} ${refinements.updatesSection}`} id="updates" aria-labelledby="updates-title">
+    <section className={`${styles.updatesSection} ${refinements.updatesSection} ${refinements.marketing}`} id="updates" aria-labelledby="updates-title">
       <div className={refinements.updatesLayout}>
         <div className={refinements.updatesIntro}>
           <p className={styles.eyebrow}>{copy.updatesEyebrow}</p>
@@ -263,9 +263,9 @@ export function UpdatesSection({ lang }: { lang: Lang }) {
 export function CtaBand({ lang }: { lang: Lang }) {
   const copy = COPY[lang];
   return (
-    <section className={styles.ctaBand}>
+    <section className={`${styles.ctaBand} ${refinements.marketing} ${refinements.ctaBand}`}>
       <div><p className={styles.eyebrow}>09 / Install</p><h2>{copy.ctaTitle}</h2><p>{copy.ctaBody}</p></div>
-      <div className={styles.ctaActions}><SmartDownload label={lang === "zh" ? "下载 Windows 版" : "Download for Windows"} macLabel={lang === "zh" ? "下载 macOS 版（Beta）" : "Download for macOS (Beta)"} className={styles.primaryButton} /><Link href={lang === "zh" ? "/zh/demo/" : "/demo/"} className={styles.secondaryButton}>{lang === "zh" ? "打开真实 Demo" : "Open live demo"}</Link></div>
+      <div className={`${styles.ctaActions} ${refinements.ctaActions}`}><SmartDownload label={lang === "zh" ? "下载 Windows 版" : "Download for Windows"} macLabel={lang === "zh" ? "下载 macOS 版（Beta）" : "Download for macOS (Beta)"} className={`${styles.primaryButton} ${refinements.ctaPrimary}`} /><Link href={lang === "zh" ? "/zh/demo/" : "/demo/"} className={`${styles.secondaryButton} ${refinements.ctaSecondary}`}>{lang === "zh" ? "打开真实 Demo" : "Open live demo"}</Link></div>
     </section>
   );
 }

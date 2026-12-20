@@ -42,7 +42,7 @@
   background: var(--primary);
   color: var(--primary-foreground);
   font-size: 0.9375rem;
-  font-weight: 600;
+  font-weight: 400;
   box-shadow: none;
 }
 
@@ -61,7 +61,7 @@
   gap: 6px;
   color: var(--foreground);
   font-size: 0.9375rem;
-  font-weight: 550;
+  font-weight: 400;
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--foreground) 34%, transparent);
   text-underline-offset: 5px;
@@ -93,7 +93,7 @@
 
 .meta b {
   color: var(--foreground);
-  font-weight: 600;
+  font-weight: 400;
 }
 
 .meta a {
@@ -132,7 +132,7 @@
   color: var(--foreground);
   font-family: var(--font-mono);
   font-size: 1.85rem;
-  font-weight: 600;
+  font-weight: 400;
   line-height: 1;
   box-shadow: 0 5px 0 color-mix(in srgb, var(--foreground) 74%, var(--card));
   transition:
@@ -181,7 +181,7 @@
   color: var(--foreground);
   font-family: var(--font-display);
   font-size: 0.9875rem;
-  font-weight: 600;
+  font-weight: 400;
   letter-spacing: -0.01em;
 }
 

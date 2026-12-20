@@ -23,7 +23,7 @@
   color: var(--band-foreground);
   font-family: var(--font-display);
   font-size: clamp(2rem, 3.6vw, 3.05rem);
-  font-weight: 700;
+  font-weight: 400;
   line-height: 1.08;
   letter-spacing: -0.035em;
   text-wrap: balance;
@@ -70,7 +70,7 @@
   color: var(--band-foreground);
   font-family: var(--font-display);
   font-size: 0.9375rem;
-  font-weight: 650;
+  font-weight: 400;
   letter-spacing: -0.01em;
   line-height: 1.4;
 }
@@ -151,7 +151,7 @@
   color: var(--signal);
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -189,7 +189,7 @@
   color: var(--band-foreground);
   font-family: var(--font-display);
   font-size: clamp(1.5rem, 2.4vw, 1.9rem);
-  font-weight: 650;
+  font-weight: 400;
   line-height: 1.1;
   letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
@@ -210,7 +210,7 @@
 
 .note a {
   color: var(--band-foreground);
-  font-weight: 550;
+  font-weight: 400;
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, var(--band-foreground) 40%, transparent);
   text-underline-offset: 4px;
