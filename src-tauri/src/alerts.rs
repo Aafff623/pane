@@ -9,7 +9,7 @@
 //! when a new reset period begins. State is in-memory by design — matching
 //! the Mac's "already-bad at launch won't alert" behavior.
 
-use crate::providers::Snapshot;
+use crate::providers::{Metric, Snapshot};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -77,6 +77,16 @@ fn verdict(used: f64, resets_at: Option<i64>, period_ms: Option<i64>) -> (Verdic
     }
 }
 
+/// A progress row at (or beyond) its cap whose reset has not passed. An old
+/// 100% row from a window that already rolled over is not blocking.
+fn exhausted(metric: &Metric, now: i64) -> bool {
+    metric.kind == "progress"
+        && metric
+            .used_percent
+            .is_some_and(|used| 100.0 - used.clamp(0.0, 100.0) < 0.5)
+        && !metric.resets_at.is_some_and(|at| at <= now)
+}
+
 /// A reset time that moved by more than ten minutes means a new period
 /// (small drifts happen because some providers report "seconds from now").
 fn period_changed(old: Option<i64>, new: Option<i64>) -> bool {
@@ -134,13 +144,23 @@ pub fn evaluate(snapshots: &[Snapshot], cfg: &Value) -> Vec<Alert> {
             // exactly the case the alert exists for.
             const FIVE_HOUR_MIN: i64 = 4 * 3_600_000;
             const FIVE_HOUR_MAX: i64 = 6 * 3_600_000;
-            let reset_soon_now = match (metric.resets_at, metric.period_ms) {
+            let now = chrono::Utc::now().timestamp_millis();
+            let reset_soon_window = match (metric.resets_at, metric.period_ms) {
                 (Some(resets_at), Some(period)) if (FIVE_HOUR_MIN..=FIVE_HOUR_MAX).contains(&period) => {
-                    let remain = resets_at - chrono::Utc::now().timestamp_millis();
+                    let remain = resets_at - now;
                     remain > 0 && remain <= 60 * 60_000
                 }
                 _ => false,
             };
+            // Another row on the same account already exhausted means this
+            // window's reset will not restore access (e.g. Codex Weekly at
+            // 100% while Session rolls over) — announcing "quota refreshes
+            // then" would be misleading.
+            let blocked = snapshot
+                .metrics
+                .iter()
+                .any(|other| other.label != metric.label && exhausted(other, now));
+            let reset_soon_now = reset_soon_window && !blocked;
             let reset_soon_announce = want_reset_soon && reset_soon_now && !entry.reset_soon;
 
             let baseline = !entry.seen;
@@ -288,6 +308,41 @@ mod tests {
     #[test]
     fn reset_soon_silent_far_from_reset() {
         assert!(evaluate(&[snap_5h("t-rs-far", 2 * 3_600_000)], &reset_soon_cfg()).is_empty());
+    }
+
+    #[test]
+    fn reset_soon_suppressed_when_weekly_exhausted() {
+        // Issue #111: Weekly at 100% blocks access, so Session's upcoming
+        // reset must not promise that quota refreshes then.
+        let now = chrono::Utc::now().timestamp_millis();
+        let weekly = Metric::progress("Weekly", 100.0, None)
+            .with_reset(Some(now + 4 * 86_400_000), Some(7 * 86_400_000));
+        let session = Metric::progress("Session", 57.0, None)
+            .with_reset(Some(now + 50 * 60_000), Some(FIVE_H));
+        let snap = Snapshot::ok("t-rs-weekly-block", "Test", None, vec![session, weekly]);
+        assert!(evaluate(&[snap], &reset_soon_cfg()).is_empty());
+    }
+
+    #[test]
+    fn reset_soon_fires_when_other_quota_not_exhausted() {
+        let now = chrono::Utc::now().timestamp_millis();
+        let weekly = Metric::progress("Weekly", 40.0, None)
+            .with_reset(Some(now + 4 * 86_400_000), Some(7 * 86_400_000));
+        let session = Metric::progress("Session", 57.0, None)
+            .with_reset(Some(now + 50 * 60_000), Some(FIVE_H));
+        let snap = Snapshot::ok("t-rs-weekly-ok", "Test", None, vec![session, weekly]);
+        assert_eq!(evaluate(&[snap], &reset_soon_cfg()).len(), 1);
+    }
+
+    #[test]
+    fn expired_exhausted_window_does_not_suppress_reset_soon() {
+        let now = chrono::Utc::now().timestamp_millis();
+        let weekly = Metric::progress("Weekly", 100.0, None)
+            .with_reset(Some(now - 60_000), Some(7 * 86_400_000));
+        let session = Metric::progress("Session", 57.0, None)
+            .with_reset(Some(now + 50 * 60_000), Some(FIVE_H));
+        let snap = Snapshot::ok("t-rs-weekly-expired", "Test", None, vec![session, weekly]);
+        assert_eq!(evaluate(&[snap], &reset_soon_cfg()).len(), 1);
     }
 
     #[test]
