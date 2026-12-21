@@ -143,6 +143,16 @@ fn get_config() -> Value {
     cfg
 }
 
+/// Fresh-install hidden provider families, so "restore default settings"
+/// matches a brand-new config instead of enabling every niche provider.
+#[tauri::command]
+fn default_disabled_families() -> Vec<String> {
+    provider_catalog::default_disabled_families()
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
 /// Every key config.json may hold — the same set config_with_defaults seeds.
 /// set_config drops anything else so a compromised frontend can't stash
 /// arbitrary data in the config file.
@@ -4125,6 +4135,14 @@ fn remove_usage_history(card_id: String) {
     usage_history::remove_card_history(&card_id);
 }
 
+/// Deletes recorded usage history for a provider family and every account
+/// card under it (`family@<fingerprint>`) when the provider is deleted
+/// without keeping usage.
+#[tauri::command]
+fn remove_family_usage_history(family: String) {
+    usage_history::remove_family_history(&family);
+}
+
 /// A restored account becomes the family's default when the active list is
 /// empty; from the next fetch it publishes under the bare family id, so the
 /// history kept under its stable card id must move there too.
@@ -5253,6 +5271,7 @@ pub fn run() {
             account_archive,
             account_restore,
             remove_usage_history,
+            remove_family_usage_history,
             archived_accounts,
             account_rename,
             account_set_default,
@@ -5297,6 +5316,7 @@ pub fn run() {
             login_commands::zed_login_cancel,
             login_commands::oauth_logout,
             get_config,
+            default_disabled_families,
             fetch_modeldial_quota,
             fetch_modeldial_radar,
             read_magpie_routing,

@@ -258,6 +258,7 @@ interface ProviderSpend {
   pricing_mode?: "display" | "auto" | "calculate" | "unknown";
   cc_sourced_days?: SpendWindowDays;
   likely_undercount_days?: SpendWindowDays;
+  estimated_days?: SpendWindowDays;
 }
 
 /// Day counts per spend view, so a marker never quotes a wider range than
@@ -1288,6 +1289,53 @@ function foldRows<T extends { id: string }>(
   return [...out.values()];
 }
 
+/// Day counts are distinct calendar days per spend view, so folding two
+/// ledgers of the same product keeps the per-view maximum instead of adding
+/// overlapping days twice or dropping the second row's provenance.
+function mergeSpendWindowDays(a?: SpendWindowDays, b?: SpendWindowDays): SpendWindowDays | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return {
+    today: Math.max(a.today, b.today),
+    yesterday: Math.max(a.yesterday, b.yesterday),
+    d7: Math.max(a.d7, b.d7),
+    d30: Math.max(a.d30, b.d30),
+    all: Math.max(a.all, b.all),
+  };
+}
+
+function mergeBillingMode(
+  a?: ProviderSpend["billing_mode"],
+  b?: ProviderSpend["billing_mode"],
+): ProviderSpend["billing_mode"] {
+  if (!a) return b;
+  if (!b) return a;
+  if (a === b) return a;
+  if (a === "unknown") return b;
+  if (b === "unknown") return a;
+  const rank = { subscription: 4, api: 3, local: 2, payg: 1, unknown: 0 };
+  return rank[a] >= rank[b] ? a : b;
+}
+
+function mergePricingMode(
+  a?: ProviderSpend["pricing_mode"],
+  b?: ProviderSpend["pricing_mode"],
+): ProviderSpend["pricing_mode"] {
+  if (!a) return b;
+  if (!b) return a;
+  if (a === b) return a;
+  if (a === "auto") return b;
+  if (b === "auto") return a;
+  const rank = { display: 3, calculate: 2, unknown: 1, auto: 0 };
+  return rank[a] >= rank[b] ? a : b;
+}
+
+function mergeEstimatedDays(a?: number, b?: number): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return Math.max(a, b);
+}
+
 function normalizeProviderSpend(list: ProviderSpend[]): ProviderSpend[] {
   return foldRows(
     list,
@@ -1301,6 +1349,12 @@ function normalizeProviderSpend(list: ProviderSpend[]): ProviderSpend[] {
       trend_cost: a.trend_cost.map((v, i) => v + (b.trend_cost[i] ?? 0)),
       unpriced: a.unpriced + b.unpriced,
       unpriced_models: [...new Set([...a.unpriced_models, ...b.unpriced_models])],
+      estimated: Boolean(a.estimated || b.estimated),
+      billing_mode: mergeBillingMode(a.billing_mode, b.billing_mode),
+      pricing_mode: mergePricingMode(a.pricing_mode, b.pricing_mode),
+      cc_sourced_days: mergeSpendWindowDays(a.cc_sourced_days, b.cc_sourced_days),
+      likely_undercount_days: mergeSpendWindowDays(a.likely_undercount_days, b.likely_undercount_days),
+      estimated_days: mergeSpendWindowDays(a.estimated_days, b.estimated_days),
     }),
     (row, id) => ({ ...row, id, name: spendProductName(id, row.name) }),
   );
@@ -1316,6 +1370,7 @@ function normalizeHistory(rows: HistorySpend[]): HistorySpend[] {
       tokens: a.tokens + b.tokens,
       active_days: Math.max(a.active_days, b.active_days),
       models: mergeModelSpends(a.models, b.models),
+      estimated_days: mergeEstimatedDays(a.estimated_days, b.estimated_days),
     }),
     (row, id) => ({ ...row, id }),
   );
@@ -1495,10 +1550,25 @@ const fmtCredits = (v: number): string => Math.round(v).toLocaleString(localeTag
 /// has one, else the credits ledger for credits-billed cards (Qoder CN /
 /// Trae CN). API-key and relay cards have no honest per-day quantity
 /// source, so they show no trend row at all.
+/// The bare family ledger/snapshot belongs to the family's default account.
+/// An extra account card may borrow it only when no sibling account snapshot
+/// exists in the same family (or the card itself is the bare family id).
+function familyFallbackAllowed(id: string): boolean {
+  const family = providerFamily(id);
+  return id === family || !lastSnapshots.some((snapshot) => snapshot.id !== id && providerFamily(snapshot.id) === family);
+}
+
 function localSpendFor(id: string): ProviderSpend | undefined {
   return (
     lastSpend.find((sp) => sp.id === id) ??
-    lastSpend.find((sp) => sp.id === providerFamily(id))
+    (familyFallbackAllowed(id) ? lastSpend.find((sp) => sp.id === providerFamily(id)) : undefined)
+  );
+}
+
+function trendSnapshotFor(id: string): Snapshot | undefined {
+  return (
+    lastSnapshots.find((snapshot) => snapshot.id === id) ??
+    (familyFallbackAllowed(id) ? lastSnapshots.find((snapshot) => snapshot.id === providerFamily(id)) : undefined)
   );
 }
 
@@ -2508,6 +2578,12 @@ function setCardNote(cardId: string, note: string): void {
   requestRender();
 }
 
+/// Deleting a provider without keeping usage clears every card of that
+/// family, including extra accounts stored under `family@<fingerprint>`.
+function removeProviderUsageHistory(family: string): Promise<unknown> {
+  return invoke("remove_family_usage_history", { family });
+}
+
 /// Hides a provider card from the dashboard while keeping its credentials and
 /// layout available in Customize for a later re-enable.
 function removeProviderCard(cardId: string): void {
@@ -2646,8 +2722,8 @@ function saveLayout(syncTray = true): void {
 /// thresholds stay independent in the notification settings.
 function usageHeatTone(used: number): "" | "warn" | "low" {
   if (!Number.isFinite(used)) return "";
-  if (used >= 90) return "low";
-  if (used >= 50) return "warn";
+  if (used >= 75) return "low";
+  if (used >= 60) return "warn";
   return "";
 }
 
@@ -2973,9 +3049,7 @@ function renderTrend(source: TrendSource): string {
   // Numeric spend beside the chart: credits from the card's meter when
   // available, tokens from the measured local ledger. WorkBuddy can have
   // both; a card with neither keeps the chart-only row.
-  const snapshot =
-    lastSnapshots.find((s) => s.id === source.id) ??
-    lastSnapshots.find((s) => s.id === providerFamily(source.id));
+  const snapshot = trendSnapshotFor(source.id);
   const snapshotCredit = snapshot?.metrics.find(
     (m) => m.usage?.unit === "credits" && (m.usage.used ?? 0) > 0,
   )?.usage?.used;
@@ -5552,8 +5626,14 @@ function routingSnapshot(account: RoutingAccount): Snapshot | undefined {
   }
   if (label.startsWith("sk-")) {
     const tail = label.includes("…") ? label.split("…").pop()! : label.slice(-4);
-    const entry = (accountsCache.get(provider) ?? []).find((row) => row.maskedKey?.endsWith(tail));
-    return entry ? snapshots.find((snapshot) => snapshot.id === entry.id) : undefined;
+    const accounts = accountsCache.get(provider) ?? [];
+    const index = accounts.findIndex((row) => row.maskedKey?.endsWith(tail));
+    if (index < 0) return undefined;
+    const entry = accounts[index];
+    // Index 0 is the family's default account and publishes under the bare
+    // family id; extra accounts publish under their fingerprint card id.
+    return snapshots.find((snapshot) => snapshot.id === entry.id)
+      ?? (index === 0 ? snapshots.find((snapshot) => snapshot.id === provider) : undefined);
   }
   return undefined;
 }
@@ -5670,6 +5750,21 @@ async function openRoutingAccountLink(key: string, label: string, currentNote: s
   });
   shell.host.append(form);
   shell.focusFirst(select);
+}
+
+/// Days represented by the selected spend window for the daily-equivalent
+/// lightning tier. "All" uses the span of the retained daily ledger instead
+/// of pretending the whole history is a 30-day window.
+function spendWindowDaysForTier(rangeSelected: boolean, range: RangeTab, daily: readonly { day: string }[]): number {
+  if (!rangeSelected) return 1;
+  if (range === "d7") return 7;
+  if (range === "d30") return 30;
+  const days = daily.map((row) => row.day).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day)).sort();
+  if (!days.length) return 1;
+  const first = Date.parse(`${days[0]}T00:00:00Z`);
+  const last = Date.parse(`${days[days.length - 1]}T00:00:00Z`);
+  if (!Number.isFinite(first) || !Number.isFinite(last)) return 1;
+  return Math.max(1, Math.round((last - first) / 86_400_000) + 1);
 }
 
 function renderTotalSpend(): string {
@@ -5868,9 +5963,10 @@ function renderTotalSpend(): string {
     : t("spend.headTokens", { range: t(headRangeKey) }) +
       (estimatedTokens > 0 ? ` · ${t("spend.estimateTotal")}` : "");
   // ⚡ tier by daily-equivalent usage: the built-in ladder is 100M / 250M /
-  // 500M tokens per day; the 7d/30d windows rescale by their day count
-  // (700M/week reads "medium"). config.spendIconTiers overrides the ladder.
-  const windowDays = rangeSelected ? (rangeTab === "d7" ? 7 : 30) : 1;
+  // 500M tokens per day; the 7d/30d windows rescale by their day count, and
+  // "all" uses the retained daily ledger's actual span (700M/week reads
+  // "medium"). config.spendIconTiers overrides the ladder.
+  const windowDays = spendWindowDaysForTier(rangeSelected, rangeTab, lastSpendDaily);
   const tiers = config.spendIconTiers ?? { medium: 100_000_000, high: 250_000_000, max: 500_000_000 };
   const boltTier =
     headTokens >= tiers.max * windowDays ? 3
@@ -6545,6 +6641,9 @@ interface OverviewPoolReading {
   pool: OverviewQuotaPool;
   quota: OverviewQuota;
   maxed: boolean;
+  /// Pool carries core quota metrics rather than an auxiliary allowance
+  /// (e.g. Z.ai Web Searches); only core pools decide "maxed" for the tile.
+  core: boolean;
 }
 
 function extractOverviewPools(snap: Snapshot): OverviewPoolReading[] {
@@ -6552,14 +6651,28 @@ function extractOverviewPools(snap: Snapshot): OverviewPoolReading[] {
   if (!pools || snap.status !== "ok") return [];
   const readings = pools.map((pool) => {
     const metrics = snap.metrics.filter((metric) => pool.metrics.includes(metric.label));
+    const coreMetrics = metrics.filter(isCoreQuotaMetric);
     return {
       pool,
       quota: extractOverviewQuota(snap, metrics),
-      maxed: metrics.some((metric) => metric.kind === "progress" && (metric.used_percent ?? 0) >= MAXED_PCT),
+      maxed: coreMetrics.some((metric) =>
+        metric.kind === "progress" && !isDerivedCeilingDetail(metric.detail)
+        && metric.used_percent !== null && metric.used_percent >= MAXED_PCT),
+      core: coreMetrics.length > 0,
     };
   });
   // An older plan or a cached response may only expose a legacy total.
   return readings.some(({ quota }) => quota.status !== "no_data") ? readings : [];
+}
+
+/// Tile exhaustion uses the same core-only predicate as `isSnapshotMaxed`:
+/// auxiliary pools stay visible in the details but cannot keep a card with
+/// an exhausted core quota in the available section.
+function overviewPoolsMaxed(shown: Snapshot, reported: readonly OverviewPoolReading[]): boolean {
+  const coreReported = reported.filter(({ core }) => core);
+  return coreReported.length
+    ? /out of credit/i.test(shown.plan ?? "") || coreReported.every((pool) => pool.maxed)
+    : isSnapshotMaxed(shown);
 }
 
 function visibleOverviewPools(family: string, readings: OverviewPoolReading[]): OverviewPoolReading[] {
@@ -6649,9 +6762,7 @@ function renderQuotaOverview(): string {
     const readings = extractOverviewPools(shown);
     const pools = visibleOverviewPools(family, readings);
     const reported = readings.filter(({ quota }) => quota.status !== "no_data");
-    const maxed = reported.length
-      ? /out of credit/i.test(shown.plan ?? "") || reported.every((pool) => pool.maxed)
-      : isSnapshotMaxed(shown);
+    const maxed = overviewPoolsMaxed(shown, reported);
     const resetPool = pools.filter(({ quota }) => !quota.notStarted && quota.resetsAt !== null)
       .reduce<OverviewPoolReading | undefined>((next, pool) =>
         !next || (pool.quota.resetsAt ?? Infinity) < (next.quota.resetsAt ?? Infinity) ? pool : next, undefined);
@@ -8613,6 +8724,16 @@ function managedAccountForCard(family: string, cardId: string, accounts: Account
   return accounts.find((entry, index) => entry.id === cardId || (cardId === family && index === 0 && (providerDefinition(family)?.supportsApiKey || isWebSessionFamily(family))));
 }
 
+/// The bare `codex` row is the official CLI's own local login; the backend
+/// refuses to archive it (`account_archive` in lib.rs).
+function canArchiveAccount(cardId: string | undefined): cardId is string {
+  return !!cardId && cardId !== "codex";
+}
+
+function archiveTargetFor(shownAccount: AccountEntry | undefined): AccountEntry | undefined {
+  return shownAccount && canArchiveAccount(shownAccount.id) ? shownAccount : undefined;
+}
+
 function refreshCardQuota(id: string, btn?: HTMLElement): void {
   if (btn?.classList.contains("spinning")) return;
   if (!refreshState.requestCard(id)) return;
@@ -8712,7 +8833,7 @@ function openGroupMenu(
   const shownAccount = contextAccount
     ? familyAccounts.find((entry) => entry.id === contextAccount)
     : managedAccountForCard(family, shownId, familyAccounts);
-  const archiveAccountId = shownAccount?.id;
+  const archiveAccountId = archiveTargetFor(shownAccount)?.id;
   const archiveAccountLabel = archiveAccountId ? labelForAccount(archiveAccountId, familyAccounts, name) : "";
   const serviceDisabled = isCardDisabled(family);
   const menuButton = (action: string, title: string, icon: UiIconName, submenu = false, danger = false) =>
@@ -8884,7 +9005,7 @@ function openGroupMenu(
         checkboxDefault: true,
       }).then(async (res) => {
         if (!res.ok) return;
-        if (!res.checked) await invoke("remove_usage_history", { cardId: family }).catch(() => {});
+        if (!res.checked) await removeProviderUsageHistory(family).catch(() => {});
         removeProviderCard(family);
       });
     }
@@ -12764,7 +12885,7 @@ async function archiveAccountById(family: string, cardId: string, label: string)
 
 async function doAccountArchive(family: string, index: number): Promise<void> {
   const entry = accountsCache.get(family)?.[index];
-  if (!entry?.id) return;
+  if (!entry?.id || !canArchiveAccount(entry.id)) return;
   try {
     if (await archiveAccountById(family, entry.id, entry.label || t("customize.acctDefaultName", { n: index + 1 }))) {
       document.querySelector("#status")!.textContent = t("customize.acctArchived");
@@ -13504,7 +13625,7 @@ function renderAccountConfig(id: string): string {
       </div>
       <div class="form-actions">
         <button class="mini-btn" data-needs-setup="${escapeHtml(id)}">${escapeHtml(t("card.needsSetupAction"))}</button><button class="mini-btn" data-acct-note-save="${escapeHtml(id)}">${escapeHtml(t("settings.save"))}</button>
-        <button class="mini-btn" data-acct-archive="${escapeHtml(fam)}|${index}" title="${escapeHtml(t("customize.acctArchive"))}">${escapeHtml(t("customize.acctArchive"))}</button>
+        ${canArchiveAccount(id) ? `<button class="mini-btn" data-acct-archive="${escapeHtml(fam)}|${index}" title="${escapeHtml(t("customize.acctArchive"))}">${escapeHtml(t("customize.acctArchive"))}</button>` : ""}
         <button class="mini-btn danger" data-acct-del="${escapeHtml(fam)}|${index}" title="${escapeHtml(t("customize.acctDelete"))}">${escapeHtml(t("customize.acctDelete"))}</button>
       </div>
     </div>`;
@@ -15270,7 +15391,7 @@ async function handleCustomizeClick(target: HTMLElement): Promise<boolean> {
     }).then(async (res) => {
       if (!res.ok) return;
       if (!res.checked) {
-        await invoke("remove_usage_history", { cardId: id }).catch(() => {});
+        await removeProviderUsageHistory(id).catch(() => {});
       }
       removeProviderCard(id);
     });
@@ -19095,7 +19216,7 @@ function settingsAccountRow(family: string, entry: AccountEntry): HTMLElement {
       menu.push({ label: t("card.needsSetupAction"), icon: "question", run: () => openAccountDialog(family, entry.id) });
     }
     if (!keyable) menu.push({ label: t("settings.acctRename"), icon: "pencil", run: rename });
-    menu.push({
+    if (canArchiveAccount(entry.id)) menu.push({
       label: t("customize.acctArchive"),
       icon: "archive",
       run: () => {
@@ -20029,6 +20150,90 @@ async function initSettings(): Promise<void> {
 
 }
 
+/// The preference values a fresh install starts with. API keys are stored
+/// outside config; lastSeenVersion and welcomeDismissed intentionally survive
+/// so What's-new does not pop again.
+function resetPreferencePatch(defaultDisabled: readonly string[], fixedWake: boolean): Partial<Config> {
+  return {
+    refreshMinutes: 5,
+    disabled: [...defaultDisabled],
+    pinned: null,
+    trayProviders: [],
+    notifyAlmostOut: true,
+    notifyCuttingClose: true,
+    notifyWillRunOut: true,
+    notifyResetSoon: true,
+    spendTab: "today",
+    overviewTab: "5h",
+    overviewCategory: "coding",
+    overviewStyle: "bars",
+    categoryOverrides: {},
+    spendMetric: "cost",
+    spendGrouping: "tool",
+    spendShowAll: false,
+    meterMode: "used",
+    showTrend: true,
+    resetExact: false,
+    timeFormat: "auto",
+    routingAccountNotes: {},
+    routingAccountLinks: {},
+    layout: null,
+    appearance: "dark",
+    colorPalette: "default",
+    density: "compact",
+    highContrast: false,
+    accentColor: "",
+    sidebarMode: "auto",
+    uiFont: "",
+    uiFontCjk: "",
+    uiFontPromptVersion: "",
+    configNoticeVersion: "",
+    glassEffects: true,
+    ...(fixedWake ? {} : { shortcut: "" }),
+    categoryShortcut: "Shift+1",
+    localShortcuts: {},
+    shortcutBindings: {},
+    shortcutBindingsMigrated: true,
+    proxy: { enabled: false, url: "" },
+    showTotalSpend: true,
+    wslMode: "off",
+    tourSeen: false,
+    tourPending: false,
+    onboardingSeen: false,
+    onboardingDismissed: false,
+    reduceAnimations: false,
+    jumpAnimation: "smooth",
+    hideUsageWhileSharing: false,
+    locale: "auto",
+    windowForm: "floating",
+    windowResizeEnabled: true,
+    popoverSize: null,
+    windowScale: 1,
+    windowScaleVersion: 2,
+    uiTextSize: "small",
+    codeFont: "",
+    codeFontWeight: "400",
+    colorblindMode: false,
+    silentStart: false,
+    hideUnconfigured: true,
+    setupPicked: false,
+    setupPickedVersion: "",
+    startupAnimation: true,
+    lastStartupBootId: null,
+    overviewExpanded: [],
+    spendIconTiers: null,
+    overviewCatFull: false,
+    mainScrollTop: 0,
+    updateCheckHours: 4,
+    removedProviders: [],
+    panelIntent: null,
+    popoverPin: false,
+    popoverLock: true,
+    popoverPos: null,
+    lastView: { kind: "main", id: null },
+  };
+}
+
 /// Restore every preference to the same defaults a fresh install gets.
 /// API keys, lastSeenVersion, and welcomeDismissed stay (keys are not
 /// "settings"; What's-new shouldn't pop again).
@@ -20052,48 +20257,15 @@ async function resetAllSettings(): Promise<void> {
       // Invalid leftover shortcut shouldn't block the rest of the reset.
     }
   }
-  await patchConfig({
-    refreshMinutes: 5,
-    disabled: [],
-    pinned: null,
-    trayProviders: [],
-    notifyAlmostOut: true,
-    notifyCuttingClose: true,
-    notifyWillRunOut: true,
-    notifyResetSoon: true,
-    spendTab: "today",
-    overviewTab: "5h",
-      overviewStyle: "bars",
-    categoryOverrides: {},
-    spendMetric: "cost",
-    spendGrouping: "tool",
-    spendShowAll: false,
-    meterMode: "used",
-    showTrend: true,
-    resetExact: false,
-    timeFormat: "auto",
-    layout: null,
-    appearance: "dark",
-    colorPalette: "default",
-    density: "compact",
-    glassEffects: true,
-    ...(fixedWakeShortcut ? {} : { shortcut: "" }),
-    categoryShortcut: "Shift+1",
-    localShortcuts: {},
-    shortcutBindings: {},
-    shortcutBindingsMigrated: true,
-    proxy: { enabled: false, url: "" },
-    showTotalSpend: true,
-    reduceAnimations: false,
-    jumpAnimation: "smooth",
-    hideUsageWhileSharing: false,
-    locale: "auto",
-    windowForm: "floating",
-    silentStart: false,
-    hideUnconfigured: true,
-    setupPicked: false,
-    updateCheckHours: 4,
-  }).catch(() => {});
+  let defaultDisabled: string[];
+  try {
+    defaultDisabled = await invoke<string[]>("default_disabled_families");
+  } catch {
+    // Never wipe the disabled list if the canonical fresh-install list
+    // cannot be read.
+    defaultDisabled = config.disabled;
+  }
+  await patchConfig(resetPreferencePatch(defaultDisabled, Boolean(fixedWakeShortcut))).catch(() => {});
   spendTab = "today";
   rangeSelected = false;
   rangeTab = "d30";
@@ -23566,7 +23738,7 @@ function openAuthRowMenu(family: string, index: number, anchor: HTMLElement): vo
     <div class="group-menu-title">${escapeHtml(name)}</div>
     <button class="group-menu-item" type="button" role="menuitem" data-auth-menu-rename="${escapeHtml(family)}|${escapeHtml(acct.id)}"><span class="group-menu-check">${uiIcon("pencil")}</span>${escapeHtml(t("auth.note"))}</button>
     <div class="group-menu-sep"></div>
-    <button class="group-menu-item" type="button" role="menuitem" data-auth-menu-archive="${escapeHtml(family)}|${index}"><span class="group-menu-check">${uiIcon("archive")}</span>${escapeHtml(t("customize.acctArchive"))}</button>
+    ${canArchiveAccount(acct.id) ? `<button class="group-menu-item" type="button" role="menuitem" data-auth-menu-archive="${escapeHtml(family)}|${index}"><span class="group-menu-check">${uiIcon("archive")}</span>${escapeHtml(t("customize.acctArchive"))}</button>` : ""}
     <button class="group-menu-item danger" type="button" role="menuitem" data-auth-menu-remove="${escapeHtml(family)}|${index}"><span class="group-menu-check">${uiIcon("trash")}</span>${escapeHtml(t("auth.remove"))}</button>
   </div>`;
   const close = shell.close;

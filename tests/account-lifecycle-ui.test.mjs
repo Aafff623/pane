@@ -440,7 +440,7 @@ function overviewFixture(family, snapshots, accounts, providers = {}, realQuota 
     'overviewSnapshots', 'pickOverviewShown', 'resolveDisplayedAccount', 'isBareHintCard',
     'isParallelAccountFamily', 'isFoldableHintCard', 'overviewAccountSnapshots', 'overviewSectionHtml',
     'overviewHoverTip', 'renderQuotaOverview', 'nearestResetSeconds', 'metricNotStarted',
-    'visibleOverviewPools',
+    'visibleOverviewPools', 'overviewPoolsMaxed',
     ...(realQuota ? ['extractOverviewPools', 'extractOverviewQuota', 'metricWindow'] : []),
   ], {
     config, lastSnapshots: snapshots, NOTE_MAX_CODE_POINTS: 48, MAXED_PCT: 99.5,
