@@ -720,25 +720,7 @@ async fn poll(prior: Option<Cursor>) -> Result<Read, Read> {
     let catalog_at = prior.as_ref().map_or(0, |cursor| cursor.catalog_at);
     let refresh_catalog = reset || !(0..30).contains(&(now.saturating_sub(catalog_at)));
     let groups = if refresh_catalog {
-        Some(
-            get::<Models>(location.port, "/v1/models")
-                .await
-                .ok()
-                .map(|models| {
-                    models
-                        .data
-                        .into_iter()
-                        .filter_map(|model| {
-                            model.id.strip_prefix("group/")?;
-                            Some(Group {
-                                id: display(&model.id),
-                                name: display(model.display_name.as_deref().unwrap_or(&model.id)),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-        )
+        catalog_from_models(get::<Models>(location.port, "/v1/models").await)
     } else {
         None
     };
@@ -747,7 +729,7 @@ async fn poll(prior: Option<Cursor>) -> Result<Read, Read> {
             seq: trace.seq,
             pid: location.pid,
             metadata_rev: local.revision,
-            catalog_at: if refresh_catalog { now } else { catalog_at },
+            catalog_at: if groups.is_some() { now } else { catalog_at },
             active,
             activity_pending,
         },
@@ -767,9 +749,45 @@ pub(crate) async fn read(prior: Option<Cursor>) -> Read {
     poll(prior).await.unwrap_or_else(|error| error)
 }
 
+/// A failed /v1/models read is not an empty catalog: the frontend clears its
+/// existing list on `Some([])`, so only a parsed response yields `Some`.
+fn catalog_from_models(models: Result<Models, Read>) -> Option<Vec<Group>> {
+    let models = models.ok()?;
+    Some(
+        models
+            .data
+            .into_iter()
+            .filter_map(|model| {
+                model.id.strip_prefix("group/")?;
+                Some(Group {
+                    id: display(&model.id),
+                    name: display(model.display_name.as_deref().unwrap_or(&model.id)),
+                })
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_catalog_read_is_not_an_empty_catalog() {
+        assert!(catalog_from_models(Err(Read::Unreachable)).is_none());
+        let empty = catalog_from_models(Ok(Models { data: vec![] })).expect("parsed catalog");
+        assert!(empty.is_empty());
+        let groups = catalog_from_models(Ok(Models {
+            data: vec![
+                Model { id: "group/office".into(), display_name: Some("Office".into()) },
+                Model { id: "plain-model".into(), display_name: None },
+            ],
+        }))
+        .expect("parsed catalog");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].id, "group/office");
+        assert_eq!(groups[0].name, "Office");
+    }
 
     #[test]
     fn projects_exact_candidate_quota_and_discards_private_fields() {

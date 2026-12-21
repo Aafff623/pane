@@ -400,7 +400,8 @@ pub(crate) fn persist_config_in(dir: &Path, cfg: &Value) -> Result<(), String> {
     let path = config_path_in(dir);
     // Keep the last good copy, then write atomically (temp file + rename) so
     // a crash or kill mid-write can never leave a truncated config behind.
-    if path.exists() {
+    // A damaged primary must not replace the only good backup.
+    if path.exists() && parse_config_file(&path).is_ok() {
         let _ = std::fs::copy(&path, dir.join("config.json.bak"));
     }
     let raw = serde_json::to_string_pretty(cfg).unwrap_or_default();
@@ -454,6 +455,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load_primary_config_from(&dir)["proxy"]["enabled"], false);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_primary_does_not_overwrite_the_good_backup() {
+        let dir = std::env::temp_dir().join(format!("pane-config-backup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json.bak"), json!({ "appearance": "light" }).to_string()).unwrap();
+        std::fs::write(dir.join("config.json"), "{").unwrap();
+        persist_config_in(&dir, &json!({ "appearance": "dark" })).unwrap();
+        assert_eq!(parse_config_file(&dir.join("config.json.bak")).unwrap()["appearance"], "light");
+        // Once the primary is valid again, the next save rotates it normally.
+        persist_config_in(&dir, &json!({ "appearance": "solarized" })).unwrap();
+        assert_eq!(parse_config_file(&dir.join("config.json.bak")).unwrap()["appearance"], "dark");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

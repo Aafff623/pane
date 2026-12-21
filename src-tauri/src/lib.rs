@@ -4125,6 +4125,20 @@ fn remove_usage_history(card_id: String) {
     usage_history::remove_card_history(&card_id);
 }
 
+/// A restored account becomes the family's default when the active list is
+/// empty; from the next fetch it publishes under the bare family id, so the
+/// history kept under its stable card id must move there too.
+fn migrate_restored_default_history(
+    provider: &str,
+    card_id: &str,
+    restored_index: usize,
+    migrate: impl FnOnce(&str, &str),
+) {
+    if restored_index == 0 {
+        migrate(card_id, provider);
+    }
+}
+
 /// Restores an archived account: its kept credential re-enters the active
 /// accounts file under the original stable card id, so usage history and
 /// layout reattach without migration. Accounts archived before credentials
@@ -4223,6 +4237,7 @@ fn account_restore(provider: String, card_id: String) -> Result<(), String> {
         return Err(error);
     }
     let _ = forget_provider_snapshot(&card_id);
+    migrate_restored_default_history(&provider, &card_id, restored_index, usage_history::migrate_card_id);
     if restored_index == 0 {
         let _ = forget_provider_snapshot(&provider);
     }
@@ -5661,11 +5676,27 @@ pub fn run() {
 mod tests {
     use super::{
         cached_extra_account_id_is_configured, card_is_disabled,
-        commit_strip_state_after_apply, load_config_from, refresh_minutes_from, set_config_in,
-        strip_entry_application_order, strip_icon_ids_to_clear, strip_is_active, strip_reset_ids,
-        tray_menu_signature, updater_endpoint_strings, StripEntry,
+        commit_strip_state_after_apply, load_config_from, migrate_restored_default_history,
+        refresh_minutes_from, set_config_in, strip_entry_application_order, strip_icon_ids_to_clear,
+        strip_is_active, strip_reset_ids, tray_menu_signature, updater_endpoint_strings,
+        StripEntry,
     };
     use serde_json::json;
+
+    #[test]
+    fn restoring_default_account_moves_history_to_bare_family_id() {
+        let mut moves = Vec::new();
+        migrate_restored_default_history("openrouter", "openrouter@fp", 0, |from, to| {
+            moves.push((from.to_string(), to.to_string()));
+        });
+        assert_eq!(moves, vec![("openrouter@fp".to_string(), "openrouter".to_string())]);
+
+        let mut moves = Vec::new();
+        migrate_restored_default_history("openrouter", "openrouter@fp", 2, |from, to| {
+            moves.push((from.to_string(), to.to_string()));
+        });
+        assert!(moves.is_empty());
+    }
 
     #[test]
     fn tray_signature_changes_only_with_visible_menu_state() {

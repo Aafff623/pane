@@ -239,7 +239,7 @@ pub fn evaluate(snapshots: &[Snapshot], cfg: &Value) -> Vec<Alert> {
             entry.almost_out = almost_now;
             entry.close = close_now;
             entry.run_out = run_out_now;
-            entry.reset_soon = reset_soon_now;
+            entry.reset_soon = entry.reset_soon || reset_soon_announce;
         }
     }
     alerts
@@ -388,6 +388,17 @@ mod tests {
     fn reset_soon_respects_toggle() {
         let cfg = serde_json::json!({ "locale": "en" });
         assert!(evaluate(&[snap_5h("t-rs-off", 30 * 60_000)], &cfg).is_empty());
+    }
+
+    #[test]
+    fn enabling_reset_soon_mid_window_still_announces() {
+        let off = serde_json::json!({ "locale": "en" });
+        let on = reset_soon_cfg();
+        // A reading while the toggle is off must not latch the announcement
+        // flag, or turning the toggle on inside the same window stays silent.
+        assert!(evaluate(&[snap_5h("t-rs-toggle", 30 * 60_000)], &off).is_empty());
+        assert_eq!(evaluate(&[snap_5h("t-rs-toggle", 25 * 60_000)], &on).len(), 1);
+        assert!(evaluate(&[snap_5h("t-rs-toggle", 20 * 60_000)], &on).is_empty());
     }
 
     #[test]
