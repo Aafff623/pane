@@ -532,11 +532,19 @@ fn firecrawl_key_metric(label: &str, usage: &FirecrawlKeyUsage) -> Metric {
     // balance above it; those are still a full bar (0% of the plan used) and
     // never a negative percentage. This is a plan-consumption view, not a
     // claim that the team balance is exclusively this key's.
-    let used_percent = if usage.plan > 0.0 {
-        ((usage.plan - usage.remaining.min(usage.plan)) / usage.plan * 100.0).clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
+    if usage.plan <= 0.0 {
+        // No plan credits to measure against (e.g. free / pay-as-you-go
+        // team): a 0% progress bar would read as a full quota, so report the
+        // balance as text instead and call out an exhausted balance.
+        let value = if usage.remaining <= 0.0 {
+            format!("已耗尽 · {detail}")
+        } else {
+            detail
+        };
+        return Metric::text(label, value).with_reset(usage.reset, usage.period);
+    }
+    let used_percent =
+        ((usage.plan - usage.remaining.min(usage.plan)) / usage.plan * 100.0).clamp(0.0, 100.0);
     let row = Metric::progress(label, used_percent, Some(detail));
     row.with_reset(usage.reset, usage.period)
 }
@@ -1022,6 +1030,24 @@ mod tests {
         assert!(
             firecrawl_snapshot_from_results(vec![("key".into(), Err("key 无效".into()))]).is_err()
         );
+    }
+
+    #[test]
+    fn firecrawl_zero_plan_has_no_progress_bar_and_marks_exhaustion() {
+        let empty = parse_firecrawl_usage(&json!({"remainingCredits": 0, "planCredits": 0})).unwrap();
+        let row = firecrawl_key_metric("key", &empty);
+        assert_eq!(row.kind, "text");
+        assert_eq!(row.used_percent, None);
+        let value = row.value.as_deref().unwrap();
+        assert!(value.contains("已耗尽"), "{value}");
+        assert!(value.contains("剩余 0 credits"), "{value}");
+
+        let topped_up =
+            parse_firecrawl_usage(&json!({"remainingCredits": 500, "planCredits": 0})).unwrap();
+        let row = firecrawl_key_metric("key", &topped_up);
+        assert_eq!(row.kind, "text");
+        assert_eq!(row.used_percent, None);
+        assert!(row.value.as_deref().unwrap().contains("剩余 500 credits"));
     }
 
     #[test]

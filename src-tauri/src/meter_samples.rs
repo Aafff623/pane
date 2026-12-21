@@ -163,7 +163,15 @@ pub fn fit(points: &[MeterPoint], now_ms: i64) -> Option<BurnFit> {
 /// metrics without a reset window never enter the store.
 pub fn record(snapshots: &[Snapshot], now_ms: i64) {
     let mut file = load();
-    for snapshot in snapshots.iter().filter(|snapshot| snapshot.status == "ok") {
+    record_into(&mut file, snapshots, now_ms);
+    save(&file);
+}
+
+fn record_into(file: &mut MeterFile, snapshots: &[Snapshot], now_ms: i64) {
+    for snapshot in snapshots
+        .iter()
+        .filter(|snapshot| snapshot.status == "ok" && !snapshot.stale)
+    {
         for metric in &snapshot.metrics {
             if metric.kind != "progress" {
                 continue;
@@ -188,8 +196,7 @@ pub fn record(snapshots: &[Snapshot], now_ms: i64) {
             );
         }
     }
-    prune(&mut file, now_ms);
-    save(&file);
+    prune(file, now_ms);
 }
 
 pub fn series() -> Vec<MeterSeries> {
@@ -237,6 +244,42 @@ mod tests {
         assert_eq!(points.len(), 3);
         push_point(&mut points, point(580_000, 90.0, 18_000_000));
         assert_eq!(points.len(), 1);
+    }
+
+    #[test]
+    fn stale_snapshot_is_not_recorded_but_fresh_one_is() {
+        use crate::providers::{Metric, Snapshot};
+        let now = 10_000_000;
+        let resets_at = now + 3_600_000;
+        let period_ms = 18_000_000;
+        let make = |used: f64| {
+            Snapshot::ok(
+                "pane-test",
+                "Test",
+                None,
+                vec![Metric::progress("Session", used, None)
+                    .with_reset(Some(resets_at), Some(period_ms))],
+            )
+        };
+        let key = "pane-test|Session".to_string();
+        let seeded = vec![
+            MeterPoint { at: now - 2 * MIN_GAP_MS, left: 70.0, start: resets_at - period_ms, resets_at },
+            MeterPoint { at: now - MIN_GAP_MS, left: 65.0, start: resets_at - period_ms, resets_at },
+        ];
+        let mut file = MeterFile {
+            version: VERSION,
+            entries: BTreeMap::from([(key.clone(), seeded)]),
+        };
+        let mut stale = make(50.0);
+        stale.stale = true;
+        record_into(&mut file, &[stale], now);
+        assert_eq!(file.entries[&key].len(), 2);
+        assert_eq!(file.entries[&key][1].at, now - MIN_GAP_MS);
+
+        record_into(&mut file, &[make(30.0)], now);
+        assert_eq!(file.entries[&key].len(), 3);
+        assert_eq!(file.entries[&key][2].at, now);
+        assert_eq!(file.entries[&key][2].left, 70.0);
     }
 
     #[test]
