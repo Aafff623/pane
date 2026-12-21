@@ -15,5 +15,9 @@ test("v2 fixture keeps render, observation, identity and resource units separate
   assert.equal(resource.estimated, false);
   assert.equal(resource.windowSeconds, 604800);
   assert.ok(resource.resetsAt);
+  const restored = fixture.providers[1];
+  assert.equal(Object.hasOwn(restored, "observedAt"), false);
+  assert.equal(restored.cacheState, "unknown");
+  assert.equal(restored.stale, true);
   assert.ok(!JSON.stringify(fixture).includes("private-key"));
 });

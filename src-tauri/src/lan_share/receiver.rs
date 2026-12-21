@@ -466,9 +466,15 @@ pub async fn share_remove_source(id: String) -> Result<(), String> {
     let mut state = sources().lock().await;
     let mut next = state.entries.clone();
     if next.remove(&id).is_some() {
-        persist(&next)?;
-        state.entries = next;
+        let previous = crate::secretstore::get(&key(&id));
         crate::secretstore::remove_checked(&key(&id)).map_err(|_| "share_vault_unavailable")?;
+        if let Err(error) = persist(&next) {
+            if let crate::secretstore::Secret::Found(value) = previous {
+                let _ = crate::secretstore::put(&key(&id), &value);
+            }
+            return Err(error);
+        }
+        state.entries = next;
     }
     Ok(())
 }

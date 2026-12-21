@@ -195,6 +195,10 @@ test("Harness menu markup and handlers share one option key and toggle in place"
   assert.match(source, /dataset\.mpHarnessOption/);
   assert.doesNotMatch(source, /mpHarnesOption/);
   assert.match(source, /function setHarnessMenu/);
+  const paint = source.slice(source.indexOf("function paint("), source.indexOf("function setHarnessMenu"));
+  assert.ok(paint.indexOf("const focusedOption") >= 0, "paint must capture the focused option before rebuilding");
+  assert.ok(paint.indexOf("const focusedOption") < paint.indexOf("host.innerHTML"));
+  assert.ok(paint.indexOf("dataset.mpHarnessOption === focusedOption") > paint.indexOf("host.innerHTML"));
 });
 
 test("catalog visibility never creates a Harness and separate local bindings stay distinct", () => {

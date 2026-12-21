@@ -98,7 +98,20 @@ fn reply(status: StatusCode, payload: Value) -> Response<Full<Bytes>> {
     response
 }
 
+const MAX_HEADER_BYTES: usize = 8 * 1024;
+
 fn request(request: Request<Incoming>, host: &str, handle: &Handle) -> Response<Full<Bytes>> {
+    let header_bytes: usize = request
+        .headers()
+        .iter()
+        .map(|(name, value)| name.as_str().len() + value.len())
+        .sum();
+    if header_bytes > MAX_HEADER_BYTES {
+        return reply(
+            StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            json!({"code":"share_headers_too_large"}),
+        );
+    }
     if request.headers().contains_key(ORIGIN)
         || request
             .headers()

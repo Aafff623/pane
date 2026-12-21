@@ -241,6 +241,8 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
     if (oldViewport) scrollPositions.set(oldViewport.dataset.mpScroll!, oldViewport.scrollTop);
     const focusedDetail = host.contains(focused) && focused instanceof HTMLElement
       ? focused.closest<HTMLDetailsElement>("details")?.dataset.mpDisclosure : undefined;
+    const focusedOption = host.contains(focused) && focused instanceof HTMLElement
+      ? focused.closest<HTMLElement>("[data-mp-harness-option]")?.dataset.mpHarnessOption : undefined;
     const agents = routingAgents(traces.values());
     let choices: ReturnType<typeof harnessChoices> = [];
     let harnessLabel = "";
@@ -310,6 +312,11 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
       [...host.querySelectorAll<HTMLDetailsElement>("details[data-mp-disclosure]")]
         .find((detail) => detail.dataset.mpDisclosure === focusedDetail)
         ?.querySelector("summary")?.focus({ preventScroll: true });
+    }
+    if (focusedOption) {
+      [...host.querySelectorAll<HTMLButtonElement>("[data-mp-harness-option]")]
+        .find((option) => option.dataset.mpHarnessOption === focusedOption)
+        ?.focus({ preventScroll: true });
     }
   }
 

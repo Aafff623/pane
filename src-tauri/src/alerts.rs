@@ -77,6 +77,33 @@ fn verdict(used: f64, resets_at: Option<i64>, period_ms: Option<i64>) -> (Verdic
     }
 }
 
+/// Mirrors the UI's core-quota predicate: auxiliary pools (search counts,
+/// paid overflow, gift campaigns) reaching 100% do not mean the subscription
+/// itself is spent.
+fn is_core_quota_metric(metric: &Metric) -> bool {
+    if metric.kind != "progress" {
+        return false;
+    }
+    if metric
+        .detail
+        .as_deref()
+        .is_some_and(|detail| detail.contains("ceiling derived from"))
+    {
+        return true;
+    }
+    let label = metric.label.to_lowercase();
+    if label.contains("search") {
+        return false;
+    }
+    if label.contains("on-demand")
+        || label == "extra usage"
+        || label == "monthly plan credits"
+    {
+        return false;
+    }
+    !label.contains("weekend")
+}
+
 /// A progress row at (or beyond) its cap whose reset has not passed. An old
 /// 100% row from a window that already rolled over is not blocking.
 fn exhausted(metric: &Metric, now: i64) -> bool {
@@ -159,7 +186,7 @@ pub fn evaluate(snapshots: &[Snapshot], cfg: &Value) -> Vec<Alert> {
             let blocked = snapshot
                 .metrics
                 .iter()
-                .any(|other| other.label != metric.label && exhausted(other, now));
+                .any(|other| other.label != metric.label && is_core_quota_metric(other) && exhausted(other, now));
             let reset_soon_now = reset_soon_window && !blocked;
             let reset_soon_announce = want_reset_soon && reset_soon_now && !entry.reset_soon;
 
@@ -321,6 +348,38 @@ mod tests {
             .with_reset(Some(now + 50 * 60_000), Some(FIVE_H));
         let snap = Snapshot::ok("t-rs-weekly-block", "Test", None, vec![session, weekly]);
         assert!(evaluate(&[snap], &reset_soon_cfg()).is_empty());
+    }
+
+    #[test]
+    fn reset_soon_not_suppressed_by_auxiliary_pool() {
+        // Z.ai Web Searches at 100% is an add-on count, not plan quota;
+        // Session's reset still restores the core quota.
+        let now = chrono::Utc::now().timestamp_millis();
+        let searches = Metric::progress("Web Searches", 100.0, None)
+            .with_reset(Some(now + 3 * 86_400_000), Some(30 * 86_400_000));
+        let session = Metric::progress("Session", 57.0, None)
+            .with_reset(Some(now + 50 * 60_000), Some(FIVE_H));
+        let weekly = Metric::progress("Weekly", 40.0, None)
+            .with_reset(Some(now + 4 * 86_400_000), Some(7 * 86_400_000));
+        let snap = Snapshot::ok(
+            "zai@t-rs-searches",
+            "Z.ai",
+            None,
+            vec![session, weekly, searches],
+        );
+        assert_eq!(evaluate(&[snap], &reset_soon_cfg()).len(), 1);
+    }
+
+    #[test]
+    fn reset_soon_not_suppressed_by_on_demand_pool() {
+        let now = chrono::Utc::now().timestamp_millis();
+        let overflow = Metric::progress("On-Demand", 100.0, None)
+            .with_reset(Some(now + 30 * 86_400_000), None);
+        let session = Metric::progress("Session", 57.0, None)
+            .with_reset(Some(now + 50 * 60_000), Some(FIVE_H));
+        let snap = Snapshot::ok("t-rs-aux-overflow", "Test", None, vec![session, overflow]);
+        let alerts = evaluate(&[snap], &reset_soon_cfg());
+        assert_eq!(alerts.len(), 1);
     }
 
     #[test]

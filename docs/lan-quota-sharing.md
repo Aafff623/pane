@@ -19,7 +19,7 @@ Requests have no body or query parameters. Browser origins are disallowed. HTTP 
 
 The snapshot contains public product/family and recognized subscription names, the alias chosen by the sender, generic pool labels, grant-scoped opaque IDs, structured readings, reset and window, and observation/cache state. `unlimited: true` is sent only when the provider explicitly reported uncapped quota. Missing numeric fields are unknown. `errors` is empty. Account names from Pane’s local API, seller URLs, custom pool names, raw provider identifiers and upstream errors are excluded.
 
-`observedAt` is the vendor-read time carried by the published snapshot. A cache hit, repeated publish, receiver retry or app restart must not restamp it. When a snapshot mixes fresh and restored rows, or cannot prove when the reading was taken, `observedAt` is omitted and `cacheState` says the value is unknown.
+`observedAt` is the vendor-read time carried by the published snapshot. A cache hit, repeated publish, receiver retry or app restart must not restamp it. When a snapshot mixes fresh and restored rows, or cannot prove when the reading was taken, `observedAt` is omitted and `cacheState` is `unknown` (not `stale`).
 
 Each grant is bound to the pool semantics: account key plus opaque resource identity derived from kind, unit, window and structured scope. A value change, reset or renewal keeps the identity; a unit, window, scope or label change invalidates the old selection and requires the sender to choose it again. Resources whose identity is insufficient for that check (`shareable: false`) are omitted. Shared snapshots do not contribute to local usage or spend totals.
 

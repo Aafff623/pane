@@ -9,7 +9,7 @@ type Reading = { resourceId: string; label: string; unit: string; remaining?: nu
 type Account = { accountKey: string; accountLabel: string; productName: string; plan: string | null; cacheState: string; observedAt?: string; resources: Reading[] };
 type Snapshot = { providers: Account[] };
 type Grant = { id: string; label: string; alias: string; expiresAt: number; pools: Pool[] };
-type Server = { running: false } | { running: true; address: string; fingerprint: string; grants: Grant[]; pending: Grant[] };
+type Server = { running: false; grants: Grant[]; pending: Grant[] } | { running: true; address: string; fingerprint: string; grants: Grant[]; pending: Grant[] };
 type Source = { id: string; label: string; expiresAt: number; lastSuccessfulSync: number | null; snapshot: Snapshot | null; status: string };
 
 const text = (zh: string, en: string) => localeTag().startsWith("zh") ? zh : en;
@@ -108,8 +108,8 @@ export function mountLanShare(): HTMLElement {
             <label data-share-invitation hidden>${escape(text("一次性邀请 · 5 分钟有效", "One-time invite · Valid for 5 minutes"))}
               <textarea class="form-input" name="outgoing" rows="3" readonly spellcheck="false"></textarea>
             </label>
-            <div class="lan-share__grants" data-share-grants></div>
           </div>
+          <div class="lan-share__grants" data-share-grants></div>
         </div>`,
       }),
       renderItem({
@@ -154,15 +154,15 @@ export function mountLanShare(): HTMLElement {
       find("[data-share-scope]").hidden = !state.running;
       find('[data-action="start"]').hidden = state.running;
       find('[data-action="stop"]').hidden = !state.running;
+      const grantsMarkup = [...state.pending, ...state.grants].map((grant) => `<div class="lan-share__list-row">
+        <span>${escape(`${grant.label} · ${grant.alias} · ${grant.pools.length} · ${formatDate(grant.expiresAt)}`)}</span>
+        ${button(text("撤销", "Revoke"), `data-revoke="${escape(grant.id)}"`)}
+      </div>`).join("");
+      const grants = find("[data-share-grants]");
+      if (grants.dataset.markup !== grantsMarkup) { grants.innerHTML = grantsMarkup; grants.dataset.markup = grantsMarkup; }
       if (state.running) {
         find("[data-host-status]").textContent = `${state.address} · SHA-256 ${state.fingerprint}`;
         if (!input("address").value) input("address").value = state.address;
-        const markup = [...state.pending, ...state.grants].map((grant) => `<div class="lan-share__list-row">
-          <span>${escape(`${grant.label} · ${grant.alias} · ${grant.pools.length} · ${formatDate(grant.expiresAt)}`)}</span>
-          ${button(text("撤销", "Revoke"), `data-revoke="${escape(grant.id)}"`)}
-        </div>`).join("");
-        const grants = find("[data-share-grants]");
-        if (grants.dataset.markup !== markup) { grants.innerHTML = markup; grants.dataset.markup = markup; }
         const inventory = await invoke<Snapshot>("share_preview", { label: "", alias: "", hours: 0, pools: [] });
         const markupPools = inventory.providers.flatMap((account) => account.resources.map((reading) => `<label>
           <input type="checkbox" data-account="${escape(account.accountKey)}" value="${escape(reading.resourceId)}">

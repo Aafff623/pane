@@ -6,7 +6,7 @@
 
 use chrono::{Duration, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::sync::{Mutex, OnceLock};
 
@@ -152,9 +152,17 @@ fn may_include_wsl(provider: &str) -> bool {
         || provider.starts_with("codex@")
 }
 
-fn merge_into(file: &mut HistoryFile, scope: &str, daily: &[crate::spend::ProviderDays]) {
+fn merge_into_filtered(
+    file: &mut HistoryFile,
+    scope: &str,
+    daily: &[crate::spend::ProviderDays],
+    removed: &[String],
+) {
     let mut grouped: BTreeMap<String, BTreeMap<String, BTreeMap<String, ModelDay>>> = BTreeMap::new();
     for provider in daily {
+        if crate::config::id_matches_removed_family(&provider.id, removed) {
+            continue;
+        }
         let estimated: std::collections::HashSet<(i32, String)> = provider.estimated.iter().cloned().collect();
         for ((day_ce, model), (cost, tokens)) in &provider.days {
             let Some(day) = day_key(*day_ce) else { continue };
@@ -203,14 +211,62 @@ fn merge_into(file: &mut HistoryFile, scope: &str, daily: &[crate::spend::Provid
     file.version = VERSION;
 }
 
-/// Replace the cells present in this scan, while preserving providers/days
-/// absent from it (for example a disabled provider or a failed Cursor fetch).
-pub fn merge_daily(daily: &[crate::spend::ProviderDays], scope: &str) -> Result<(), String> {
-    if daily.is_empty() { return Ok(()); }
+#[cfg(test)]
+fn merge_into(file: &mut HistoryFile, scope: &str, daily: &[crate::spend::ProviderDays]) {
+    merge_into_filtered(file, scope, daily, &[]);
+}
+
+/// Drop every cell and scope entry for a deleted provider family and its
+/// `family@<fingerprint>` account cards.
+fn remove_family_from(file: &mut HistoryFile, family: &str) {
+    let prefix = format!("{family}@");
+    for providers in file.days.values_mut() {
+        providers.retain(|id, _| id != family && !id.starts_with(&prefix));
+    }
+    for scopes in file.scopes.values_mut() {
+        scopes.retain(|id, _| id != family && !id.starts_with(&prefix));
+    }
+    file.days.retain(|_, providers| !providers.is_empty());
+    let kept_days: HashSet<String> = file.days.keys().cloned().collect();
+    file.scopes
+        .retain(|day, scopes| !scopes.is_empty() && kept_days.contains(day));
+}
+
+/// Remove persisted spend history for a provider family and its account cards.
+pub fn remove_family_history(family: &str) -> Result<(), String> {
     let mut state = store().lock().map_err(|_| "spend history lock poisoned")?;
     let file = state.as_mut().map_err(|err| err.clone())?;
     let mut next = file.clone();
-    merge_into(&mut next, scope, daily);
+    remove_family_from(&mut next, family);
+    if next == *file {
+        return Ok(());
+    }
+    persist(&next)?;
+    *file = next;
+    Ok(())
+}
+
+fn merge_with_removed(
+    file: &mut HistoryFile,
+    scope: &str,
+    daily: &[crate::spend::ProviderDays],
+    removed: &[String],
+) {
+    for family in removed {
+        remove_family_from(file, family);
+    }
+    merge_into_filtered(file, scope, daily, removed);
+}
+
+/// Replace the cells present in this scan, while preserving providers/days
+/// absent from it (for example a disabled provider or a failed Cursor fetch).
+pub fn merge_daily(daily: &[crate::spend::ProviderDays], scope: &str) -> Result<(), String> {
+    let removed = crate::config::current_removed_provider_families();
+    if daily.is_empty() && removed.is_empty() { return Ok(()); }
+    let mut state = store().lock().map_err(|_| "spend history lock poisoned")?;
+    let file = state.as_mut().map_err(|err| err.clone())?;
+    let mut next = file.clone();
+    merge_with_removed(&mut next, scope, daily, &removed);
     persist(&next)?;
     *file = next;
     Ok(())
@@ -604,6 +660,47 @@ mod tests {
         let row = &file.days["2026-10-01"];
         assert_eq!(row["a"].cost, 3.0);
         assert_eq!(row["b"].cost, 2.0);
+    }
+
+    #[test]
+    fn remove_family_from_drops_family_and_account_cells_only() {
+        let today = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let mut file = HistoryFile { version: VERSION, ..HistoryFile::default() };
+        merge_into(&mut file, "all", &[
+            days(today, "claude", "m", 1.0, 10.0),
+            days(today, "claude@abc", "m", 2.0, 20.0),
+            days(today, "claude-desktop", "m", 3.0, 30.0),
+            days(today - Duration::days(1), "claude", "m", 4.0, 40.0),
+        ]);
+        remove_family_from(&mut file, "claude");
+        assert!(!file.days["2026-10-01"].contains_key("claude"));
+        assert!(!file.days["2026-10-01"].contains_key("claude@abc"));
+        assert!(file.days["2026-10-01"].contains_key("claude-desktop"));
+        assert!(!file.scopes["2026-10-01"].contains_key("claude"));
+        assert!(!file.scopes["2026-10-01"].contains_key("claude@abc"));
+        assert!(!file.days.contains_key("2026-09-30"), "empty day collapses");
+        assert!(!file.scopes.contains_key("2026-09-30"));
+    }
+
+    #[test]
+    fn merge_skips_removed_families_and_purges_existing_cells() {
+        let today = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let mut file = HistoryFile { version: VERSION, ..HistoryFile::default() };
+        merge_into(&mut file, "all", &[
+            days(today, "claude", "m", 1.0, 10.0),
+            days(today, "claude@abc", "m", 2.0, 20.0),
+            days(today, "codex", "m", 3.0, 30.0),
+        ]);
+        let removed = vec!["claude".to_string()];
+        merge_with_removed(&mut file, "all", &[
+            days(today, "claude", "m", 9.0, 90.0),
+            days(today, "claude@def", "m", 9.0, 90.0),
+            days(today, "codex", "m", 4.0, 40.0),
+        ], &removed);
+        assert!(!file.days["2026-10-01"].contains_key("claude"));
+        assert!(!file.days["2026-10-01"].contains_key("claude@abc"));
+        assert!(!file.days["2026-10-01"].contains_key("claude@def"));
+        assert_eq!(file.days["2026-10-01"]["codex"].tokens, 40.0);
     }
 
     #[test]

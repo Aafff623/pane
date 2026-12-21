@@ -428,6 +428,49 @@ pub(crate) fn refresh_minutes_from(cfg: &Value) -> u64 {
         .max(1)
 }
 
+pub(crate) fn removed_provider_families(cfg: &Value) -> Vec<String> {
+    cfg.get("removedProviders")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn current_removed_provider_families() -> Vec<String> {
+    removed_provider_families(&load_primary_config_from(&crate::providers::config_dir()))
+}
+
+/// True for a bare removed family id or any account card under it
+/// (`family@<fingerprint>`), without touching lookalike families such as
+/// `claude-desktop` when `claude` was removed.
+pub(crate) fn id_matches_removed_family(id: &str, removed: &[String]) -> bool {
+    removed
+        .iter()
+        .any(|family| id == family || id.strip_prefix(family).is_some_and(|rest| rest.starts_with('@')))
+}
+
+#[cfg(test)]
+mod test_removed_families {
+    use super::*;
+
+    #[test]
+    fn removed_family_predicate_matches_family_and_account_cards_only() {
+        let cfg = json!({ "removedProviders": ["claude", "zcode"] });
+        let removed = removed_provider_families(&cfg);
+        assert!(id_matches_removed_family("claude", &removed));
+        assert!(id_matches_removed_family("claude@abc123", &removed));
+        assert!(id_matches_removed_family("zcode", &removed));
+        assert!(!id_matches_removed_family("claude-desktop", &removed));
+        assert!(!id_matches_removed_family("claude2@abc", &removed));
+        assert!(!id_matches_removed_family("codex", &removed));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

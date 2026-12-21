@@ -160,8 +160,11 @@ forwarded to the network.
   observation time.
 - `observedAt` comes from the last successful cached collection. It is
   omitted when unknown. A restart, read, retry, or re-render never changes it.
-- `cacheState` is `live` (observed data that is not marked stale), `stale`
-  (last-good fallback), or `unknown`.
+- `cacheState` is `unknown` whenever `observedAt` is absent (including mixed
+  fresh/restored rows), otherwise `stale` (last-good fallback) or `live`
+  (observed data that is not marked stale).
+- `stale` stays `true` for a last-good or boot-cache snapshot; it is a
+  separate flag and does not override `unknown` in `cacheState`.
 - `accountKey` and `providerId` are stable opaque hashes. Raw card ids,
   credential fragments, URLs and error text are absent.
 - `accountLabel` is the local user-facing card name. LAN projection must

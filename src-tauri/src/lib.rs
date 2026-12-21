@@ -4141,6 +4141,9 @@ fn remove_usage_history(card_id: String) {
 #[tauri::command]
 fn remove_family_usage_history(family: String) {
     usage_history::remove_family_history(&family);
+    if let Err(err) = spend_history::remove_family_history(&family) {
+        eprintln!("[pane] spend history removal: {err}");
+    }
 }
 
 /// A restored account becomes the family's default when the active list is

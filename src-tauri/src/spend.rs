@@ -8214,6 +8214,8 @@ pub fn collect_daily(cursor_csv: Option<String>) -> (Vec<ProviderSpend>, Vec<Pro
     if let Some(csv) = cursor_csv {
         list.push(cursor_from_csv(&csv));
     }
+    let removed = crate::config::current_removed_provider_families();
+    list.retain(|sp| !crate::config::id_matches_removed_family(&sp.id, &removed));
     // Models nothing prices yet (new slugs ship often): flag the catalog
     // to look for updates hourly instead of daily.
     if list.iter().any(|sp| sp.unpriced > 0) {

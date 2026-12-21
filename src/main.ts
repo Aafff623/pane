@@ -673,6 +673,7 @@ interface Config {
   shortcutBindingsMigrated: boolean;
   proxy: { enabled: boolean; url: string };
   showTotalSpend: boolean;
+  upstreamStatusProbe: boolean;
   wslMode: "off" | "running";
   welcomeDismissed: boolean;
   tourSeen: boolean;
@@ -764,6 +765,7 @@ const FRONTEND_CONFIG_KEYS = [
   "shortcutBindingsMigrated",
   "proxy",
   "showTotalSpend",
+  "upstreamStatusProbe",
   "wslMode",
   "welcomeDismissed",
   "tourSeen",
@@ -1002,6 +1004,7 @@ let config: Config = {
   shortcutBindingsMigrated: false,
   proxy: { enabled: false, url: "" },
   showTotalSpend: true,
+  upstreamStatusProbe: true,
   wslMode: "off",
   welcomeDismissed: false,
   tourSeen: false,
@@ -1838,8 +1841,14 @@ async function reloadConfigFromBackend(force = false): Promise<void> {
     (config.hideUnconfigured !== false) !== (fresh.hideUnconfigured !== false);
   const layoutChanged = JSON.stringify(config.layout ?? null) !== JSON.stringify(fresh.layout ?? null);
   const meterModeChanged = config.meterMode !== fresh.meterMode;
+  const wslModeChanged = config.wslMode !== fresh.wslMode;
   config = fresh;
   if (hideUnconfiguredChanged || layoutChanged || meterModeChanged) requestRender();
+  if (wslModeChanged) {
+    lastSpendHistory = { d7: [], all: [] };
+    requestRender();
+    void refresh(true);
+  }
   if (layoutChanged) {
     if (customizeOpen) renderDrawerBody();
     if (IS_PANEL_FORM && authViewActive) renderAuthCenter();
@@ -20201,7 +20210,11 @@ async function initSettings(): Promise<void> {
 /// The preference values a fresh install starts with. API keys are stored
 /// outside config; lastSeenVersion and welcomeDismissed intentionally survive
 /// so What's-new does not pop again.
-function resetPreferencePatch(defaultDisabled: readonly string[], fixedWake: boolean): Partial<Config> {
+function resetPreferencePatch(
+  defaultDisabled: readonly string[],
+  fixedWake: boolean,
+  wakeDefault = shortcutDefaults("wake")[0] ?? "",
+): Partial<Config> {
   return {
     refreshMinutes: 5,
     disabled: [...defaultDisabled],
@@ -20237,13 +20250,14 @@ function resetPreferencePatch(defaultDisabled: readonly string[], fixedWake: boo
     uiFontPromptVersion: "",
     configNoticeVersion: "",
     glassEffects: true,
-    ...(fixedWake ? {} : { shortcut: "" }),
+    ...(fixedWake ? {} : { shortcut: wakeDefault }),
     categoryShortcut: "Shift+1",
     localShortcuts: {},
     shortcutBindings: {},
     shortcutBindingsMigrated: true,
     proxy: { enabled: false, url: "" },
     showTotalSpend: true,
+    upstreamStatusProbe: true,
     wslMode: "off",
     tourSeen: false,
     tourPending: false,
@@ -20293,14 +20307,16 @@ async function resetAllSettings(): Promise<void> {
     danger: true,
   });
   if (!ok) return;
+  const wasWslRunning = config.wslMode === "running";
   try {
     await invoke("set_autostart", { enabled: true });
   } catch {
     // Dev builds skip autostart; the preference is still saved below.
   }
+  const wakeDefault = shortcutDefaults("wake")[0] ?? "";
   if (!fixedWakeShortcut) {
     try {
-      await invoke("set_shortcut", { shortcut: "" });
+      await invoke("set_shortcut", { shortcut: wakeDefault });
     } catch {
       // Invalid leftover shortcut shouldn't block the rest of the reset.
     }
@@ -20313,11 +20329,16 @@ async function resetAllSettings(): Promise<void> {
     // cannot be read.
     defaultDisabled = config.disabled;
   }
-  await patchConfig(resetPreferencePatch(defaultDisabled, Boolean(fixedWakeShortcut))).catch(() => {});
+  await patchConfig(resetPreferencePatch(defaultDisabled, Boolean(fixedWakeShortcut), wakeDefault)).catch(() => {});
   spendTab = "today";
   rangeSelected = false;
   rangeTab = "d30";
   overviewTab = "5h";
+  if (wasWslRunning) {
+    lastSpendHistory = { d7: [], all: [] };
+    requestRender();
+    void refresh(true);
+  }
   
   if (config.spendGrouping !== "tool" && config.spendGrouping !== "model") {
     config.spendGrouping = "tool";
@@ -20353,6 +20374,7 @@ function syncSettingsControls(): void {
   setCheck("#notify-runout", config.notifyWillRunOut);
   setCheck("#notify-resetsoon", config.notifyResetSoon === true);
   setCheck("#hide-while-sharing", config.hideUsageWhileSharing === true);
+  setCheck("#wsl-spend", config.wslMode === "running");
   setCheck("#show-trend", config.showTrend === true);
   setCheck("#show-total-spend", config.showTotalSpend);
   syncOverviewPoolSettings();

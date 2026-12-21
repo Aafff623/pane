@@ -97,7 +97,9 @@ test('2. extra account cards do not borrow the family default spend or snapshot'
 });
 
 test('3. reset preferences use the backend fresh-install disabled list and full preferences', () => {
-  const context = loadMain(['resetPreferencePatch']);
+  const context = loadMain(['resetPreferencePatch', 'shortcutDefaults'], {
+    SHORTCUT_COMMANDS: [{ id: 'wake', defaultBindings: ['Alt+2'] }],
+  });
   const defaults = ['cohere', 'groq'];
   const patch = JSON.parse(JSON.stringify(context.resetPreferencePatch(defaults, false)));
   assert.deepEqual(patch.disabled, defaults);
@@ -112,6 +114,7 @@ test('3. reset preferences use the backend fresh-install disabled list and full 
     sidebarMode: 'auto',
     overviewCategory: 'coding',
     wslMode: 'off',
+    upstreamStatusProbe: true,
     removedProviders: [],
     windowResizeEnabled: true,
     uiTextSize: 'small',
@@ -130,7 +133,8 @@ test('3. reset preferences use the backend fresh-install disabled list and full 
   }
   assert.equal('welcomeDismissed' in patch, false);
   assert.equal('lastSeenVersion' in patch, false);
-  assert.equal(patch.shortcut, '');
+  assert.equal(patch.shortcut, 'Alt+2');
+  assert.match(sourceText, /invoke\("set_shortcut", \{ shortcut: wakeDefault \}\)/);
 
   const fixed = JSON.parse(JSON.stringify(context.resetPreferencePatch(defaults, true)));
   assert.equal('shortcut' in fixed, false);
@@ -316,4 +320,23 @@ test('9. provider delete clears usage history for every account card in the fami
   assert.match(rustLib, /\n\s*remove_family_usage_history,/);
   assert.match(rustUsageHistory, /pub fn remove_family_history\(family: &str\)/);
   assert.match(rustUsageHistory, /meter\.id != family && !meter\.id\.starts_with\(&prefix\)/);
+  const rustSpendHistory = readFileSync(new URL('../src-tauri/src/spend_history.rs', import.meta.url), 'utf8');
+  const rustSpend = readFileSync(new URL('../src-tauri/src/spend.rs', import.meta.url), 'utf8');
+  assert.match(rustLib, /spend_history::remove_family_history\(&family\)/);
+  assert.match(rustSpendHistory, /pub fn remove_family_history\(family: &str\)/);
+  assert.match(rustSpendHistory, /pub fn merge_daily\(daily: &\[crate::spend::ProviderDays\], scope: &str\)/);
+  assert.match(rustSpendHistory, /merge_with_removed\(&mut next, scope, daily, &removed\)/);
+  assert.match(rustSpendHistory, /id_matches_removed_family\(&provider\.id, removed\)/);
+  assert.match(rustSpend, /current_removed_provider_families\(\)/);
+  assert.match(rustSpend, /id_matches_removed_family\(&sp\.id, &removed\)/);
+});
+
+test('10. WSL spend mode stays in sync across windows and refresh reloads history', () => {
+  assert.match(sourceText, /setCheck\("#wsl-spend", config\.wslMode === "running"\)/);
+  const reload = sourceText.slice(sourceText.indexOf('async function reloadConfigFromBackend'));
+  assert.ok(reload.includes('const wslModeChanged = config.wslMode !== fresh.wslMode;'));
+  assert.match(reload, /if \(wslModeChanged\) \{[\s\S]*?lastSpendHistory = \{ d7: \[\], all: \[\] \};[\s\S]*?void refresh\(true\);/);
+  const reset = sourceText.slice(sourceText.indexOf('async function resetAllSettings'));
+  assert.match(reset, /const wasWslRunning = config\.wslMode === "running";/);
+  assert.match(reset, /if \(wasWslRunning\) \{[\s\S]*?lastSpendHistory = \{ d7: \[\], all: \[\] \};[\s\S]*?void refresh\(true\);/);
 });

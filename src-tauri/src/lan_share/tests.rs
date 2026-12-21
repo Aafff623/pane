@@ -191,6 +191,15 @@ async fn pinned_tls_accepts_only_the_share_routes_and_correct_identity() {
         .status(),
         StatusCode::BAD_REQUEST
     );
+    assert_eq!(
+        send_retry(|| client
+            .get(route(protocol::LIMITS_PATH))
+            .bearer_auth(&credential)
+            .header("x-pad", "a".repeat(9 * 1024)))
+        .await
+        .status(),
+        StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
+    );
     assert!(transport::client(address, &other.certificate)
         .unwrap()
         .get(route(protocol::LIMITS_PATH))

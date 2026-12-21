@@ -332,12 +332,12 @@ pub fn limits_v2_payload(
         }
         provider.insert(
             "cacheState".into(),
-            json!(if snapshot.stale || snapshot.boot_cache {
-                "stale"
-            } else if at.is_some() {
-                "live"
-            } else {
+            json!(if at.is_none() {
                 "unknown"
+            } else if snapshot.stale || snapshot.boot_cache {
+                "stale"
+            } else {
+                "live"
             }),
         );
         provider.insert("stale".into(), json!(snapshot.stale || snapshot.boot_cache));
@@ -504,6 +504,27 @@ mod tests {
         assert_eq!(payload["generatedAt"], "2026-12-05T00:00:00Z");
         assert!(row.get("observedAt").is_none());
         assert_eq!(row["cacheState"], "unknown");
+    }
+
+    #[test]
+    fn v2_missing_observation_stays_unknown_even_when_marked_stale() {
+        let mut snapshot = Snapshot::ok(
+            "codex",
+            "Codex",
+            Some("Plus".into()),
+            vec![Metric::progress("Weekly", 30.0, None)],
+        );
+        snapshot.observed_at = None;
+        snapshot.stale = true;
+        let payload = limits_v2_payload(&[snapshot.clone()], "2026-12-05T00:00:00Z");
+        let row = &payload["providers"][0];
+        assert!(row.get("observedAt").is_none());
+        assert_eq!(row["cacheState"], "unknown", "no observation time cannot claim stale-known state");
+        assert_eq!(row["stale"], true);
+        snapshot.stale = false;
+        snapshot.boot_cache = true;
+        let payload = limits_v2_payload(&[snapshot], "2026-12-05T00:00:00Z");
+        assert_eq!(payload["providers"][0]["cacheState"], "unknown");
     }
 
     #[test]

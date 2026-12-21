@@ -189,11 +189,18 @@ impl State {
     }
 }
 
+fn grants_path() -> PathBuf {
+    crate::providers::config_dir().join("lan-share-grants-v1.json")
+}
+
 #[tauri::command]
 pub async fn share_state() -> Result<Value, String> {
     let server = SERVER.lock().await;
     let Some(running) = server.as_ref() else {
-        return Ok(json!({"running":false}));
+        let active = read_grants(&grants_path())?;
+        let mut grants: Vec<_> = active.values().map(|access| &access.grant).collect();
+        grants.sort_by_key(|grant| (&grant.label, &grant.id));
+        return Ok(json!({"running":false,"grants":grants,"pending":[]}));
     };
     let state = running.state.lock().map_err(|_| "share_unavailable")?;
     let now = protocol::now();
@@ -230,7 +237,7 @@ pub async fn share_start(address: String) -> Result<(), String> {
     let acceptor = identity.acceptor()?;
     let directory = crate::providers::config_dir();
     std::fs::create_dir_all(&directory).map_err(|_| "share_grants_unavailable")?;
-    let store = directory.join("lan-share-grants-v1.json");
+    let store = grants_path();
     let active = read_grants(&store)?;
     let listener = TcpListener::bind(address)
         .await
@@ -373,7 +380,14 @@ pub async fn share_invite(
 #[tauri::command]
 pub async fn share_revoke(id: String) -> Result<(), String> {
     let server = SERVER.lock().await;
-    let running = server.as_ref().ok_or("share_not_running")?;
+    let Some(running) = server.as_ref() else {
+        let path = grants_path();
+        let mut next = read_grants(&path)?;
+        if next.remove(&id).is_some() {
+            write_grants(&path, &next)?;
+        }
+        return Ok(());
+    };
     let mut state = running.state.lock().map_err(|_| "share_unavailable")?;
     let mut next = state.active.clone();
     if next.remove(&id).is_some() {
