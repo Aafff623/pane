@@ -16,7 +16,7 @@
   flex: 1 1 120px;
   min-width: 0;
 }
-.lan-share__form textarea { width: 100%; resize: vertical; }
+.lan-share__form textarea { width: 100%; }
 .lan-share__form code { overflow-wrap: anywhere; }
 .lan-share__pools {
   display: grid;
@@ -24,7 +24,7 @@
   max-height: 180px;
   overflow: auto;
 }
-.lan-share__pools label { display: flex; align-items: baseline; gap: 6px; }
+.lan-share__pools label { display: flex; align-items: center; gap: 8px; }
 .lan-share__list-row > :first-child { flex: 1 1 120px; }
 .lan-share__reading { color: var(--muted-foreground); overflow-wrap: anywhere; }
 .lan-share__detail { margin: 0; padding: 0 0 0 18px; }

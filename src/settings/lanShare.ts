@@ -164,9 +164,9 @@ export function mountLanShare(): HTMLElement {
         find("[data-host-status]").textContent = `${state.address} · SHA-256 ${state.fingerprint}`;
         if (!input("address").value) input("address").value = state.address;
         const inventory = await invoke<Snapshot>("share_preview", { label: "", alias: "", hours: 0, pools: [] });
-        const markupPools = inventory.providers.flatMap((account) => account.resources.map((reading) => `<label>
+        const markupPools = inventory.providers.flatMap((account) => account.resources.map((reading) => `<label class="toggle">
           <input type="checkbox" data-account="${escape(account.accountKey)}" value="${escape(reading.resourceId)}">
-          ${escape([account.productName, account.accountLabel, reading.label].join(" · "))}
+          <span>${escape([account.productName, account.accountLabel, reading.label].join(" · "))}</span>
         </label>`)).join("");
         if (lastPoolMarkup !== markupPools || !pools.hasChildNodes()) {
           const selected = new Set(accountRows().map((pool) => `${pool.accountKey}:${pool.resourceId}`));

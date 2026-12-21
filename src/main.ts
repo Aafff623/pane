@@ -20874,7 +20874,7 @@ function panelRowDesc(
   return row;
 }
 
-function panelSwitchRow(labelKey: string, tipKey: string, input: HTMLInputElement): HTMLElement {
+function panelSwitchRow(labelKey: string, tipKey: string | null, input: HTMLInputElement): HTMLElement {
   input.setAttribute("aria-label", t(labelKey));
   const toggle = document.createElement("label");
   toggle.className = "toggle";
@@ -21925,9 +21925,9 @@ function buildPanelShell(): void {
   includeSettings.checked = true;
   includeSettings.dataset.backupSettings = "";
   backupSettings.body.append(
-    panelRow("settings.backupAccounts", backupAccounts),
-    panelRow("settings.backupKeys", backupKeys),
-    panelRow("settings.backupSettings", includeSettings),
+    panelSwitchRow("settings.backupAccounts", null, backupAccounts),
+    panelSwitchRow("settings.backupKeys", null, backupKeys),
+    panelSwitchRow("settings.backupSettings", null, includeSettings),
   );
   const backupActions = document.createElement("div");
   backupActions.className = "backup-actions";

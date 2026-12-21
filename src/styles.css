@@ -13624,7 +13624,8 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
 
 #panel-shell .set-row__control :is(
   input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
-  select
+  select,
+  textarea
 ) {
   height: 30px;
   padding: 0 9px;
@@ -13633,6 +13634,26 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
   background: var(--field-surface);
   color: var(--foreground);
   font-size: 12.5px;
+}
+
+#panel-shell .set-row__control :is(
+  input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+  textarea
+) {
+  padding: 5px 9px;
+  font-family: inherit;
+  line-height: 1.4;
+}
+
+#panel-shell .set-row__control :is(textarea, textarea.form-input) {
+  height: auto;
+  min-height: 76px;
+  resize: vertical;
+}
+
+#panel-shell .set-row__control .lan-share__form textarea.form-input[readonly] {
+  resize: none;
+  color: var(--secondary-foreground);
 }
 
 #panel-shell .set-row__control :is(input, select, textarea):focus {
