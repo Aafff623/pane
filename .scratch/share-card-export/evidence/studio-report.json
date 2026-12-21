@@ -1,0 +1,41 @@
+{
+  "initial": {
+    "title": "Pane Usage Report · Today",
+    "ranges": 5,
+    "themes": 7,
+    "activeRange": "Today",
+    "activeTheme": "cream",
+    "imgLen": 256954
+  },
+  "afterPick": {
+    "title": "Pane Usage Report · 7 Days",
+    "activeRange": "7 Days",
+    "activeTheme": "receipt",
+    "copyDisabled": false,
+    "saveDisabled": false
+  },
+  "failure": {
+    "result": "Could not copy the image: Error: clipboard unavailable Copy failed — use Save PNG instead.",
+    "isError": true,
+    "focused": "share-preview-save"
+  },
+  "calls": [
+    {
+      "cmd": "copy_share_image",
+      "b64": 316412
+    },
+    {
+      "cmd": "save_share_image",
+      "b64": 316412,
+      "name": "pane-share-pane-usage-report-7-days-receipt-20261221T0912.png"
+    },
+    {
+      "cmd": "copy_share_image",
+      "b64": 316412
+    }
+  ],
+  "errors": [
+    "{\"exceptionId\":1,\"text\":\"Uncaught (in promise)\",\"lineNumber\":938,\"columnNumber\":25,\"scriptId\":\"114\",\"url\":\"http://127.0.0.1:1430/src/main.ts\",\"stackTrace\":{\"callFrames\":[{\"functionName\":\"applyConfigEcho\",\"scriptId\":\"114\",\"url\":\"http://127.0.0.1:1430/src/main.ts\",\"lineNumber\":938,\"columnNumber\":25},{\"functionName\":\"\",\"scriptId\":\"114\",\"url\":\"http://127.0.0.1:1430/src/main.ts\",\"lineNumber\":950,\"columnNumber\":6}]},\"exception\":{\"type\":\"object\",\"subtype\":\"error\",\"className\":\"TypeError\",\"description\":\"TypeError: Cannot read properties of null (reading 'configVersion')\\n    at applyConfigEcho (http://127.0.0.1:1430/src/main.ts:939:26)\\n    at http://127.0.0.1:1430/src/main.ts:951:7\",\"objectId\":\"-6516057279249193065.3.1\",\"preview\":{\"type\":\"object\",\"subtype\":\"error\",\"description\":\"TypeError: Cannot read properties of null (reading 'configVersion')\\n    at applyConfigEcho (http://127.0.0.1:1430/src/main.ts:939:26)\\n    at http://127.0.0.1:1430/src/main.ts:951:7\",\"overflow\":false,\"properties\":[{\"name\":\"stack\",\"type\":\"string\",\"value\":\"TypeError: Cannot read properties of null (reading…6)\\n    at http://127.0.0.1:1430/src/main.ts:951:7\"},{\"name\":\"message\",\"type\":\"string\",\"value\":\"Cannot read properties of null (reading 'configVersion')\"}]}},\"executionContextId\":3}",
+    "[fontPacks] catalog TypeError: Failed to fetch\n    at loadCatalog (http://127.0.0.1:1430/src/fontPacks.ts:161:30)\n    at mountFontPackManager (http://127.0.0.1:1430/src/fontPacks.ts:191:9)"
+  ]
+}
