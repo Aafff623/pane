@@ -66,66 +66,81 @@ function readingDetail({ account, route }: RoutingRow): string {
 }
 
 function groupCard(group: RoutingGroup | null, routes: RoutingTrace[], expanded: Set<string>, notes: Record<string, string>, presentation: RoutingPresentation): string {
-  const accounts = routingAccountRows(routes);
-  const groupState = stateOrder.find((state) => accounts.some(({ paths }) => paths.some(({ account }) => account.state === state))) ?? "idle";
-  const providers = new Map<string, { name: string; icon: string; rows: string[] }>();
-  for (const { key, rows, live, paths } of accounts) {
-    const state = stateOrder.find((state) => paths.some(({ account }) => account.state === state));
-    const primary = paths.find(({ account }) => account.state === state) ?? rows[0];
+  const accounts = routingAccountRows(routes).map((entry) => ({
+    ...entry,
+    state: stateOrder.find((candidate) => entry.paths.some(({ account }) => account.state === candidate))
+      ?? stateOrder.find((candidate) => entry.rows.some(({ account }) => account.state === candidate))
+      ?? "idle",
+  })).sort((left, right) => stateOrder.indexOf(left.state) - stateOrder.indexOf(right.state));
+  const groupState = accounts[0]?.state ?? "idle";
+  const rowsMarkup = accounts.map(({ key, rows, live, paths, state }) => {
+    const primary = paths.find(({ account }) => account.state === state) ?? rows.find(({ account }) => account.state === state) ?? rows[0];
     const { account } = primary;
     const { provider } = account;
-    const providerKey = provider || key;
-    let section = providers.get(providerKey);
-    if (!section) {
-      const icon = providerVisual(provider)?.iconSvg ?? uiIcon("key");
-      const name = providerCatalog.find((entry) => entry.familyId === provider)?.displayName ?? (provider || t("routing.unknownProvider"));
-      section = { name, icon, rows: [] };
-      providers.set(providerKey, section);
-    }
+    const icon = providerVisual(provider)?.iconSvg ?? uiIcon("key");
+    const providerName = providerCatalog.find((entry) => entry.familyId === provider)?.displayName ?? (provider || t("routing.unknownProvider"));
     const shortId = account.id.slice(0, 6);
     const keyForNote = noteKey(account);
     const note = normalizeNote(notes[keyForNote] ?? "");
     const linkedId = presentation.linkedAccount?.(account);
-    const identity = (linkedId ? presentation.label?.(account) : note || presentation.label?.(account))
+    const accountName = (linkedId ? presentation.label?.(account) : note || presentation.label?.(account))
       || account.label || (account.plan ? `${account.plan} · ${shortId}` : t("routing.account", { id: shortId }));
+    const displayName = accountName && accountName !== providerName ? `${providerName} · ${accountName}` : providerName;
+    const alias = accountName !== account.label && account.label ? account.label : "";
+    const modelName = accountModel(account);
     const fallbackQuota = quotaText(account);
-    const quota = presentation.quota?.(account) ?? { text: fallbackQuota.compact, detail: fallbackQuota.detail };
-    const alias = identity !== account.label ? account.label : "";
-    const description = [alias, accountModel(account)].filter(Boolean).join(" · ");
+    const presented = presentation.quota?.(account) ?? null;
+    const quota = presented ?? { text: fallbackQuota.compact, detail: fallbackQuota.detail };
+    const quotaDetail = [...new Set([
+      quota.detail ?? quota.text,
+      presented && account.quota ? fallbackQuota.detail : "",
+    ].filter(Boolean))].join(" · ");
+    const observed = Date.parse(primary.route.observed);
+    const collected = Number.isFinite(observed) ? t("routing.observed", { time: new Date(observed).toLocaleString() }) : "";
+    const fullName = [...new Set([displayName, alias, account.plan && !displayName.includes(account.plan) ? account.plan : ""].filter(Boolean))].join(" · ");
     const disclosure = JSON.stringify([primary.route.agent, group?.id, key]);
-    const connections = [...new Set(paths.map(({ account, route }) => `${route.agent}\0${account.state}`))]
+    const connections = [...new Set(paths.map(({ account: current, route }) => `${resolveHarness(route.agent).id}\0${current.state}`))]
       .map((entry) => entry.split("\0"));
-    section.rows.push(`<li class="mp-route-account" data-state="${state ?? "idle"}">
-      <div class="mp-route-account-line">
+    const sessions = [...routingSessions(live)];
+    const firstSession = sessions[0];
+    const sessionLabels = firstSession?.map(({ account: current }) => `${accountModel(current)} · ${stateLabel(current.state)}`) ?? [];
+    const actionButton = `<button class="mp-route-note" type="button" data-mp-note="${escapeHtml(keyForNote)}"${account.bindable ? ` data-mp-bind="${escapeHtml(account.label ?? accountName)}"` : ""} aria-label="${escapeHtml(t(account.bindable ? "routing.editAccountLink" : "customize.noteAccountMenu"))}" title="${escapeHtml(t(account.bindable ? "routing.editAccountLink" : "customize.noteAccountMenu"))}">${account.bindable ? uiIcon("key") + `<span class="mp-route-bind-text">${escapeHtml(t("routing.accountLinkAction"))}</span>` : uiIcon("pencil")}</button>`;
+    const detailSessions = sessions.length ? `<ul class="mp-route-session-list">${sessions.map((requests) => {
+      const labels = requests.map(({ account: current }) => `${accountModel(current)} · ${stateLabel(current.state)}`);
+      const { route } = requests[0];
+      const sessionId = route.session ? route.session.slice(0, 8) : String(route.id);
+      return `<li><span>${escapeHtml(sessionName(route))}</span><span class="mp-route-session-statelabel">${escapeHtml(t("routing.session", { id: sessionId }))} · ${escapeHtml(labels.join(" · "))}</span></li>`;
+    }).join("")}</ul>` : "";
+    const history = rows.length > 1 ? `<p class="mp-route-history-title">${escapeHtml(t("routing.history", { count: rows.length }))}</p><ul class="mp-route-history">${rows.map((reading) => `<li>${escapeHtml(readingDetail(reading))}</li>`).join("")}</ul>` : "";
+    return `<li class="mp-route-account" data-state="${state}">
       <details class="mp-route-reading" data-mp-disclosure="${escapeHtml(disclosure)}"${expanded.has(disclosure) ? " open" : ""}>
-        <summary class="mp-route-account-head" data-mp-paths="${escapeHtml(JSON.stringify(connections))}">
-          <strong class="mp-route-cut" title="${escapeHtml(identity)}">${escapeHtml(identity)}</strong>
+        <summary class="mp-route-account-head" data-mp-paths="${escapeHtml(JSON.stringify(connections))}" title="${escapeHtml(fullName)}">
+          <span class="mp-route-brand" aria-hidden="true">${icon}</span>
+          <strong class="mp-route-name mp-route-cut">${escapeHtml(displayName)}</strong>
           <span class="mp-route-status" data-state="${account.state}">${escapeHtml(stateLabel(account.state))}</span>
-          <span class="mp-route-model mp-route-cut" title="${escapeHtml(description)}">${escapeHtml(description)}</span>
           <span class="mp-route-chevron" aria-hidden="true">${uiIcon("caretDown")}</span>
+          <span class="mp-route-model mp-route-cut" title="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
           <span class="mp-route-quota mp-route-cut${account.exhausted ? " mp-route-exhausted" : ""}${quota.tone ? ` is-${quota.tone}` : ""}" title="${escapeHtml(quota.detail ?? quota.text)}">${escapeHtml(quota.text)}</span>
         </summary>
-        <ul class="mp-route-history">${rows.map((reading) => `<li>${escapeHtml(readingDetail(reading))}</li>`).join("")}</ul>
+        <div class="mp-route-detail">
+          <p class="mp-route-detail-name">${escapeHtml(fullName)}</p>
+          ${detailSessions}
+          <p class="mp-route-detail-meta">${escapeHtml([quotaDetail, collected].filter(Boolean).join(" · "))}</p>
+          <div class="mp-route-actions">${actionButton}</div>
+          ${history}
+        </div>
       </details>
-      <button class="mp-route-note" type="button" data-mp-note="${escapeHtml(keyForNote)}"${account.bindable ? ` data-mp-bind="${escapeHtml(account.label ?? identity)}"` : ""} aria-label="${escapeHtml(t(account.bindable ? "routing.editAccountLink" : "customize.noteAccountMenu"))}" title="${escapeHtml(t(account.bindable ? "routing.editAccountLink" : "customize.noteAccountMenu"))}">${account.bindable ? uiIcon("key") + `<span class="mp-route-bind-text">${escapeHtml(t("routing.accountLinkAction"))}</span>` : uiIcon("pencil")}</button>
-      </div>
-      ${live.length ? `<ul class="mp-route-sessions">${[...routingSessions(live)].map((requests) => {
-        const caption = sessionName(requests[0].route);
-        const requestLabels = requests.map(({ account: current }) => `${accountModel(current)} · ${stateLabel(current.state)}`);
-        const title = [caption, ...requestLabels].join(" · ");
-        return `<li><span class="mp-route-cut" title="${escapeHtml(title)}">${escapeHtml(caption)}</span><span class="mp-route-session-states" role="img" aria-label="${escapeHtml(requestLabels.join(" · "))}">${requests.map(({ account: current }) => `<span class="mp-route-session-dot" data-state="${current.state}"></span>`).join("")}</span></li>`;
-      }).join("")}</ul>` : ""}
-    </li>`);
-  }
-  const sections = [...providers.values()].map(({ name, icon, rows }) => `
-    <li class="mp-route-provider">
-      <h5 class="mp-route-provider-head"><span class="mp-route-brand" aria-hidden="true">${icon}</span><span class="mp-route-cut" title="${escapeHtml(name)}">${escapeHtml(name)}</span></h5>
-      <ul class="mp-route-accounts">${rows.join("")}</ul>
-    </li>`).join("");
+      ${firstSession ? `<ul class="mp-route-sessions"><li class="mp-route-session-line" title="${escapeHtml(sessions.map((requests) => sessionName(requests[0].route)).join(" · "))}">
+        <span class="mp-route-cut">${escapeHtml(sessionName(firstSession[0].route))}</span>
+        <span class="mp-route-session-states" role="img" aria-label="${escapeHtml(sessionLabels.join(" · "))}">${firstSession.map(({ account: current }) => `<span class="mp-route-session-dot" data-state="${current.state}"></span>`).join("")}</span>
+        ${sessions.length > 1 ? `<span class="mp-route-session-more">+${sessions.length - 1}</span>` : ""}
+      </li></ul>` : ""}
+    </li>`;
+  }).join("");
   const name = group?.name ? displayModelName(group.name) : t("routing.direct");
-  return `<section class="mp-route-group" data-state="${groupState}" data-mp-agents="${escapeHtml(JSON.stringify([...new Set(routes.map((route) => route.agent))]))}">
+  return `<section class="mp-route-group" data-state="${groupState}" data-mp-agents="${escapeHtml(JSON.stringify([...new Set(routes.map((route) => resolveHarness(route.agent).id))]))}">
     <h4 class="mp-route-cut" title="${escapeHtml(name)}">${escapeHtml(name)}</h4>
-    ${sections ? `<ul class="mp-route-providers">${sections}</ul>` : `<p class="mp-route-message">${escapeHtml(t("routing.unknown"))}</p>`}
+    ${rowsMarkup ? `<ul class="mp-route-accounts">${rowsMarkup}</ul>` : `<p class="mp-route-message">${escapeHtml(t("routing.unknown"))}</p>`}
   </section>`;
 }
 
@@ -137,10 +152,11 @@ function connectGroups(host: HTMLElement) {
   const origins = new Map([...host.querySelectorAll<HTMLElement>("[data-mp-origin]")]
     .map((origin) => [origin.dataset.mpOrigin, origin.getBoundingClientRect()]));
   const segments: { path: string; state: string }[] = [];
-  const connect = (agent: string, state: string, end: DOMRect, offset = 0) => {
+  const connect = (agent: string, state: string, end: { left: number; top: number; height: number }, offset = 0) => {
     const start = origins.get(agent);
+    if (!start) return;
     const target = end.top + end.height / 2 + offset;
-    if (!start || target < bounds.top || target > bounds.bottom) return;
+    if (target < bounds.top || target > bounds.bottom) return;
     segments.push({
       path: routingConnection({ x: start.right - bounds.left, y: start.top + start.height / 2 - bounds.top },
         { x: end.left - bounds.left, y: target - bounds.top }),
@@ -150,15 +166,19 @@ function connectGroups(host: HTMLElement) {
   const viewBox = `0 0 ${bounds.width} ${bounds.height}`;
   if (svg.getAttribute("viewBox") !== viewBox) svg.setAttribute("viewBox", viewBox);
   for (const group of host.querySelectorAll<HTMLElement>(".mp-route-group")) {
-    const heading = group.querySelector("h4")!.getBoundingClientRect();
-    heading.x = group.getBoundingClientRect().left;
-    for (const agent of JSON.parse(group.dataset.mpAgents!) as string[]) connect(agent, "idle", heading);
+    let linked = false;
     for (const account of group.querySelectorAll<HTMLElement>("[data-mp-paths]")) {
       const end = account.getBoundingClientRect();
       const paths = (JSON.parse(account.dataset.mpPaths!) as [string, string][])
         .filter(([, state]) => state !== "idle" && state !== "unknownState" && state !== "canceled");
-      paths.forEach(([agent, state], index) => connect(agent, state, end, (index - (paths.length - 1) / 2) * 5));
+      if (!paths.length) continue;
+      linked = true;
+      paths.forEach(([agent, state], index) => connect(agent, state, end, (index - (paths.length - 1) / 2) * 4));
     }
+    if (linked) continue;
+    const heading = group.querySelector("h4")!.getBoundingClientRect();
+    const end = { left: group.getBoundingClientRect().left, top: heading.top, height: heading.height };
+    for (const agent of JSON.parse(group.dataset.mpAgents!) as string[]) connect(agent, "idle", end);
   }
   const markup = segments.sort((left, right) => Number(left.state !== "idle") - Number(right.state !== "idle"))
     .map(({ path, state }) => `<path d="${path}" data-state="${state}" vector-effect="non-scaling-stroke"/>`).join("");
@@ -237,7 +257,7 @@ export function createMagpieRoutingPanel(presentation: RoutingPresentation = {})
       harness = "";
     }
     const groups = agents.length ? [...routingGroups(traces.values(), harness)] : [];
-    const origins = routingAgents(groups.flatMap(({ routes }) => routes));
+    const origins = [...new Set(routingAgents(groups.flatMap(({ routes }) => routes)).map((agent) => resolveHarness(agent).id))];
     const observed = new Set([...traces.values()].map((route) => route.group?.id));
     const configured = configuration?.groups ?? [];
     const configuredById = new Map(configured.map((group) => [group.id, group]));
