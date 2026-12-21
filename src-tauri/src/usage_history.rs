@@ -961,6 +961,7 @@ mod tests {
             usage: None,
             daily_usage: None,
             quota: None,
+            unlimited_quota_unit: None,
             pace: None,
         }
     }
@@ -1131,6 +1132,7 @@ mod tests {
             }),
             daily_usage: None,
             quota: None,
+            unlimited_quota_unit: None,
             pace: None,
         };
         assert_eq!(readings_from_metrics(&[credits])[0].used, 38.0);
@@ -1147,6 +1149,7 @@ mod tests {
             usage: None,
             daily_usage: None,
             quota: None,
+            unlimited_quota_unit: None,
             pace: None,
         };
         assert!(readings_from_metrics(&[lookalike]).is_empty());

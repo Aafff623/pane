@@ -44,8 +44,13 @@ serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tiny_http = "0.12"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 arboard = "3"
-tokio = { version = "1", features = ["macros", "process", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "process", "sync", "time"] }
 chrono = "0.4"
 base64 = "0.22"
 # Skin resource packs (workshop): deflate only — packs come from our own

@@ -75,6 +75,7 @@ pnpm tauri build    # 完整桌面应用
 ## <a id="providers"></a>支持的来源
 
 接入前可查看 [Provider 凭据与查询能力（三张表）](docs/provider-credentials.md)：分别说明 API key、Access Token／Cookie 等专用凭据、本地配置文件，以及套餐和账单权限边界。公开接口与推理协议的依据见 [API 核验记录](docs/provider-api-verification.md)。
+容量估算的来源分级、ModelDial 边界与逐厂商审计见 [Provider 数据真实性审计](docs/provider-truth-audit-2026-12-05.md)。
 
 当前目录收录 **80 个来源**，三种读取形态：
 

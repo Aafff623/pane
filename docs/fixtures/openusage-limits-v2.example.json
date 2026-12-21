@@ -1,0 +1,34 @@
+{
+  "schema": "openusage.limits.v2",
+  "generatedAt": "2026-12-05T08:00:00Z",
+  "providers": [
+    {
+      "providerId": "provider_0123456789abcdef",
+      "providerFamily": "codex",
+      "accountKey": "account_0123456789abcdef",
+      "accountLabel": "Team seat",
+      "productName": "Codex",
+      "plan": "Team",
+      "observedAt": "2026-12-05T07:59:30Z",
+      "cacheState": "live",
+      "stale": false,
+      "resources": [
+        {
+          "resourceId": "res_0123456789abcdef",
+          "label": "Weekly",
+          "kind": "consumption",
+          "unit": "percent",
+          "used": 33,
+          "limit": 100,
+          "remaining": 67,
+          "utilization": 0.33,
+          "resetsAt": "2026-12-10T08:00:00Z",
+          "windowSeconds": 604800,
+          "observedAt": "2026-12-05T07:59:30Z",
+          "estimated": false
+        }
+      ]
+    }
+  ],
+  "errors": []
+}

@@ -218,6 +218,7 @@ fn expiry_metric(resets_at: i64) -> Metric {
         usage: None,
         daily_usage: None,
         quota: None,
+        unlimited_quota_unit: None,
         pace: None,
     }
 }
