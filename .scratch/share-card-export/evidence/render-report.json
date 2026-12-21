@@ -1,0 +1,55 @@
+{
+  "summary": [
+    {
+      "theme": "cream",
+      "width": 920,
+      "height": 2266,
+      "cardHeight": 1051,
+      "overflow": []
+    },
+    {
+      "theme": "wrapped",
+      "width": 920,
+      "height": 2438,
+      "cardHeight": 1137,
+      "overflow": []
+    },
+    {
+      "theme": "neon",
+      "width": 920,
+      "height": 2110,
+      "cardHeight": 973,
+      "overflow": []
+    },
+    {
+      "theme": "receipt",
+      "width": 920,
+      "height": 2076,
+      "cardHeight": 956,
+      "overflow": []
+    },
+    {
+      "theme": "activity",
+      "width": 920,
+      "height": 1762,
+      "cardHeight": 799,
+      "overflow": []
+    },
+    {
+      "theme": "minimax",
+      "width": 920,
+      "height": 2084,
+      "cardHeight": 960,
+      "overflow": []
+    },
+    {
+      "theme": "editorial",
+      "width": 920,
+      "height": 2054,
+      "cardHeight": 945,
+      "overflow": []
+    }
+  ],
+  "states": {},
+  "consoleErrors": []
+}

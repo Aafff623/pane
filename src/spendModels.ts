@@ -18,7 +18,7 @@ export interface SpendWindow {
 interface ModelSource {
   id: string;
   name: string;
-  models: ModelSpend[];
+  models: readonly ModelSpend[];
   estimated?: boolean;
 }
 
@@ -32,6 +32,8 @@ export interface SpendModelChannel {
   name: string;
   w: SpendWindow;
   estimated?: boolean;
+  /// Derived tokens inside this channel (subset of w.tokens).
+  estTokens?: number;
 }
 
 interface SpendModelGroup {
@@ -93,7 +95,10 @@ export function groupSpendModels(
       }
       part.w.cost += spend.cost;
       part.w.tokens += spend.tokens;
-      if (row.estimated) part.estimated = true;
+      if (row.estimated) {
+        part.estimated = true;
+        part.estTokens = (part.estTokens ?? 0) + spend.tokens;
+      }
       part.w.models.push({ ...spend, model, displayModel: identity.name });
     }
   }

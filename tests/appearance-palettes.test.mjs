@@ -31,6 +31,8 @@ test('archived skins have no entry point or public listing', () => {
 
 test('sharing captures the selected palette and still waits for fonts', () => {
   const source = read('../src/main.ts');
-  assert.match(source, /await document\.fonts\.ready/);
-  assert.match(source, /data-color-palette="\$\{normalizeColorPalette\(config\.colorPalette\)\}"/);
+  const snapshot = read('../src/shareSnapshot.ts');
+  assert.match(snapshot, /await document\.fonts\.ready/);
+  assert.match(source, /colorPalette: normalizeColorPalette\(config\.colorPalette\)/);
+  assert.match(snapshot, /data-color-palette="\$\{opts\.colorPalette \?\? ""\}"/);
 });

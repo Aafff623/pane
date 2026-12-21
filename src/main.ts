@@ -31,6 +31,9 @@ import { placeContextSubmenu } from "./ui/contextMenuPlacement";
 import { enabledOverviewQuotaPools, hiddenOverviewPoolsAfterChange, overviewQuotaPools } from "./overviewQuotaPools";
 import type { OverviewQuotaPool } from "./overviewQuotaPools";
 import { groupSpendModels, type ModelSpend, type SpendModelChannel, type SpendWindow } from "./spendModels";
+import { buildUsageReport, type UsageReportInput } from "./usageReport";
+import { renderShareCardHtml, SHARE_THEMES, type ShareTheme } from "./shareCardThemes";
+import { ensurePixelFontLoaded, pixelFontFaceCss, renderSnapshot } from "./shareSnapshot";
 import { RefreshState } from "./refreshState";
 import { RenderScheduler } from "./renderScheduler";
 import { primaryMeterTrend, type MeterTrend, type UsageUnit } from "./usageUnits";
@@ -79,7 +82,7 @@ import { gsap } from "gsap";
 import { RTK_RANGES, rtkDailySeries, type RtkRange, type RtkDay, type RtkTotals } from "./rtkDaily";
 import { chooseWallpaper, initWallpaper, removeWallpaper, wallpaperState } from "./wallpaper";
 import paneLogo from "./assets/pane-logo.png?inline";
-import paneIcon from "./assets/pane-icon.png?inline";
+import pixelFontDataUrl from "./assets/fonts/fusion-pixel-12px-zh_hans.woff2?inline";
 import authAvatarFallback from "./assets/auth-avatar-robot.webp";
 import { initialTourPending } from "./onboardingState";
 import { fingerprintIdentity, reconcileDiscovery, type DiscoveryBaseline } from "./accountDiscovery";
@@ -9336,110 +9339,35 @@ function computeWhatsNew(version: string): ChangelogSection[] | null {
   return out.length ? out : null;
 }
 
-/// Rasterizes one prepared element (a curated card clone, or the spend
-/// envelope) into a PNG data URL. Page CSS is collected with animations
-/// frozen at their final state (static SVG rasterization would otherwise
-/// render entrance animations invisible), the element is measured offscreen,
-/// wrapped in the snapshot frame (pad + logo foot), rendered through an SVG
-/// image document, and drawn onto a 2x canvas.
+/// Provider-card snapshots keep the original unframed signature; themed
+/// usage reports go through renderThemedSnapshot with their own frame colors.
 async function renderElementSnapshot(el: HTMLElement, W: number): Promise<string> {
-  await document.fonts.ready;
-  const S = 2;
-  const PAD = 20; // frame around the card, like the Mac share cards
-  const FOOT = 30; // logo + tagline row
+  return renderSnapshot(el, W, {
+    tagline: t("share.tagline"),
+    colorPalette: normalizeColorPalette(config.colorPalette),
+  });
+}
 
-  let css = "";
-  const appendRules = (rules: CSSRuleList) => {
-    for (const rule of Array.from(rules)) {
-      // SVG image dimensions include the 2x export scale; media queries
-      // must retain the live window's layout rather than reflow at 2x width.
-      if (rule instanceof CSSMediaRule) {
-        if (matchMedia(rule.conditionText).matches) appendRules(rule.cssRules);
-      } else css += rule.cssText + "\n";
-    }
-  };
-  // Installed packs inject their whole (self-contained) stylesheet, artwork
-  // included. A snapshot only needs the pack it was taken under; carrying the
-  // others would bloat the SVG data URL by megabytes for no visible effect.
-  for (const sheet of Array.from(document.styleSheets)) {
-    try {
-      appendRules(sheet.cssRules);
-    } catch {
-      // Inaccessible sheet (shouldn't happen — all styles are bundled).
-    }
-  }
-  // Static rasterization renders CSS animations at time zero, which for
-  // the entrance animations means an invisible card. Freeze final state.
-  // The body's inherited text styles are re-declared on the wrapper since
-  // the snapshot document has no <body>.
-  const bodyStyle = getComputedStyle(document.body);
-  css +=
-    "*{animation:none!important;transition:none!important}" +
-    "#snap-root .share-btn{display:none!important}" +
-    `#snap-foot{display:flex;align-items:center;justify-content:center;gap:6px;` +
-    `height:${FOOT}px;color:var(--muted-foreground);font-size:12px}` +
-    "#snap-foot img{width:16px;height:16px;border-radius:4px}";
+const SHARE_THEME_FRAME: Record<ShareTheme, { background: string; footColor: string }> = {
+  cream: { background: "#efe3cf", footColor: "#7a5c45" },
+  wrapped: { background: "#1a0e4d", footColor: "#cbbcf5" },
+  neon: { background: "#05030a", footColor: "#9d8cc4" },
+  receipt: { background: "#cfc6b2", footColor: "#5a5140" },
+  activity: { background: "#eaf1f6", footColor: "#64748b" },
+  minimax: { background: "#050505", footColor: "#a3a3a3" },
+  editorial: { background: "#efe8da", footColor: "#555555" },
+};
 
-  el.style.margin = "0";
-  el.style.width = `${W}px`;
-  el.style.boxSizing = "border-box";
-
-  // The curated clone is shorter than the on-screen card (chrome removed),
-  // so measure IT — briefly attached offscreen — instead of sizing the
-  // canvas from the original and leaving dead space.
-  el.style.position = "fixed";
-  el.style.left = "-99999px";
-  el.style.top = "0";
-  document.body.appendChild(el);
-  // scrollHeight catches content that overflows the measured box (narrow
-  // cards wrap more, and a clipped tagline in the saved PNG is unfixable
-  // afterwards). The extra 12px is breathing room for the footer row.
-  const H = Math.ceil(Math.max(el.getBoundingClientRect().height, el.scrollHeight));
-  el.remove();
-  el.style.position = "";
-  el.style.left = "";
-  el.style.top = "";
-  const W2 = W + PAD * 2;
-  const H2 = H + PAD * 2 + FOOT + 12;
-  css +=
-    `#snap-root{font-family:${bodyStyle.fontFamily};font-size:${bodyStyle.fontSize};` +
-    `color:${bodyStyle.color};letter-spacing:${bodyStyle.letterSpacing};` +
-    `background:var(--background);padding:${PAD}px;box-sizing:border-box;` +
-    `width:${W2}px;height:${H2}px}`;
-
-  // data-theme / data-density live on <html>; :root of the snapshot
-  // document is the <svg>, so the attributes are mirrored there for the
-  // :root[data-…] rules to keep matching.
-  const root = document.documentElement;
-  const svgMarkup =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${W2 * S}" height="${H2 * S}" ` +
-    `viewBox="0 0 ${W2} ${H2}" data-theme="${root.dataset.theme ?? ""}" ` +
-    `data-density="${root.dataset.density ?? ""}" data-color-palette="${normalizeColorPalette(config.colorPalette)}" ` +
-    `style="${escapeHtml(root.style.cssText)}">` +
-    // CDATA so CSS containing XML-special characters (`<`, `&` — e.g. in
-    // a content: string) can never malform the snapshot document. A
-    // literal "]]>" inside CSS would end the section early, so split it.
-    // An SVG-namespace style is parsed as CSS in an SVG image document;
-    // XHTML style + CDATA inside foreignObject loses theme rules in Chromium.
-    `<style xmlns="http://www.w3.org/2000/svg"><![CDATA[${css.split("]]>").join("]]]]><![CDATA[>")}]]></style>` +
-    `<foreignObject width="${W2}" height="${H2}">` +
-    `<div xmlns="http://www.w3.org/1999/xhtml" id="snap-root">` +
-    new XMLSerializer().serializeToString(el) +
-    `<div id="snap-foot"><img src="${paneIcon}" alt="" /><span>${escapeHtml(t("share.tagline"))}</span></div>` +
-    `</div></foreignObject></svg>`;
-
-  const img = new Image();
-  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
-  await img.decode();
-
-  const canvas = document.createElement("canvas");
-  canvas.width = W2 * S;
-  canvas.height = H2 * S;
-  const ctx = canvas.getContext("2d")!;
-  ctx.drawImage(img, 0, 0);
-
-  const dataUrl = canvas.toDataURL("image/png");
-  return dataUrl;
+async function renderThemedSnapshot(el: HTMLElement, W: number, theme: ShareTheme): Promise<string> {
+  if (theme === "receipt") await ensurePixelFontLoaded(pixelFontDataUrl);
+  const frame = SHARE_THEME_FRAME[theme];
+  return renderSnapshot(el, W, {
+    background: frame.background,
+    footColor: frame.footColor,
+    extraCss: theme === "receipt" ? pixelFontFaceCss(pixelFontDataUrl) : undefined,
+    tagline: t("share.tagline"),
+    colorPalette: normalizeColorPalette(config.colorPalette),
+  });
 }
 
 async function copyShareDataUrl(dataUrl: string): Promise<void> {
@@ -9462,17 +9390,42 @@ function shareFileName(label: string): string {
 /// makes the rendered image and the result visible next to the action.
 let dismissSharePreview: (() => void) | null = null;
 let dismissStatePreview: (() => void) | null = null;
+let shareThemeChoice: ShareTheme = "cream";
+
+interface SharePreviewStudio {
+  range: ShareRange;
+  theme: ShareTheme;
+  build: (range: ShareRange, theme: ShareTheme) => Promise<{ el: HTMLElement; W: number; title: string; fileName: string }>;
+}
+
+function shareStudioControlsHtml(range: ShareRange, theme: ShareTheme): string {
+  const ranges = (Object.keys(SHARE_RANGE_LABEL) as ShareRange[])
+    .map(
+      (r) =>
+        `<button type="button" class="share-control-chip" data-share-range-pick="${r}" aria-pressed="${r === range}">${escapeHtml(t(SHARE_RANGE_LABEL[r]))}</button>`,
+    )
+    .join("");
+  const themes = SHARE_THEMES.map(
+    (item) =>
+      `<button type="button" class="share-control-chip" data-share-theme-pick="${item.id}" aria-pressed="${item.id === theme}"><span class="share-theme-swatch sw-${item.id}" aria-hidden="true"></span>${escapeHtml(t(item.labelKey))}</button>`,
+  ).join("");
+  return `
+    <div class="share-control-row" data-share-range-row><span class="share-control-label">${escapeHtml(t("share.rangeLabel"))}</span>${ranges}</div>
+    <div class="share-control-row" data-share-theme-row><span class="share-control-label">${escapeHtml(t("share.styleLabel"))}</span>${themes}</div>`;
+}
 
 function openSharePreview(
   el: HTMLElement,
   W: number,
-  opts: { title: string; fileName: string; trigger?: HTMLElement },
+  opts: { title: string; fileName: string; trigger?: HTMLElement; studio?: SharePreviewStudio },
 ): void {
   dismissSharePreview?.();
   const trigger = opts.trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  const unlockScroll = lockBackgroundScroll();
   const shell = mountDialogShell({
     overlayId: "share-preview-overlay",
     onClose: () => {
+      unlockScroll();
       if (dismissSharePreview === shell.close) dismissSharePreview = null;
       // An explicit trigger can differ from whatever held focus when the card
       // was rendered, and that is the node the user expects to come back to.
@@ -9480,6 +9433,7 @@ function openSharePreview(
     },
   });
   const overlay = shell.host;
+  const studio = opts.studio;
   overlay.innerHTML = `
     <div class="share-preview" role="dialog" aria-modal="true" aria-labelledby="share-preview-title">
       <div class="share-preview-head">
@@ -9489,6 +9443,7 @@ function openSharePreview(
         </div>
         <button type="button" class="share-preview-close" aria-label="${escapeHtml(t("share.close"))}" title="${escapeHtml(t("share.close"))}">${uiIcon("x")}</button>
       </div>
+      <div class="share-preview-controls"${studio ? "" : " hidden"}>${studio ? shareStudioControlsHtml(studio.range, studio.theme) : ""}</div>
       <div class="share-preview-stage">
         <span class="share-preview-loading" role="status">${escapeHtml(t("share.generating"))}</span>
         <img class="share-preview-image" alt="" hidden>
@@ -9504,15 +9459,31 @@ function openSharePreview(
   shell.focusFirst(overlay.querySelector<HTMLElement>(".share-preview-close"));
   dismissSharePreview = close;
 
+  const heading = overlay.querySelector<HTMLElement>("#share-preview-title")!;
+  const controls = overlay.querySelector<HTMLElement>(".share-preview-controls")!;
   const image = overlay.querySelector<HTMLImageElement>(".share-preview-image")!;
   const loading = overlay.querySelector<HTMLElement>(".share-preview-loading")!;
   const result = overlay.querySelector<HTMLElement>(".share-preview-result")!;
   const copy = overlay.querySelector<HTMLButtonElement>(".share-preview-copy")!;
   const save = overlay.querySelector<HTMLButtonElement>(".share-preview-save")!;
   let dataUrl = "";
+  let fileName = opts.fileName;
+  let renderSeq = 0;
 
-  void renderElementSnapshot(el, W)
-    .then((url) => {
+  async function renderCard(target: HTMLElement, width: number, theme?: ShareTheme): Promise<void> {
+    const seq = ++renderSeq;
+    dataUrl = "";
+    copy.disabled = true;
+    save.disabled = true;
+    loading.hidden = false;
+    image.hidden = true;
+    result.textContent = "";
+    result.classList.remove("error");
+    try {
+      const url = theme
+        ? await renderThemedSnapshot(target, width, theme)
+        : await renderElementSnapshot(target, width);
+      if (seq !== renderSeq) return;
       dataUrl = url;
       image.src = url;
       image.hidden = false;
@@ -9520,12 +9491,65 @@ function openSharePreview(
       copy.disabled = false;
       save.disabled = false;
       copy.focus();
-    })
-    .catch((err) => {
+    } catch (err) {
+      if (seq !== renderSeq) return;
       loading.hidden = true;
       result.textContent = t("share.renderFailed", { err: String(err) });
       result.classList.add("error");
+    }
+  }
+
+  let studioState = studio ? { range: studio.range, theme: studio.theme } : null;
+  async function applyStudioPick(nextRange: ShareRange, nextTheme: ShareTheme): Promise<void> {
+    if (!studio || !studioState) return;
+    studioState = { range: nextRange, theme: nextTheme };
+    shareThemeChoice = nextTheme;
+    controls.querySelectorAll<HTMLButtonElement>("[data-share-range-pick]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.shareRangePick === nextRange));
     });
+    controls.querySelectorAll<HTMLButtonElement>("[data-share-theme-pick]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.shareThemePick === nextTheme));
+    });
+    const seq = ++renderSeq;
+    dataUrl = "";
+    copy.disabled = true;
+    save.disabled = true;
+    loading.hidden = false;
+    image.hidden = true;
+    result.textContent = "";
+    result.classList.remove("error");
+    try {
+      const built = await studio.build(nextRange, nextTheme);
+      if (seq !== renderSeq) return;
+      fileName = built.fileName;
+      heading.textContent = built.title;
+      await renderCard(built.el, built.W, nextTheme);
+    } catch (err) {
+      if (seq !== renderSeq) return;
+      loading.hidden = true;
+      result.textContent = t("share.renderFailed", { err: String(err) });
+      result.classList.add("error");
+    }
+  }
+
+  if (studio && studioState) {
+    controls.addEventListener("click", (event) => {
+      const target = event.target as HTMLElement;
+      const rangePick = target.closest<HTMLElement>("[data-share-range-pick]");
+      if (rangePick && studioState) {
+        const next = rangePick.dataset.shareRangePick as ShareRange;
+        if (next !== studioState.range) void applyStudioPick(next, studioState.theme);
+        return;
+      }
+      const themePick = target.closest<HTMLElement>("[data-share-theme-pick]");
+      if (themePick && studioState) {
+        const next = themePick.dataset.shareThemePick as ShareTheme;
+        if (next !== studioState.theme) void applyStudioPick(studioState.range, next);
+      }
+    });
+  }
+
+  void renderCard(el, W, studio?.theme);
 
   copy.addEventListener("click", () => {
     if (!dataUrl) return;
@@ -9536,8 +9560,9 @@ function openSharePreview(
         result.classList.remove("error");
       })
       .catch((err) => {
-        result.textContent = t("share.copyFailed", { err: String(err) });
+        result.textContent = `${t("share.copyFailed", { err: String(err) })} ${t("share.copyFallback")}`;
         result.classList.add("error");
+        if (!save.disabled) save.focus();
       })
       .finally(() => {
         copy.disabled = false;
@@ -9548,7 +9573,7 @@ function openSharePreview(
     if (!dataUrl) return;
     save.disabled = true;
     const pngBase64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-    void invoke<string>("save_share_image", { pngBase64, suggestedName: opts.fileName })
+    void invoke<string>("save_share_image", { pngBase64, suggestedName: fileName })
       .then((path) => {
         result.textContent = t("share.saved", { path });
         result.classList.remove("error");
@@ -9564,7 +9589,7 @@ function openSharePreview(
 }
 
 /// Opens the share preview for one provider card. The total-spend button
-/// lands on the range menu instead and previews a spend envelope.
+/// opens the themed usage-report studio instead.
 async function shareCard(id: string, trigger?: HTMLElement): Promise<void> {
   const status = document.querySelector("#status")!;
   try {
@@ -9598,9 +9623,9 @@ async function shareCard(id: string, trigger?: HTMLElement): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Spend envelope share (ticket 082-04): the total-spend share button opens a
-// time-range menu, and the copy is a purpose-built envelope template for the
-// chosen window — not a screenshot of whatever tabs happen to be active.
+// Usage-report share (#106): the total-spend share button opens the studio
+// (range + theme + preview + copy/save) built from the read-only UsageReport
+// snapshot — not a screenshot of whatever tabs happen to be active.
 // ---------------------------------------------------------------------------
 
 type ShareRange = "today" | "yesterday" | "d7" | "d30" | "all";
@@ -9612,17 +9637,6 @@ const SHARE_RANGE_LABEL: Record<ShareRange, string> = {
   d30: "spend.days30",
   all: "spend.rangeAll",
 };
-
-/// The same entries the spend panel renders for a window — grouped by the
-/// user's tool/model toggle — so the copied numbers can never disagree with
-/// the chosen range.
-function envelopeEntries(range: ShareRange): DonutEntry[] {
-  const byModel = config.spendGrouping === "model";
-  if (range === "today" || range === "yesterday") {
-    return byModel ? modelDonutEntries(range) : donutEntries(range);
-  }
-  return byModel ? modelEntriesForRange(range) : donutEntriesForRange(range);
-}
 
 /// Qoder CN's local transcript ledger for one spend window. Credits are
 /// measured; billed tokens are derived and join the token views as
@@ -9673,6 +9687,15 @@ function qoderModelSource(tab: SpendTab | RangeTab): { id: string; name: string;
     : [];
 }
 
+function measuredUsageRow(row: ReturnType<typeof creditEntriesForRange>[number]): string {
+  const providerId = row.id === "qodercn-local" ? "qodercn" : row.id;
+  const icon = providerVisual(providerId)?.iconSvg;
+  const mark = icon ? `<span class="legend-ico" aria-hidden="true">${icon}</span>`
+    : `<span class="dot" aria-hidden="true" style="background:${spendColor(providerId)}"></span>`;
+  return `<span class="spend-credit-item">${mark}<span class="spend-credit-name">${escapeHtml(row.name)}</span>
+    <span class="spend-credit-value">${escapeHtml(formatUsageQuantity(row.value, row.unit))}</span>${row.note ? `<span class="spend-credit-note">${escapeHtml(row.note)}</span>` : ""}</span>`;
+}
+
 function creditEntriesForRange(range: ShareRange): { id: string; name: string; value: number; unit: UsageUnit; note?: string }[] {
   const qoder = qoderWindowFor(range);
   // Online samples and local transcripts have different coverage (other
@@ -9705,106 +9728,131 @@ function creditEntriesForRange(range: ShareRange): { id: string; name: string; v
   return rows.sort((a, b) => a.name.localeCompare(b.name, localeTag()));
 }
 
-function measuredUsageRow(row: ReturnType<typeof creditEntriesForRange>[number]): string {
-  const providerId = row.id === "qodercn-local" ? "qodercn" : row.id;
-  const icon = providerVisual(providerId)?.iconSvg;
-  const mark = icon ? `<span class="legend-ico" aria-hidden="true">${icon}</span>`
-    : `<span class="dot" aria-hidden="true" style="background:${spendColor(providerId)}"></span>`;
-  return `<span class="spend-credit-item">${mark}<span class="spend-credit-name">${escapeHtml(row.name)}</span>
-    <span class="spend-credit-value">${escapeHtml(formatUsageQuantity(row.value, row.unit))}</span>${row.note ? `<span class="spend-credit-note">${escapeHtml(row.note)}</span>` : ""}</span>`;
+/// One read-only report snapshot for a window, fed to the shared adapter.
+/// Sources are the same ledger rows the spend panel reads; account ids and
+/// user notes never enter the report.
+function shareReportInput(range: ShareRange): UsageReportInput {
+  const providers: UsageReportInput["providers"][number][] = [];
+  if (range === "today" || range === "yesterday" || range === "d30") {
+    const tab: SpendTab = range === "today" ? "today" : range === "yesterday" ? "yesterday" : "last30";
+    for (const row of lastSpend) {
+      providers.push({
+        id: row.id,
+        name: row.name,
+        cost: row[tab].cost,
+        tokens: row[tab].tokens,
+        models: row[tab].models,
+        estimated: row.estimated === true,
+        unpriced: row.unpriced,
+      });
+    }
+    const qoder = qoderSpendEntry(tab);
+    if (qoder) {
+      providers.push({
+        id: QODER_SPEND_ID,
+        name: t("qoder.localName"),
+        cost: 0,
+        tokens: qoder.w.tokens,
+        models: qoder.w.models,
+        estimated: true,
+      });
+    }
+  } else {
+    const rows = range === "d7" ? lastSpendHistory.d7 : lastSpendHistory.all;
+    for (const row of rows) {
+      providers.push({
+        id: row.id,
+        name: providerDisplayName(providerFamily(row.id)),
+        cost: row.cost,
+        tokens: row.tokens,
+        models: row.models,
+        estimatedDays: row.estimated_days,
+      });
+    }
+    const qoder = qoderSpendEntry(range);
+    if (qoder) {
+      providers.push({
+        id: QODER_SPEND_ID,
+        name: t("qoder.localName"),
+        cost: 0,
+        tokens: qoder.w.tokens,
+        models: qoder.w.models,
+        estimated: true,
+      });
+    }
+  }
+  return {
+    range,
+    today: localDayKey(new Date()),
+    ready: spendLoaded,
+    providers,
+    credits: creditEntriesForRange(range).map((row) => ({
+      id: row.id,
+      name: row.name,
+      value: row.value,
+      unit: row.unit,
+      note: row.note,
+    })),
+    daily: lastSpendDaily.map((row) => ({
+      day: row.day,
+      id: row.id,
+      cost: row.cost,
+      tokens: row.tokens,
+    })),
+  };
+}
+
+function buildShareCardElement(report: ReturnType<typeof buildUsageReport>, theme: ShareTheme): HTMLElement {
+  const host = document.createElement("div");
+  host.innerHTML = renderShareCardHtml(theme, report, {
+    t,
+    visual: (id) => {
+      const visual = providerVisual(id);
+      return visual ? { svg: visual.iconSvg, color: spendColor(providerFamily(id)) } : undefined;
+    },
+    localeTag: localeTag(),
+  });
+  return host.firstElementChild as HTMLElement;
 }
 
 async function shareSpendEnvelope(range: ShareRange, trigger?: HTMLElement): Promise<void> {
   const status = document.querySelector("#status")!;
   try {
-    const entries = envelopeEntries(range);
-    const credits = creditEntriesForRange(range);
-    const totals = entries.reduce(
-      (acc, e) => ({ cost: acc.cost + e.w.cost, tokens: acc.tokens + e.w.tokens }),
-      { cost: 0, tokens: 0 },
-    );
-    const estimated = estimatedTokensFor(entries);
-    const estimateNote = estimated > 0
-      ? ` · ${t("spend.estimatedIncluded", { n: fmtTokens(estimated) })}`
-      : "";
-    // Bars track the active metric so the visual matches the printed values.
-    const metricVal = (w: SpendWindow) => spendVal(w);
-    const denom = Math.max(...entries.map((e) => metricVal(e.w)), 0);
-    const shown = entries.slice(0, 6);
-    const overflow = entries.length - shown.length;
-    const lead = (id: string) => {
-      const icon = providerVisual(id)?.iconSvg;
-      return icon
-        ? `<span class="legend-ico">${icon}</span>`
-        : `<span class="dot" style="background:${spendColor(id)}"></span>`;
+    const W = 420;
+    const build = async (nextRange: ShareRange, nextTheme: ShareTheme) => {
+      const report = buildUsageReport(shareReportInput(nextRange));
+      if (nextTheme === "receipt") await ensurePixelFontLoaded(pixelFontDataUrl);
+      const el = buildShareCardElement(report, nextTheme);
+      const title = `${t("share.reportTitle")} · ${t(SHARE_RANGE_LABEL[nextRange])}`;
+      const fileName = shareFileName(`${t("share.reportTitle")}-${t(SHARE_RANGE_LABEL[nextRange])}-${nextTheme}`);
+      return { el, W, title, fileName };
     };
-    const rows = shown
-      .map((e) => {
-        const pct = denom > 0 ? Math.max(2, Math.round((metricVal(e.w) / denom) * 100)) : 0;
-        return `<div class="envelope-row">${lead(e.s.id)}<span class="envelope-name">${escapeHtml(e.s.name)}</span><span class="envelope-bar" aria-hidden="true"><i style="width:${pct}%;background:${spendColor(e.s.id)}"></i></span><span class="envelope-val">${escapeHtml(fmtSpendVal(e.w))}</span></div>`;
-      })
-      .join("");
-    const body = entries.length
-      ? `${rows}${overflow > 0 ? `<div class="envelope-more">+${overflow}</div>` : ""}`
-      : credits.length ? "" : `<div class="envelope-empty">${escapeHtml(t("spend.noUsage"))}</div>`;
-    const creditBody = credits.length ? `<div class="spend-credits"><span class="spend-credits-label">${escapeHtml(t("usage.meters"))}</span>${credits.map(measuredUsageRow).join("")}</div>` : "";
-
-    const card = document.createElement("div");
-    card.className = "envelope snap-card";
-    card.innerHTML = `
-      <div class="envelope-head"><span class="envelope-title">${escapeHtml(t("spend.title"))}</span><span class="envelope-chip">${escapeHtml(t(SHARE_RANGE_LABEL[range]))}</span></div>
-      <div class="envelope-total">${escapeHtml(fmtMoney(totals.cost))} · ${escapeHtml(t("card.tokens", { n: fmtTokens(totals.tokens) }))}${escapeHtml(estimateNote)}</div>
-      <div class="envelope-rows">${body}</div>${creditBody}`;
-    const live = document.querySelector<HTMLElement>("article.total-spend");
-    const W = live ? Math.ceil(live.getBoundingClientRect().width) : 380;
-    const title = `${t("spend.title")} · ${t(SHARE_RANGE_LABEL[range])}`;
-    openSharePreview(card, W, { title, fileName: shareFileName(title), trigger });
+    const initial = buildUsageReport(shareReportInput(range));
+    if (shareThemeChoice === "receipt") await ensurePixelFontLoaded(pixelFontDataUrl);
+    const card = buildShareCardElement(initial, shareThemeChoice);
+    const title = `${t("share.reportTitle")} · ${t(SHARE_RANGE_LABEL[range])}`;
+    const fileName = shareFileName(`${t("share.reportTitle")}-${t(SHARE_RANGE_LABEL[range])}-${shareThemeChoice}`);
+    openSharePreview(card, W, {
+      title,
+      fileName,
+      trigger,
+      studio: { range, theme: shareThemeChoice, build },
+    });
   } catch (err) {
     status.textContent = t("footer.shareFailed", { err: String(err) });
   }
 }
 
-/// Time-range menu behind the total-spend share button. Same overlay/menu
-/// styling as the card group menu; Esc and outside clicks dismiss.
+/// Total-spend share entry: opens the usage-report studio with range, style,
+/// preview, copy and save. The original function name stays so the card button
+/// wiring is unchanged.
 function openShareRangeMenu(anchor: HTMLElement): void {
   hideSpendPop();
   closeGroupMenu();
   const current: ShareRange = rangeSelected ? rangeTab : spendTab === "yesterday" ? "yesterday" : "today";
-  const unlockScroll = lockBackgroundScroll();
-  const shell = mountDialogShell({
-    overlayClass: "group-menu-overlay",
-    arrowKeys: true,
-    onClose: () => { unlockScroll(); releaseGroupMenuSlot(shell); },
-  });
-  dismissGroupMenu = shell.close;
-  const overlay = shell.host;
-  overlay.innerHTML = `
-    <div class="group-menu" role="menu">
-      <div class="group-menu-title">${escapeHtml(t("share.rangeTitle"))}</div>
-      ${(Object.keys(SHARE_RANGE_LABEL) as ShareRange[])
-        .map(
-          (r) =>
-            `<button type="button" role="menuitemradio" aria-checked="${r === current}" class="group-menu-item${r === current ? " on" : ""}" data-share-range="${r}"><span class="group-menu-check">${r === current ? uiIcon("check") : ""}</span>${escapeHtml(t(SHARE_RANGE_LABEL[r]))}</button>`,
-        )
-        .join("")}
-    </div>`;
-  const close = shell.close;
-  overlay.addEventListener("click", (e) => {
-    const pick = (e.target as HTMLElement).closest<HTMLElement>("[data-share-range]");
-    if (pick) {
-      close();
-      void shareSpendEnvelope(pick.dataset.shareRange as ShareRange, anchor);
-      return;
-    }
-    if (e.target === overlay) close();
-  });
-  // Drop the menu under the button's right edge, clamped inside the window.
-  const menu = overlay.querySelector<HTMLElement>(".group-menu")!;
-  placeMenuAt(menu, anchor.getBoundingClientRect(), { align: "right", gap: 4 });
-  shell.focusFirst(menu.querySelector<HTMLElement>(".group-menu-item"));
+  void shareSpendEnvelope(current, anchor);
 }
 
-// ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // First-run spotlight tour (ticket 082-05). Steps highlight one entry point
 // at a time with a dimmed hole and a small card: 上一步 / 下一步 / 跳过.
@@ -24367,9 +24415,9 @@ async function openSettingsPanel(): Promise<void> {
     }
     const shareBtn = target.closest<HTMLElement>("[data-share]");
     if (shareBtn) {
-      // The total-spend copy is range-scoped (ticket 082-04): pick a window
-      // first, then the envelope template for that window goes to the
-      // clipboard. Provider cards keep the instant as-is snapshot.
+      // The total-spend copy is range-scoped: the studio picks a window and a
+      // theme, previews the same snapshot, then copies or saves it. Provider
+      // cards keep the instant as-is snapshot.
       if (shareBtn.dataset.share === "__total__") openShareRangeMenu(shareBtn);
       else void shareCard(shareBtn.dataset.share!, shareBtn);
       return;
