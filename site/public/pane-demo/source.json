@@ -1,8 +1,8 @@
 {
-  "version": "0.13.8",
+  "version": "0.14.0-rc.1",
   "files": {
     "index.html": "cb8af5af3495d11af1906079db0391a683eb8a6839699bb7e610b13d5e3e0955",
-    "package.json": "a77464404ac94e452490b59710cb3e2137117387c761144c36daacc9a1e6cb6a",
+    "package.json": "2c3c1d238043d8b58f9768a3623adf59d0d35ab0cf7c85c5cf96241ceaba96dc",
     "pnpm-lock.yaml": "ef76ede7d7aa3c92fe3f3568f9151ddcebeaf584caf9dfdbced540adf4564fce",
     "src/accountDiscovery.ts": "ed66526effbab5337e1087af1db0caeedcc3f8018f6f6468224c7511ee0e4c34",
     "src/appearancePreferences.ts": "916eb71484cf5b61bc19e446f4cc98710605c2143c09e87b2f88a10b997e6d6c",
