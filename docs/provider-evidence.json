@@ -365,7 +365,7 @@
     "estimatePolicy": "third_party_manual_binding",
     "modelDialSourceUrl": "https://modeldial.com/subscriptions",
     "updatedAt": "2026-12-22",
-    "notes": "本地语言服务 + Cloud Code OAuth；精确识别 loadCodeAssist UNSUPPORTED_CLIENT 与 403 SUBSCRIPTION_REQUIRED 为 gemini_cli_discontinued（ErrorKind::Unsupported），不误报登录过期且不吞掉其他 403。"
+    "notes": "本地语言服务（hub_*.json + Orca/CLI cli_*.json 按 PID 匹配）+ Cloud Code OAuth（gemini:antigravity-unified / gemini:antigravity）；精确识别 UNSUPPORTED_CLIENT 与 403 SUBSCRIPTION_REQUIRED；消费扫描覆盖 ~/.gemini/antigravity*、Orca agy-sessions、~/.gemini/sessions 与 T3 Code，并纳入 -wal 缓存新鲜度。"
   },
   {
     "family": "deepseek",

@@ -48,7 +48,7 @@
 | Hermes Desktop | `%LOCALAPPDATA%/hermes/state.db` | `session_model_usage` 累计桶 | MiniMax/OpenRouter 路由分流 |
 | Qwen Code | `~/.qwen/usage/token-usage-*.jsonl` | 每请求 token ledger | 只读近 31 天 |
 | Kimi Code | Kimi code home 下 `sessions/**/*.jsonl` | `usage.record` turn 桶 | Moonshot 前缀归一化 |
-| Antigravity IDE / CLI | `~/.gemini/antigravity*/conversations/*.db` | SQLite `gen_metadata` 中的 protobuf usage（1=system/2=input/3=output/5=cacheRead） | 按事件时间戳归属日（`steps.metadata`，field 1 = Timestamp；缺省降级摘要日期→库 mtime） |
+| Antigravity IDE / CLI / Orca | `~/.gemini/antigravity*/conversations/*.db`、`%APPDATA%/orca/agy-sessions/<32-hex>/conversations/*.db`、`~/.gemini/sessions/<32-hex>/conversations/*.db`、`~/.t3/{userdata,dev}/providers/antigravity/*/antigravity-acp/conversations/*.db` | SQLite `gen_metadata` 中的 protobuf usage（1=system/2=input/3=output/5=cacheRead，19=model id） | Orca slot 优先并按会话 ID 去重防双计；按 `steps.metadata` 事件时间归日；`db_and_wal_stamp` 把 `-wal` mtime/size 纳入缓存新鲜度 |
 | Cursor IDE | 认证后的 usage-events CSV | 远端 CSV 的已汇总 token | 需要 Cursor 可用认证；本地无日志时属于运行时来源 |
 | WorkBuddy CN | `~/.workbuddy/projects/**/*.jsonl` | `message.usage` / `providerData.usage` / 顶层 `usage`；input 含 cache read | `subagents/` 排除；跨文件共享请求指纹（2026-10-21） |
 | WorkBuddy AI | `~/.workbuddy-ai/projects` + `sessions` | 同上 | 与 CN 分开成卡，绝不合并（2026-10-19） |

@@ -275,10 +275,10 @@ pub fn registry() -> Vec<SourceSpec> {
             form: "SQLite protobuf conversation ledger",
             collector: "decode_antigravity_call",
             roots: || {
-                vec![
-                    p(&[".gemini", "antigravity", "conversations"]),
-                    p(&[".gemini", "antigravity-cli", "conversations"]),
-                ]
+                super::antigravity_base_dirs()
+                    .into_iter()
+                    .map(|base| base.join("conversations"))
+                    .collect()
             },
             feeds: &["antigravity"],
             runtime: false,

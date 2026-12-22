@@ -128,18 +128,58 @@ fn flag_value(tokens: &[&str], flag: &str) -> Option<String> {
     None
 }
 
-fn hub_discovery_dir() -> Option<std::path::PathBuf> {
-    dirs::home_dir().map(|home| {
-        home.join(".gemini")
-            .join("antigravity")
-            .join("daemon")
-    })
+fn hub_discovery_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        let gemini = home.join(".gemini");
+        if let Ok(entries) = std::fs::read_dir(&gemini) {
+            let mut editions: Vec<std::path::PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("antigravity"))
+                })
+                .collect();
+            editions.sort();
+            for ed in editions {
+                dirs.push(ed.join("daemon"));
+            }
+        }
+        push_orca_slot_subdirs(&gemini.join("sessions"), "daemon", &mut dirs);
+    }
+    if let Some(cfg) = crate::platform::config_home() {
+        push_orca_slot_subdirs(&cfg.join("orca").join("agy-sessions"), "daemon", &mut dirs);
+    }
+    dirs
+}
+
+fn push_orca_slot_subdirs(root: &std::path::Path, leaf: &str, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut slots: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+        .collect();
+    slots.sort();
+    for slot in slots {
+        out.push(slot.join(leaf));
+    }
 }
 
 /// Newer Antigravity builds drop `--csrf_token` from the language-server
-/// command line and write it to `~/.gemini/antigravity/daemon/hub_<port>.json`
-/// instead. Match the file by process id so a stale hub from another pid is
-/// never reused.
+/// command line and write it to `daemon/hub_<port>.json` (desktop) or
+/// `daemon/cli_<port>.json` (Orca/CLI slots). Match the file by process id so
+/// a stale daemon record from another pid is never reused.
 fn hub_discovery_for_pid(
     dir: &std::path::Path,
     pid: u32,
@@ -148,7 +188,9 @@ fn hub_discovery_for_pid(
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if !name.starts_with("hub_") || !name.ends_with(".json") {
+        let is_daemon_json =
+            (name.starts_with("hub_") || name.starts_with("cli_")) && name.ends_with(".json");
+        if !is_daemon_json {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(entry.path()) else {
@@ -217,10 +259,11 @@ fn discover_language_servers() -> Vec<LanguageServer> {
 
         let mut ports = ports_by_pid.get(&p.pid).cloned().unwrap_or_default();
         if csrf_token.is_empty() {
-            if let Some(dir) = hub_discovery_dir() {
+            for dir in hub_discovery_dirs() {
                 if let Some((hub_csrf, hub_ports)) = hub_discovery_for_pid(&dir, p.pid) {
                     csrf_token = hub_csrf;
                     ports.extend(hub_ports);
+                    break;
                 }
             }
         }
@@ -963,6 +1006,38 @@ mod tests {
         )
         .unwrap();
         assert!(hub_discovery_for_pid(&root, 4242).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hub_discovery_matches_orca_cli_daemon_json_by_pid() {
+        let root = std::env::temp_dir().join(format!(
+            "pane-antigravity-cli-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let slot = root.join("d20ab500d67ffde367157a0b8c4bf956");
+        let daemon = slot.join("daemon");
+        std::fs::create_dir_all(&daemon).unwrap();
+        std::fs::create_dir_all(root.join("not-a-slot")).unwrap();
+        std::fs::write(
+            daemon.join("cli_9496.json"),
+            json!({
+                "pid": 41648,
+                "httpPort": 9496,
+                "httpsPort": 0,
+                "csrfToken": "test-cli-csrf",
+                "lsVersion": "2.42.0"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut discovered = Vec::new();
+        push_orca_slot_subdirs(&root, "daemon", &mut discovered);
+        assert_eq!(discovered, vec![daemon.clone()]);
+        let (csrf, ports) = hub_discovery_for_pid(&daemon, 41648).expect("cli daemon match");
+        assert_eq!(csrf, "test-cli-csrf");
+        assert_eq!(ports, vec![9496]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
