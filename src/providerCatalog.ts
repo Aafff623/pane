@@ -48,7 +48,7 @@ export const providerCatalog: readonly ProviderDefinition[] = [
   { familyId: "deepseek", displayName: "DeepSeek", primaryUnit: "tokens", queryKind: "nativeBalance", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "deepseek" },
   { familyId: "moonshot", displayName: "Kimi API", primaryUnit: "tokens", queryKind: "nativeBalance", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "kimi" },
   { familyId: "elevenlabs", displayName: "ElevenLabs", primaryUnit: "tokens", queryKind: "nativeBalance", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "elevenlabs" },
-  { familyId: "ollama", displayName: "Ollama", primaryUnit: "tokens", queryKind: "localOnly", supportsApiKey: false, supportsExtraAccounts: false, supportsOAuth: false, iconKey: "ollama" },
+  { familyId: "ollama", displayName: "Ollama", primaryUnit: "tokens", queryKind: "composite", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "ollama" },
   { familyId: "codebuff", displayName: "Codebuff", primaryUnit: "tokens", queryKind: "nativeSnapshot", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "codebuff" },
   { familyId: "kilo", displayName: "Kilo", primaryUnit: "tokens", queryKind: "nativeBalance", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "kilo" },
   { familyId: "aihubmix", displayName: "AihubMix", primaryUnit: "tokens", queryKind: "nativeBalance", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "aihubmix" },
@@ -110,6 +110,8 @@ export const providerCatalog: readonly ProviderDefinition[] = [
   { familyId: "mistral", displayName: "Mistral", primaryUnit: "tokens", queryKind: "nativeBalance", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "mistral" },
   { familyId: "perplexity", displayName: "Perplexity", primaryUnit: "tokens", queryKind: "nativeBalance", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "perplexity" },
   { familyId: "volcengine", displayName: "Volcengine Ark", primaryUnit: "tokens", queryKind: "nativeCodingPlan", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "volcengine" },
+  { familyId: "openkodo", displayName: "OpenKodo", primaryUnit: "tokens", queryKind: "nativeCodingPlan", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "openkodo" },
+  { familyId: "api88", displayName: "88API", primaryUnit: "tokens", queryKind: "nativeBalance", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "api88" },
 ];
 
 export function providerFamily(id: string): string {

@@ -58,6 +58,7 @@ pub async fn snapshot() -> Snapshot {
             "Antigravity sign-in expired. Open Antigravity to refresh it.",
             ErrorInfo::new(ErrorKind::AuthExpired),
         ),
+        CloudResult::Discontinued(detail) => discontinued_snapshot(ID, NAME, detail.as_deref()),
         CloudResult::PermissionDenied(detail) => {
             let info = match detail {
                 Some(detail) => ErrorInfo::http(ErrorKind::PermissionDenied, 403)
@@ -318,15 +319,74 @@ async fn try_language_server(server: &LanguageServer) -> Option<Snapshot> {
 enum CloudResult {
     Ok(Snapshot),
     AuthExpired,
+    Discontinued(Option<String>),
     PermissionDenied(Option<String>),
     Unavailable,
     NoCredentials,
+}
+
+/// Stable marker for accounts impacted by Google's personal-account Gemini CLI
+/// client discontinuation (2026-06-18). The credential itself is still valid,
+/// so Pane surfaces `ErrorKind::Unsupported` instead of asking the user to
+/// re-login.
+pub const GEMINI_CLI_DISCONTINUED: &str = "gemini_cli_discontinued";
+
+/// `loadCodeAssist` says this client no longer serves the account when neither
+/// `currentTier` nor `paidTier` is present and `ineligibleTiers` contains
+/// `reasonCode: "UNSUPPORTED_CLIENT"`. Workspace/enterprise accounts with an
+/// active tier stay supported.
+pub(crate) fn gemini_client_unsupported(load_raw: &[u8]) -> bool {
+    let Ok(body) = serde_json::from_slice::<Value>(load_raw) else {
+        return false;
+    };
+    let has_tier = |key: &str| body.get(key).is_some_and(|tier| !tier.is_null());
+    if has_tier("currentTier") || has_tier("paidTier") {
+        return false;
+    }
+    body.get("ineligibleTiers")
+        .and_then(Value::as_array)
+        .is_some_and(|tiers| {
+            tiers.iter().any(|tier| {
+                tier.get("reasonCode").and_then(Value::as_str) == Some("UNSUPPORTED_CLIENT")
+            })
+        })
+}
+
+/// A 403 from quota endpoints with `google.rpc.ErrorInfo.reason ==
+/// "SUBSCRIPTION_REQUIRED"` indicates missing product entitlement rather than
+/// an expired login or a generic scope failure. Other 403 reasons pass through
+/// untouched.
+pub(crate) fn gemini_subscription_required(raw: &[u8]) -> bool {
+    let Ok(body) = serde_json::from_slice::<Value>(raw) else {
+        return false;
+    };
+    body.pointer("/error/details")
+        .and_then(Value::as_array)
+        .is_some_and(|details| {
+            details.iter().any(|detail| {
+                detail.get("reason").and_then(Value::as_str) == Some("SUBSCRIPTION_REQUIRED")
+            })
+        })
+}
+
+fn discontinued_snapshot(id: &str, name: &str, detail: Option<&str>) -> Snapshot {
+    let info_detail = match detail.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(reason) => format!("{GEMINI_CLI_DISCONTINUED}: {reason}"),
+        None => GEMINI_CLI_DISCONTINUED.to_string(),
+    };
+    Snapshot::error_with(
+        id,
+        name,
+        "Gemini CLI client is discontinued for this personal account (re-login will not resolve it).",
+        ErrorInfo::http(ErrorKind::Unsupported, 403).with_detail(info_detail),
+    )
 }
 
 #[derive(Debug)]
 struct CloudHttpError {
     status: u16,
     detail: Option<String>,
+    discontinued: bool,
 }
 
 pub struct StoredToken {
@@ -485,19 +545,37 @@ async fn cloud_call(access_token: &str, path: &str) -> Result<Option<Value>, Clo
             .send()
             .await;
         match resp {
-            Ok(r) if r.status().is_success() => return Ok(r.json::<Value>().await.ok()),
+            Ok(r) if r.status().is_success() => {
+                let raw = match r.bytes().await {
+                    Ok(bytes) => bytes,
+                    Err(_) => return Ok(None),
+                };
+                if path == "/v1internal:loadCodeAssist" && gemini_client_unsupported(&raw) {
+                    return Err(CloudHttpError {
+                        status: 403,
+                        detail: Some("UNSUPPORTED_CLIENT".to_string()),
+                        discontinued: true,
+                    });
+                }
+                return Ok(serde_json::from_slice::<Value>(&raw).ok());
+            }
             Ok(r) if matches!(r.status().as_u16(), 401 | 403) => {
                 let status = r.status().as_u16();
-                let detail = r
-                    .json::<Value>()
-                    .await
+                let raw = r.bytes().await.unwrap_or_default();
+                let discontinued = status == 403 && gemini_subscription_required(&raw);
+                let detail = serde_json::from_slice::<Value>(&raw)
                     .ok()
                     .and_then(|doc| {
                         doc.pointer("/error/message")
                             .and_then(Value::as_str)
                             .map(str::to_string)
-                    });
-                return Err(CloudHttpError { status, detail });
+                    })
+                    .or_else(|| discontinued.then(|| "SUBSCRIPTION_REQUIRED".to_string()));
+                return Err(CloudHttpError {
+                    status,
+                    detail,
+                    discontinued,
+                });
             }
             _ => continue,
         }
@@ -552,6 +630,7 @@ async fn try_cloud() -> CloudResult {
         match cloud_snapshot(token).await {
             Ok(Some(snap)) => return CloudResult::Ok(snap),
             Ok(None) => return CloudResult::Unavailable,
+            Err(error) if error.discontinued => return CloudResult::Discontinued(error.detail),
             Err(error) if error.status == 401 => auth_failed = true,
             Err(error) => permission_denied = Some(error.detail),
         }
@@ -574,6 +653,9 @@ async fn try_cloud() -> CloudResult {
                 match cloud_snapshot(&access).await {
                     Ok(Some(snap)) => CloudResult::Ok(snap),
                     Ok(None) => CloudResult::Unavailable,
+                    Err(error) if error.discontinued => {
+                        CloudResult::Discontinued(error.detail)
+                    }
                     Err(error) if error.status == 401 => CloudResult::AuthExpired,
                     Err(error) => CloudResult::PermissionDenied(error.detail),
                 }
@@ -656,6 +738,9 @@ pub async fn snapshot_for_slot(
             "usage temporarily unavailable",
             ErrorInfo::new(ErrorKind::ServerError),
         ),
+        Err(error) if error.discontinued => {
+            discontinued_snapshot(card_id, card_name, error.detail.as_deref())
+        }
         Err(error) if error.status == 401 => Snapshot::error_with(
             card_id,
             card_name,
@@ -893,6 +978,43 @@ mod tests {
     fn legacy_cache_without_fingerprint_is_ignored() {
         let legacy = json!({ "accessToken": "test-access-old", "expiresAtMs": 1_800_000_000_000i64 });
         assert!(parse_cached_refresh(&legacy, Some("test-refresh-new")).is_none());
+    }
+
+    #[test]
+    fn personal_account_unsupported_client_maps_to_unsupported_not_auth_expired() {
+        let personal = br#"{
+            "allowedTiers": [{"id": "standard-tier", "name": "Gemini Code Assist", "isDefault": true}],
+            "ineligibleTiers": [{"reasonCode": "UNSUPPORTED_CLIENT", "reasonMessage": "no longer supported", "tierId": "free-tier"}],
+            "isWorkspaceUser": false
+        }"#;
+        assert!(gemini_client_unsupported(personal));
+        let snap = discontinued_snapshot(ID, NAME, Some("UNSUPPORTED_CLIENT"));
+        assert_eq!(snap.status, "error");
+        let info = snap.error_info.expect("error_info");
+        assert_eq!(info.kind, ErrorKind::Unsupported);
+        assert_eq!(info.http_status, Some(403));
+        assert!(info.detail.unwrap_or_default().contains(GEMINI_CLI_DISCONTINUED));
+        assert!(!snap.error.unwrap_or_default().to_ascii_lowercase().contains("expired"));
+    }
+
+    #[test]
+    fn workspace_account_with_active_tier_is_not_discontinued() {
+        let with_current = br#"{"currentTier":{"id":"standard-tier"},"ineligibleTiers":[{"reasonCode":"UNSUPPORTED_CLIENT"}]}"#;
+        let with_paid = br#"{"paidTier":{"id":"pro-tier"},"ineligibleTiers":[{"reasonCode":"UNSUPPORTED_CLIENT"}]}"#;
+        assert!(!gemini_client_unsupported(with_current));
+        assert!(!gemini_client_unsupported(with_paid));
+        assert!(!gemini_client_unsupported(b"{}"));
+        assert!(!gemini_client_unsupported(b"not json"));
+    }
+
+    #[test]
+    fn only_subscription_required_403_means_discontinued() {
+        let sub_req = br#"{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SUBSCRIPTION_REQUIRED"}]}}"#;
+        assert!(gemini_subscription_required(sub_req));
+        let other_403 = br#"{"error":{"code":403,"details":[{"reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}"#;
+        assert!(!gemini_subscription_required(other_403));
+        assert!(!gemini_subscription_required(b""));
+        assert!(!gemini_subscription_required(b"not json"));
     }
 
     /// Live probe against this machine's real credentials — run manually via

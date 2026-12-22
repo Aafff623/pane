@@ -57,6 +57,7 @@ mod startup_log;
 mod window_shell;
 use providers::onenewapi::commands;
 mod popover_geometry;
+mod peak_pricing;
 mod pricing;
 mod pricing_timeline;
 mod refresh_gate;

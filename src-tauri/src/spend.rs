@@ -725,7 +725,7 @@ fn observe_scheduled_price_change(scope: &str, model: &str, tier: &str, ts_ms: i
 /// event in this refresh shares one price instant.
 pub(crate) fn probe_price(scope: &str, model: &str, tier: &str, ts_ms: i64) -> Priced {
     observe_scheduled_price_change(scope, model, tier, ts_ms);
-    let priced = match pricing_timeline::resolve(scope, model, tier, ts_ms) {
+    let mut priced = match pricing_timeline::resolve(scope, model, tier, ts_ms) {
         Some(resolved) => Priced { price: resolved.pin, estimated: resolved.estimated },
         None => {
             let live = effective_price(scope, model, tier);
@@ -752,6 +752,9 @@ pub(crate) fn probe_price(scope: &str, model: &str, tier: &str, ts_ms: i64) -> P
             ts_ms,
             pin: priced.price,
         });
+    }
+    if tier == "std" {
+        crate::peak_pricing::adjust_for_scope(scope, model, ts_ms, &mut priced.price);
     }
     priced
 }

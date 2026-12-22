@@ -16,10 +16,12 @@ use std::time::Duration;
 const ID: &str = "mimo";
 const NAME: &str = "MiMo";
 const PAYG_BASE: &str = "https://api.xiaomimimo.com/v1";
+const PAYG_PLATFORM_BALANCE: &str = "https://api.xiaomimimo.com/v1/platform/balance";
 const TOKEN_PLAN_BASE: &str = "https://token-plan-sgp.xiaomimimo.com/v1";
 const PLATFORM_USAGE: &str = "https://platform.xiaomimimo.com/api/v1/tokenPlan/usage";
 const TOKEN_PLAN_SGP_USAGE: &str = "https://token-plan-sgp.xiaomimimo.com/v1/tokenPlan/usage";
 const MONTH_MS: i64 = 30 * 24 * 3600 * 1000;
+const MAX_BODY_BYTES: usize = 128 * 1024;
 
 pub async fn snapshot() -> Snapshot {
     match fetch().await {
@@ -68,15 +70,15 @@ async fn try_json(headers: Vec<(&str, String)>, url: &str) -> Result<Option<(u16
     for (k, v) in headers {
         req = req.header(k, v);
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("request {url}: {e}"))?;
-    let status = resp.status().as_u16();
-    let text = resp.text().await.map_err(|e| format!("read {url}: {e}"))?;
-    match serde_json::from_str::<Value>(&text) {
-        Ok(body) => Ok(Some((status, body))),
-        Err(_) => Ok(None),
+    match super::send_for_json(req, MAX_BODY_BYTES, "mimo").await {
+        Ok(super::JsonReply::Body(body)) => Ok(Some((200, body))),
+        Ok(super::JsonReply::Denied { status, body, .. }) => Ok(Some((
+            status,
+            serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+        ))),
+        Ok(super::JsonReply::Failed { parse_error: true, .. }) => Ok(None),
+        Ok(super::JsonReply::Failed { status, .. }) => Ok(Some((status, Value::Null))),
+        Err(err) => Err(err.message),
     }
 }
 
@@ -153,6 +155,20 @@ async fn fetch_bearer(key: &str) -> Result<Snapshot, String> {
                 Some("MiMo · Token Plan".into()),
                 metrics,
             ));
+        }
+    }
+    // Official PAYG platform balance endpoint (mimo.mi.com/docs/zh-CN/api/asset/balance-get):
+    // `total_available - frozen_balance`; `is_available: false` does not invalidate the key.
+    if let Some((status, body)) = try_json(
+        vec![("Authorization", format!("Bearer {key}"))],
+        PAYG_PLATFORM_BALANCE,
+    )
+    .await?
+    {
+        if status < 400 {
+            if let Some(metrics) = parse_platform_balance(&body) {
+                return Ok(Snapshot::ok(ID, NAME, Some("MiMo · PAYG".into()), metrics));
+            }
         }
     }
     for base in [TOKEN_PLAN_BASE, PAYG_BASE] {
@@ -233,6 +249,46 @@ fn plan_metrics(body: &Value) -> Result<Vec<Metric>, String> {
         return Err("no usable monthUsage items".into());
     }
     Ok(metrics)
+}
+
+/// Official `GET https://api.xiaomimimo.com/v1/platform/balance` payload.
+/// Available balance = `total_available - frozen_balance`. Like DeepSeek,
+/// `is_available: false` indicates depleted balance, not an invalid key.
+fn parse_platform_balance(body: &Value) -> Option<Vec<Metric>> {
+    let infos = body.get("balance_infos")?.as_array()?;
+    let mut metrics = Vec::new();
+    for info in infos {
+        let total = info
+            .get("total_available")
+            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()))
+            .filter(|v| v.is_finite())?;
+        let frozen = info
+            .get("frozen_balance")
+            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()))
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        let available = (total - frozen).max(0.0);
+        let currency = info
+            .get("currency")
+            .and_then(Value::as_str)
+            .unwrap_or("CNY")
+            .trim();
+        let sign = match currency {
+            "USD" => "$",
+            "EUR" => "€",
+            "GBP" => "£",
+            _ => "¥",
+        };
+        let label = if infos.len() > 1 {
+            format!("Balance ({currency})")
+        } else {
+            "Balance".to_string()
+        };
+        if let Some(m) = super::balance_metric(sign, available, &label, "") {
+            metrics.push(m);
+        }
+    }
+    (!metrics.is_empty()).then_some(metrics)
 }
 
 /// /user/balance → (plan label, rows). Balance amounts arrive as strings or
@@ -402,5 +458,24 @@ mod tests {
             service_token_value("api-platform_serviceToken=plain"),
             "plain"
         );
+    }
+
+    #[test]
+    fn platform_payg_balance_subtracts_frozen_and_ignores_is_available() {
+        let body = json!({
+            "object": "balance",
+            "is_available": false,
+            "balance_infos": [
+                { "currency": "CNY", "total_available": "25.40", "frozen_balance": "5.40" },
+                { "currency": "USD", "total_available": "10.00", "frozen_balance": "0.00" }
+            ]
+        });
+        let metrics = parse_platform_balance(&body).expect("platform balance");
+        assert_eq!(metrics.len(), 2);
+        assert_eq!(metrics[0].label, "Balance (CNY)");
+        assert_eq!(metrics[0].value.as_deref(), Some("¥20.00 left"));
+        assert_eq!(metrics[1].label, "Balance (USD)");
+        assert_eq!(metrics[1].value.as_deref(), Some("$10.00 left"));
+        assert!(parse_platform_balance(&json!({"balance_infos": []})).is_none());
     }
 }

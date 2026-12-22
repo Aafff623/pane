@@ -12148,7 +12148,7 @@ const BROWSER_LOGIN_PROVIDERS = new Set([
 // Relay families whose saved credential also carries a user-chosen base
 // URL (relaybalance) — its gear panel and account dialog show
 // the extra URL field.
-const RELAY_BASE_URL_FAMILIES = new Set(["relaybalance", "sub2api"]);
+const RELAY_BASE_URL_FAMILIES = new Set(["relaybalance", "sub2api", "api88"]);
 
 // ---------------------------------------------------------------------------
 // Extra API-key accounts (Phase 3.2) — deepseek/kimi/stepfun/siliconflow/

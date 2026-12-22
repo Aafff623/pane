@@ -93,6 +93,8 @@ native_snapshots! {
     "mistral" => providers::mistral::snapshot(),
     "perplexity" => providers::perplexity::snapshot(),
     "volcengine" => providers::volcengine::snapshot(),
+    "openkodo" => providers::openkodo::snapshot(),
+    "api88" => providers::api88::snapshot(),
 }
 
 pub(crate) fn registered_families() -> impl Iterator<Item = &'static str> {
@@ -154,6 +156,9 @@ pub(crate) fn supports_key_probe(provider: &str) -> bool {
             | "mistral"
             | "perplexity"
             | "volcengine"
+            | "ollama"
+            | "openkodo"
+            | "api88"
             | "siliconflow"
             | "novita"
             | "relaybalance"
@@ -211,6 +216,9 @@ pub(crate) async fn key_snapshot_for(
         "mistral" => providers::mistral::snapshot_with_key(key).await,
         "perplexity" => providers::perplexity::snapshot_with_key(key).await,
         "volcengine" => providers::volcengine::snapshot_with_key(key).await,
+        "ollama" => providers::ollama::snapshot_with_key(key).await,
+        "openkodo" => providers::openkodo::snapshot_with_key(key).await,
+        "api88" => providers::api88::snapshot_with_key(key, base_url.as_deref()).await,
 
         "siliconflow" => providers::siliconflow::snapshot_with_key(key).await,
         "novita" => providers::novita::snapshot_with_key(key).await,
