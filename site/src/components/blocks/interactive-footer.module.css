@@ -1,0 +1,80 @@
+.stage {
+  position: relative;
+  width: 100%;
+  margin-top: 28px;
+  overflow: hidden;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+.hideCursor {
+  cursor: none;
+}
+
+.canvas {
+  display: block;
+  width: 100%;
+}
+
+.counter {
+  position: absolute;
+  top: 8px;
+  right: 0;
+  z-index: 2;
+  margin: 0;
+  color: #7c807c;
+  font-family: var(--font-sans), Inter, sans-serif;
+  font-size: 12px;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.28s ease, transform 0.28s ease;
+  pointer-events: none;
+}
+
+.counterVisible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.blowerCursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  width: 56px;
+  height: 30px;
+  pointer-events: none;
+  opacity: 0;
+  transform-origin: center;
+  transition: opacity 0.16s ease;
+  will-change: transform, opacity;
+}
+
+.blowerVisible {
+  opacity: 1;
+}
+
+.blowerActive svg {
+  filter: drop-shadow(0 2px 6px rgb(0 0 0 / 0.18));
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .blowerCursor {
+    display: none;
+  }
+
+  .counter {
+    opacity: 0.75;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .counter,
+  .blowerCursor {
+    transition: none;
+  }
+}

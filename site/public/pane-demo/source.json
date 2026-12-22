@@ -242,7 +242,7 @@
     "src/vite-env.d.ts": "65996936fbb042915f7b74a200fcdde7e410f32a669b1ab9597cfaa4b0faddb5",
     "src/wallpaper.css": "cd767fd0e8106fbdd278b986866b5274d19ceb56b6692ab1f89cc3ddcfb5efef",
     "src/wallpaper.ts": "c74c49486afa106e064a0a4de991b61fe89f9607a6d404394973e34ebffddc59",
-    "site/demo/bridge.ts": "cb8192914313a12f429902c84edfe0452941431b7999b05e511f8567bec5faf2",
+    "site/demo/bridge.ts": "6f3d2b7df316310f0a11f7f79a9ef46d328d366bf7d1f7f1594d66e78042c4e2",
     "site/scripts/build-demo.mjs": "1610a329d284df57d1df523b95dd7d253cbfdb5994ac2ee832df247aafcc1ae1",
     "site/scripts/demo-sources.mjs": "46d0289c8fea6d1869e1950ee3f32beb9c06bd5da67e6863ffd0f9076b6f2753"
   }

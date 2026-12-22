@@ -6,6 +6,7 @@ import { messages, type Lang } from "@/components/i18n";
 import { Reveal } from "@/components/site/reveal";
 import { SmartDownload } from "@/components/smart-download";
 import { SITE_FACTS } from "@/content/facts";
+import { AppleLogoIcon, LinuxLogoIcon, WindowsLogoIcon } from "@phosphor-icons/react/ssr";
 
 
 const WINGET_SUBMISSION = "https://github.com/microsoft/winget-pkgs/pull/463652";
@@ -64,6 +65,7 @@ export function DownloadSection({ lang = "en" }: { lang?: Lang }) {
               {copy.platforms.map((item) => (
                 <li key={item.name} className={styles.platform}>
                   <div>
+                    {item.name.toLowerCase().includes("windows") ? <WindowsLogoIcon size={20} aria-hidden /> : item.name.toLowerCase().includes("mac") ? <AppleLogoIcon size={20} aria-hidden /> : <LinuxLogoIcon size={20} aria-hidden />}
                     <b>{item.name}</b>
                     <span>{item.note}</span>
                   </div>

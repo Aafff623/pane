@@ -11,26 +11,16 @@
   --scroll-progress: 0;
 }
 
-.progress {
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 2px;
-  background: var(--signal);
-  transform: scaleX(var(--scroll-progress));
-  transform-origin: left center;
-  pointer-events: none;
-}
+.progress { display: none; }
 
 .inner {
   display: flex;
-  min-height: 64px;
+  min-height: 56px;
   align-items: center;
   justify-content: space-between;
   gap: 20px;
   width: 100%;
-  max-width: 1280px;
+  max-width: 1400px;
   margin: 0 auto;
   padding: 0 20px;
 }
@@ -43,29 +33,29 @@
 
 @media (min-width: 1400px) {
   .inner {
-    padding: 0 40px;
+    padding: 0 56px;
   }
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   color: var(--foreground);
   text-decoration: none;
   flex-shrink: 0;
 }
 
 .brand img {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
 }
 
 .brandName {
   font-family: var(--font-display);
-  font-size: 1.125rem;
-  font-weight: 700;
+  font-size: 1.04rem;
+  font-weight: 400;
   letter-spacing: -0.03em;
 }
 
@@ -92,11 +82,11 @@
 }
 
 .navLink {
-  padding: 7px 11px;
-  border-radius: 6px;
-  color: var(--muted-foreground);
+  padding: 6px 10px;
+  border-radius: 999px;
+  color: var(--foreground);
   font-size: 0.875rem;
-  font-weight: 500;
+  font-weight: 400;
   text-decoration: none;
   white-space: nowrap;
   transition:
@@ -139,17 +129,17 @@
 .cta {
   margin-left: 8px;
   height: 36px;
-  padding: 0 14px;
-  border-radius: 8px;
+  padding: 0 15px;
+  border-radius: 999px;
   background: var(--primary);
   color: var(--primary-foreground);
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-size: 0.875rem;
+  font-weight: 400;
   box-shadow: none;
 }
 
 .cta:hover {
-  background: color-mix(in srgb, var(--primary) 88%, var(--foreground));
+  background: color-mix(in srgb, var(--primary) 82%, #666);
 }
 
 .cta :global(svg) {
@@ -240,7 +230,7 @@
   color: var(--foreground);
   font-family: var(--font-display);
   font-size: 1.5rem;
-  font-weight: 650;
+  font-weight: 400;
   letter-spacing: -0.025em;
   text-decoration: none;
 }

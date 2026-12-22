@@ -31,7 +31,7 @@ export function FAQ({ lang = "en" }: { lang?: Lang }) {
           <Reveal className={styles.list}>
             <Accordion type="single" collapsible>
               {copy.items.map((item, index) => (
-                <AccordionItem key={item.q} value={`faq-${index}`} className="border-b-0">
+                <AccordionItem key={item.q} value={`faq-${index}`} className={styles.item}>
                   <AccordionTrigger>{item.q}</AccordionTrigger>
                   <AccordionContent>{item.a}</AccordionContent>
                 </AccordionItem>

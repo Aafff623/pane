@@ -8,10 +8,10 @@ export const messages = {
   en: {
     nav: {
       items: [
-        { label: "Panel", href: "#panel-anatomy" },
+        { label: "Product", href: "#product" },
         { label: "Features", href: "#features" },
+        { label: "Sources", href: "#sources" },
         { label: "Local-first", href: "#trust" },
-        { label: "FAQ", href: "#faq" },
         { label: "Download", href: "#download" },
       ],
       download: "Download",
@@ -38,6 +38,11 @@ export const messages = {
       previewAlt: "The real Pane desktop panel showing sample spend and quota data",
       previewCaption: "Real Pane front end · sample data",
       keyHint: "Alt + 2 summons · Esc dismisses",
+    },
+    liveDemo: {
+      eyebrow: "01 / Live product",
+      title: "Your usage, in motion.",
+      description: "A live product reading built from Pane's real quota, spend and routing vocabulary. The values are fixed sample data, but the states and interactions are real.",
     },
     sources: {
       folio: "01 / Sources",
@@ -83,7 +88,7 @@ export const messages = {
       ],
     },
     trust: {
-      folio: "04 / Local-first",
+      folio: "05 / Local-first",
       title: "Your data stays on your computer.",
       description: "No Pane backend, no account, no telemetry. Pane reads what is already on your machine and writes one local snapshot.",
       cards: [
@@ -108,8 +113,8 @@ export const messages = {
       privacyLink: "Read the privacy note",
     },
     download: {
-      folio: "05 / Download",
-      title: "Install it. Press Alt + 2.",
+      folio: "06 / Download",
+      title: "Install it. Press Alt + 2 by default.",
       titleShort: "Install it.",
       description: "Pane is free and open source. Pick the installer for your system.",
       windows: "Download for Windows",
@@ -120,7 +125,7 @@ export const messages = {
         { name: "macOS Beta", note: "Apple silicon", pkg: "DMG" },
         { name: "Linux", note: "x64", pkg: ".deb / AppImage" },
       ],
-      keysNote: "Alt + 2 summons or hides the panel · Esc dismisses · Shift cycles the quota period",
+      keysNote: "Alt + 2 is the default shortcut · customize it in Settings · Esc dismisses · Shift cycles the quota period",
       versionLabel: "Latest release",
       mirror: "CN mirror",
       source: "Source",
@@ -128,7 +133,7 @@ export const messages = {
       wingetReview: "WinGet package under review",
     },
     faq: {
-      folio: "06 / FAQ",
+      folio: "08 / FAQ",
       title: "Before you install",
       description: "The short answers about Pane, its data and local credentials.",
       items: [
@@ -154,7 +159,8 @@ export const messages = {
       tagline: "A local-first AI usage workspace for quotas, balances, reset times and local CLI spend.",
       product: "Product",
       productLinks: [
-        { label: "Panel", href: "/#panel-anatomy" },
+        { label: "Product", href: "/#product" },
+        { label: "Sources", href: "/#sources" },
         { label: "Features", href: "/#features" },
         { label: "Demo", href: "/demo" },
         { label: "Download", href: "/#download" },
@@ -180,10 +186,10 @@ export const messages = {
   zh: {
     nav: {
       items: [
-        { label: "面板", href: "#panel-anatomy" },
+        { label: "产品", href: "#product" },
         { label: "能力", href: "#features" },
+        { label: "数据源", href: "#sources" },
         { label: "本地优先", href: "#trust" },
-        { label: "常见问题", href: "#faq" },
         { label: "下载", href: "#download" },
       ],
       download: "下载",
@@ -209,6 +215,11 @@ export const messages = {
       previewAlt: "真实 Pane 桌面面板，展示示例花费与额度数据",
       previewCaption: "真实 Pane 前端 · 示例数据",
       keyHint: "Alt + 2 唤出 · Esc 收起",
+    },
+    liveDemo: {
+      eyebrow: "01 / Live product",
+      title: "你的用量，正在变化。",
+      description: "用 Pane 真实的额度、花费和路由语义构建的动态产品读数。数值是固定演示数据，状态和交互是真实的。",
     },
     sources: {
       folio: "01 / 来源",
@@ -254,7 +265,7 @@ export const messages = {
       ],
     },
     trust: {
-      folio: "04 / 本地优先",
+      folio: "05 / 本地优先",
       title: "数据只留在本机。",
       description: "没有 Pane 后端、没有账号、没有遥测。Pane 只读取本机已有的东西，写出一份本地快照。",
       cards: [
@@ -279,8 +290,8 @@ export const messages = {
       privacyLink: "阅读隐私说明",
     },
     download: {
-      folio: "05 / 下载",
-      title: "装好，按 Alt + 2。",
+      folio: "06 / 下载",
+      title: "装好，默认按 Alt + 2。",
       titleShort: "装好，就能用。",
       description: "Pane 免费开源，按你的系统选择安装包。",
       windows: "下载 Windows 版",
@@ -291,7 +302,7 @@ export const messages = {
         { name: "macOS 测试版", note: "Apple 芯片", pkg: "DMG" },
         { name: "Linux", note: "x64", pkg: ".deb / AppImage" },
       ],
-      keysNote: "Alt + 2 唤出或收起 · Esc 关闭 · Shift 轮换额度周期",
+      keysNote: "Alt + 2 是默认快捷键 · 可在设置中自定义 · Esc 关闭 · Shift 轮换额度周期",
       versionLabel: "最新发布",
       mirror: "国内镜像",
       source: "源代码",
@@ -299,7 +310,7 @@ export const messages = {
       wingetReview: "WinGet 新包审核进度",
     },
     faq: {
-      folio: "06 / 问答",
+      folio: "08 / 问答",
       title: "安装前想知道的",
       description: "关于 Pane、数据与本机凭据的简短回答。",
       items: [
@@ -324,7 +335,8 @@ export const messages = {
       tagline: "本地优先的 AI 用量工作台。额度、余额、重置时间与本地 CLI 花费，一个面板。",
       product: "产品",
       productLinks: [
-        { label: "面板", href: "/zh#panel-anatomy" },
+        { label: "产品", href: "/zh#product" },
+        { label: "数据源", href: "/zh#sources" },
         { label: "能力", href: "/zh#features" },
         { label: "演示", href: "/zh/demo" },
         { label: "下载", href: "/zh#download" },

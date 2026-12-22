@@ -23,7 +23,7 @@ const AccordionTrigger = React.forwardRef<
     <AccordionPrimitive.Trigger
       ref={ref}
       className={cn(
-        "group text-foreground hover:text-primary focus-visible:ring-ring focus-visible:ring-offset-background flex flex-1 items-center justify-between gap-5 py-[18px] text-left text-[1.02rem] font-semibold tracking-[-0.015em] transition-colors focus-visible:ring-2 focus-visible:ring-offset-4 focus-visible:outline-none [&[data-state=open]_.faq-chevron]:rotate-180",
+        "group text-foreground hover:text-primary focus-visible:ring-ring focus-visible:ring-offset-background flex flex-1 items-center justify-between gap-5 py-[18px] text-left text-base font-normal transition-colors focus-visible:ring-2 focus-visible:ring-offset-4 focus-visible:outline-none [&[data-state=open]_.faq-chevron]:rotate-180",
         className,
       )}
       {...props}
