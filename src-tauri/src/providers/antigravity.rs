@@ -2,7 +2,8 @@
 //! 1. Talk to the IDE's local language server (found by scanning processes
 //!    for `language_server*` / `agy` started with Antigravity flags).
 //! 2. Fall back to Google's Cloud Code API with the OAuth token Antigravity
-//!    keeps in Windows Credential Manager (`gemini:antigravity`).
+//!    keeps in the OS credential store (`gemini:antigravity-unified`, or the
+//!    older `gemini:antigravity` target).
 //! 3. Report honestly when neither works.
 
 use std::time::Duration;
@@ -23,13 +24,18 @@ const CLOUD_BASES: [&str; 2] = [
 const GOOGLE_CLIENT_ID: &str =
     "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
 const GOOGLE_CLIENT_SECRET: &str = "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";
+/// Antigravity moved its go-keyring target to `-unified`; older installs
+/// still write the plain name. Try the new target first, then the legacy one.
+const CREDENTIAL_TARGETS: [&str; 2] = ["gemini:antigravity-unified", "gemini:antigravity"];
 
 /// Pure local probe for the Customize gear panel (no process scan, no
 /// network): the OAuth token Antigravity keeps in Windows Credential
 /// Manager is present.
 pub fn local_credential_hint() -> Option<String> {
-    super::credential_string("gemini:antigravity")
-        .map(|_| "Antigravity sign-in (OS credential store)".to_string())
+    CREDENTIAL_TARGETS
+        .iter()
+        .any(|target| super::credential_string(target).is_some())
+        .then(|| "Antigravity sign-in (OS credential store)".to_string())
 }
 
 pub async fn snapshot() -> Snapshot {
@@ -52,6 +58,19 @@ pub async fn snapshot() -> Snapshot {
             "Antigravity sign-in expired. Open Antigravity to refresh it.",
             ErrorInfo::new(ErrorKind::AuthExpired),
         ),
+        CloudResult::PermissionDenied(detail) => {
+            let info = match detail {
+                Some(detail) => ErrorInfo::http(ErrorKind::PermissionDenied, 403)
+                    .with_detail(detail),
+                None => ErrorInfo::http(ErrorKind::PermissionDenied, 403),
+            };
+            Snapshot::error_with(
+                ID,
+                NAME,
+                "Antigravity quota is not available for this account (HTTP 403). Verify the account in Antigravity.",
+                info,
+            )
+        }
         CloudResult::Unavailable => Snapshot::error_with(
             ID,
             NAME,
@@ -108,6 +127,63 @@ fn flag_value(tokens: &[&str], flag: &str) -> Option<String> {
     None
 }
 
+fn hub_discovery_dir() -> Option<std::path::PathBuf> {
+    dirs::home_dir().map(|home| {
+        home.join(".gemini")
+            .join("antigravity")
+            .join("daemon")
+    })
+}
+
+/// Newer Antigravity builds drop `--csrf_token` from the language-server
+/// command line and write it to `~/.gemini/antigravity/daemon/hub_<port>.json`
+/// instead. Match the file by process id so a stale hub from another pid is
+/// never reused.
+fn hub_discovery_for_pid(
+    dir: &std::path::Path,
+    pid: u32,
+) -> Option<(String, Vec<u16>)> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("hub_") || !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if doc.get("pid").and_then(Value::as_u64) != Some(u64::from(pid)) {
+            continue;
+        }
+        let csrf = doc
+            .get("csrfToken")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if csrf.is_empty() {
+            continue;
+        }
+        let mut ports = Vec::new();
+        for key in ["httpPort", "httpsPort"] {
+            if let Some(port) = doc
+                .get(key)
+                .and_then(Value::as_u64)
+                .and_then(|port| u16::try_from(port).ok())
+                .filter(|port| *port != 0)
+            {
+                ports.push(port);
+            }
+        }
+        return Some((csrf, ports));
+    }
+    None
+}
+
 fn discover_language_servers() -> Vec<LanguageServer> {
     let procs = crate::platform::list_processes(&["language_server", "agy"]);
     if procs.is_empty() {
@@ -134,11 +210,19 @@ fn discover_language_servers() -> Vec<LanguageServer> {
             continue;
         }
 
-        let csrf_token = flag_value(&tokens, "--csrf_token").unwrap_or_default();
+        let mut csrf_token = flag_value(&tokens, "--csrf_token").unwrap_or_default();
         let extension_port = flag_value(&tokens, "--extension_server_port")
             .and_then(|v| v.parse::<u16>().ok());
 
         let mut ports = ports_by_pid.get(&p.pid).cloned().unwrap_or_default();
+        if csrf_token.is_empty() {
+            if let Some(dir) = hub_discovery_dir() {
+                if let Some((hub_csrf, hub_ports)) = hub_discovery_for_pid(&dir, p.pid) {
+                    csrf_token = hub_csrf;
+                    ports.extend(hub_ports);
+                }
+            }
+        }
         ports.sort_unstable();
         ports.dedup();
 
@@ -234,8 +318,15 @@ async fn try_language_server(server: &LanguageServer) -> Option<Snapshot> {
 enum CloudResult {
     Ok(Snapshot),
     AuthExpired,
+    PermissionDenied(Option<String>),
     Unavailable,
     NoCredentials,
+}
+
+#[derive(Debug)]
+struct CloudHttpError {
+    status: u16,
+    detail: Option<String>,
 }
 
 pub struct StoredToken {
@@ -246,8 +337,8 @@ pub struct StoredToken {
 
 /// Antigravity stores its Google OAuth token via go-keyring:
 /// `go-keyring-base64:<base64 of {"token":{access_token,refresh_token,expiry}}>`.
-fn load_stored_token() -> Option<StoredToken> {
-    let json_text = super::credential_string("gemini:antigravity")?;
+/// Some builds write the token fields at the root instead of under `token`.
+fn parse_stored_token(json_text: &str) -> Option<StoredToken> {
     let doc: Value = serde_json::from_str(json_text.trim()).ok()?;
     let token = doc.get("token").unwrap_or(&doc);
     let access = token.get("access_token").and_then(Value::as_str)?.to_string();
@@ -258,6 +349,16 @@ fn load_stored_token() -> Option<StoredToken> {
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.timestamp_millis());
     Some(StoredToken { access_token: access, refresh_token: refresh, expires_at_ms })
+}
+
+fn load_stored_token_with(reader: impl Fn(&str) -> Option<String>) -> Option<StoredToken> {
+    CREDENTIAL_TARGETS
+        .iter()
+        .find_map(|target| reader(target).and_then(|raw| parse_stored_token(&raw)))
+}
+
+fn load_stored_token() -> Option<StoredToken> {
+    load_stored_token_with(super::credential_string)
 }
 
 /// Read-only wrapper for lib.rs's slot-capture command: the IDE's current
@@ -278,20 +379,51 @@ fn cached_token_path() -> std::path::PathBuf {
     super::config_dir().join("antigravity-token.json")
 }
 
-fn load_cached_refresh() -> Option<(String, i64)> {
-    let doc: Value =
-        serde_json::from_str(&std::fs::read_to_string(cached_token_path()).ok()?).ok()?;
+/// Stable, non-reversible-enough binding between the cache and the account
+/// whose refresh token produced it. Without it, a still-valid access token
+/// cached from a previous Antigravity account would keep answering after a
+/// reinstall/account switch.
+fn refresh_fingerprint(refresh_token: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in refresh_token.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn cache_document(access_token: &str, expires_at_ms: i64, refresh_token: &str) -> Value {
+    json!({
+        "accessToken": access_token,
+        "expiresAtMs": expires_at_ms,
+        "refreshFingerprint": refresh_fingerprint(refresh_token),
+    })
+}
+
+fn parse_cached_refresh(doc: &Value, stored_refresh: Option<&str>) -> Option<(String, i64)> {
+    let expected = stored_refresh
+        .filter(|t| !t.trim().is_empty())
+        .map(refresh_fingerprint)?;
+    if doc.get("refreshFingerprint").and_then(Value::as_str)? != expected {
+        return None;
+    }
     Some((
         doc.get("accessToken")?.as_str()?.to_string(),
         doc.get("expiresAtMs")?.as_i64()?,
     ))
 }
 
-fn save_cached_refresh(access_token: &str, expires_at_ms: i64) {
+fn load_cached_refresh(stored_refresh: Option<&str>) -> Option<(String, i64)> {
+    let doc: Value =
+        serde_json::from_str(&std::fs::read_to_string(cached_token_path()).ok()?).ok()?;
+    parse_cached_refresh(&doc, stored_refresh)
+}
+
+fn save_cached_refresh(access_token: &str, expires_at_ms: i64, refresh_token: &str) {
     let _ = std::fs::create_dir_all(super::config_dir());
     let _ = std::fs::write(
         cached_token_path(),
-        json!({ "accessToken": access_token, "expiresAtMs": expires_at_ms }).to_string(),
+        cache_document(access_token, expires_at_ms, refresh_token).to_string(),
     );
 }
 
@@ -339,8 +471,9 @@ async fn refresh_google_token(refresh_token: &str) -> Refresh {
     }
 }
 
-async fn cloud_call(access_token: &str, path: &str) -> Result<Option<Value>, bool> {
-    // Ok(Some(doc)) = 2xx; Ok(None) = non-auth failure; Err(true) = 401/403.
+async fn cloud_call(access_token: &str, path: &str) -> Result<Option<Value>, CloudHttpError> {
+    // Ok(Some(doc)) = 2xx; Ok(None) = non-auth failure; Err = 401/403 with
+    // the server's own message so callers can tell expiry from permission.
     for base in CLOUD_BASES {
         let resp = super::http()
             .post(format!("{base}{path}"))
@@ -353,14 +486,26 @@ async fn cloud_call(access_token: &str, path: &str) -> Result<Option<Value>, boo
             .await;
         match resp {
             Ok(r) if r.status().is_success() => return Ok(r.json::<Value>().await.ok()),
-            Ok(r) if matches!(r.status().as_u16(), 401 | 403) => return Err(true),
+            Ok(r) if matches!(r.status().as_u16(), 401 | 403) => {
+                let status = r.status().as_u16();
+                let detail = r
+                    .json::<Value>()
+                    .await
+                    .ok()
+                    .and_then(|doc| {
+                        doc.pointer("/error/message")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    });
+                return Err(CloudHttpError { status, detail });
+            }
             _ => continue,
         }
     }
     Ok(None)
 }
 
-async fn cloud_snapshot(access_token: &str) -> Result<Option<Snapshot>, bool> {
+async fn cloud_snapshot(access_token: &str) -> Result<Option<Snapshot>, CloudHttpError> {
     let doc = cloud_call(access_token, "/v1internal:retrieveUserQuotaSummary").await?;
     if let Some(doc) = doc {
         let metrics = parse_quota_buckets(&doc);
@@ -386,8 +531,12 @@ async fn try_cloud() -> CloudResult {
     };
 
     // Freshest first: a still-valid cached refresh, then the stored token.
+    let stored_refresh = stored
+        .refresh_token
+        .as_deref()
+        .filter(|t| !t.trim().is_empty());
     let mut candidates: Vec<String> = Vec::new();
-    if let Some((access, expires)) = load_cached_refresh() {
+    if let Some((access, expires)) = load_cached_refresh(stored_refresh) {
         if expires - now_ms() > 60_000 {
             candidates.push(access);
         }
@@ -398,31 +547,42 @@ async fn try_cloud() -> CloudResult {
     }
 
     let mut auth_failed = false;
+    let mut permission_denied: Option<Option<String>> = None;
     for token in &candidates {
         match cloud_snapshot(token).await {
             Ok(Some(snap)) => return CloudResult::Ok(snap),
             Ok(None) => return CloudResult::Unavailable,
-            Err(_) => auth_failed = true,
+            Err(error) if error.status == 401 => auth_failed = true,
+            Err(error) => permission_denied = Some(error.detail),
         }
     }
 
     // Tokens rejected or expired — refresh and retry once.
     if auth_failed || !stored_valid || candidates.is_empty() {
-        let Some(refresh_token) = stored.refresh_token else {
-            return if auth_failed { CloudResult::AuthExpired } else { CloudResult::NoCredentials };
+        let Some(refresh_token) = stored_refresh else {
+            if auth_failed {
+                return CloudResult::AuthExpired;
+            }
+            return match permission_denied {
+                Some(detail) => CloudResult::PermissionDenied(detail),
+                None => CloudResult::NoCredentials,
+            };
         };
-        match refresh_google_token(&refresh_token).await {
+        match refresh_google_token(refresh_token).await {
             Refresh::Refreshed(access, expires_at) => {
-                save_cached_refresh(&access, expires_at);
+                save_cached_refresh(&access, expires_at, refresh_token);
                 match cloud_snapshot(&access).await {
                     Ok(Some(snap)) => CloudResult::Ok(snap),
                     Ok(None) => CloudResult::Unavailable,
-                    Err(_) => CloudResult::AuthExpired,
+                    Err(error) if error.status == 401 => CloudResult::AuthExpired,
+                    Err(error) => CloudResult::PermissionDenied(error.detail),
                 }
             }
             Refresh::AuthFailed => CloudResult::AuthExpired,
             Refresh::Unavailable => CloudResult::Unavailable,
         }
+    } else if let Some(detail) = permission_denied {
+        CloudResult::PermissionDenied(detail)
     } else {
         CloudResult::Unavailable
     }
@@ -496,12 +656,25 @@ pub async fn snapshot_for_slot(
             "usage temporarily unavailable",
             ErrorInfo::new(ErrorKind::ServerError),
         ),
-        Err(_) => Snapshot::error_with(
+        Err(error) if error.status == 401 => Snapshot::error_with(
             card_id,
             card_name,
             "Google 授权已失效 — 在 Antigravity 重新登录后重新捕获该账号",
             ErrorInfo::new(ErrorKind::AuthExpired),
         ),
+        Err(error) => {
+            let info = match error.detail {
+                Some(detail) => ErrorInfo::http(ErrorKind::PermissionDenied, error.status)
+                    .with_detail(detail),
+                None => ErrorInfo::http(ErrorKind::PermissionDenied, error.status),
+            };
+            Snapshot::error_with(
+                card_id,
+                card_name,
+                "Antigravity quota is not available for this account.",
+                info,
+            )
+        }
     }
 }
 
@@ -593,6 +766,135 @@ fn extract_plan(doc: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn fake_credential(target: &str, access: &str, refresh: &str) -> Option<String> {
+        match target {
+            "gemini:antigravity-unified" => Some(
+                json!({
+                    "token": {
+                        "access_token": access,
+                        "refresh_token": refresh,
+                        "expiry": "2026-12-22T14:46:47.6830462+08:00"
+                    }
+                })
+                .to_string(),
+            ),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn stored_token_reads_unified_target_wrapper_shape() {
+        let token = load_stored_token_with(|target| {
+            fake_credential(target, "test-access-unified", "test-refresh-unified")
+        })
+        .expect("token");
+        assert_eq!(token.access_token, "test-access-unified");
+        assert_eq!(token.refresh_token.as_deref(), Some("test-refresh-unified"));
+        assert!(token.expires_at_ms.is_some());
+    }
+
+    #[test]
+    fn stored_token_falls_back_to_legacy_target_and_flat_shape() {
+        let token = load_stored_token_with(|target| {
+            (target == "gemini:antigravity").then(|| {
+                json!({
+                    "access_token": "test-access-legacy",
+                    "refresh_token": "test-refresh-legacy",
+                    "expiry": "2026-12-22T14:46:47+08:00"
+                })
+                .to_string()
+            })
+        })
+        .expect("legacy token");
+        assert_eq!(token.access_token, "test-access-legacy");
+        assert_eq!(token.refresh_token.as_deref(), Some("test-refresh-legacy"));
+        assert!(token.expires_at_ms.is_some());
+    }
+
+    #[test]
+    fn stored_token_prefers_unified_target_when_both_exist() {
+        let token = load_stored_token_with(|target| match target {
+            "gemini:antigravity-unified" => Some(
+                json!({"token": {"access_token": "test-access-new"}}).to_string(),
+            ),
+            "gemini:antigravity" => Some(
+                json!({"token": {"access_token": "test-access-old"}}).to_string(),
+            ),
+            _ => None,
+        })
+        .expect("token");
+        assert_eq!(token.access_token, "test-access-new");
+    }
+
+    #[test]
+    fn hub_discovery_matches_pid_and_reads_csrf_and_ports() {
+        let root = std::env::temp_dir().join(format!(
+            "pane-antigravity-hub-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("hub_2739.json"),
+            json!({
+                "pid": 4242,
+                "httpPort": 2739,
+                "httpsPort": 0,
+                "csrfToken": "test-csrf-token",
+                "lsVersion": "2.42.0"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("hub_13856.json"),
+            json!({
+                "pid": 9999,
+                "httpPort": 13856,
+                "csrfToken": "other-token"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (csrf, ports) = hub_discovery_for_pid(&root, 4242).expect("hub match");
+        assert_eq!(csrf, "test-csrf-token");
+        assert_eq!(ports, vec![2739]);
+        assert!(hub_discovery_for_pid(&root, 1111).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hub_discovery_skips_empty_csrf() {
+        let root = std::env::temp_dir().join(format!(
+            "pane-antigravity-hub-empty-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("hub_2739.json"),
+            json!({"pid": 4242, "httpPort": 2739, "csrfToken": ""}).to_string(),
+        )
+        .unwrap();
+        assert!(hub_discovery_for_pid(&root, 4242).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cache_is_bound_to_current_refresh_token() {
+        let cache = cache_document("test-access-old", 1_800_000_000_000, "test-refresh-old");
+        assert!(parse_cached_refresh(&cache, Some("test-refresh-old")).is_some());
+        assert!(parse_cached_refresh(&cache, Some("test-refresh-new")).is_none());
+        assert!(parse_cached_refresh(&cache, None).is_none());
+    }
+
+    #[test]
+    fn legacy_cache_without_fingerprint_is_ignored() {
+        let legacy = json!({ "accessToken": "test-access-old", "expiresAtMs": 1_800_000_000_000i64 });
+        assert!(parse_cached_refresh(&legacy, Some("test-refresh-new")).is_none());
+    }
+
     /// Live probe against this machine's real credentials — run manually via
     /// `cargo test --lib antigravity -- --ignored --nocapture`. Prints field
     /// names and numbers only, never token values.

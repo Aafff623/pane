@@ -359,7 +359,7 @@
     "adapterRef": "src-tauri/src/providers/antigravity.rs",
     "adapterNeedle": "snapshot",
     "testRef": "src-tauri/src/providers/antigravity.rs",
-    "contractHash": "0f2f68e7d5907e63",
+    "contractHash": "0b19c708d694fff4",
     "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
     "apiRef": "docs/provider-api-verification.md",
     "estimatePolicy": "third_party_manual_binding",

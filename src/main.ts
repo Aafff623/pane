@@ -71,6 +71,11 @@ const WINDOW_LABEL = (() => {
   }
 })();
 const IS_PANEL_FORM = WINDOW_LABEL === "panel";
+
+type PaneBootSignal = { ready?: () => void; report?: (event: string, detail?: string) => void };
+function paneBootSignal(): PaneBootSignal | undefined {
+  return (window as unknown as { __paneBoot?: PaneBootSignal }).__paneBoot;
+}
 const IS_WINDOWS = navigator.userAgent.includes("Windows");
 if (IS_PANEL_FORM) document.body.classList.add("panel-form");
 
@@ -25432,6 +25437,12 @@ async function openSettingsPanel(): Promise<void> {
       // Settings-only surface: the backend auto-refresh loop already fetches
       // and broadcasts usage-updated — no boot fetch, no refresh timer, no
       // What's-new popup in this window.
+      void invoke("popover_ui_ready")
+        .then(() => paneBootSignal()?.ready?.())
+        .catch((error) => {
+          paneBootSignal()?.report?.("boot_init_failed", String(error));
+          console.error(error);
+        });
       return;
     }
     // Fresh setup is owned by the onboarding flow (#109): it reads the
@@ -25444,7 +25455,13 @@ async function openSettingsPanel(): Promise<void> {
     // dashboard directly so the native window can reveal it on first open.
     renderDashboard();
     document.querySelector(".popover")?.getBoundingClientRect();
-    void popoverShown.then(() => invoke("popover_ui_ready")).catch(console.error);
+    void popoverShown
+      .then(() => invoke("popover_ui_ready"))
+      .then(() => paneBootSignal()?.ready?.())
+      .catch((error) => {
+        paneBootSignal()?.report?.("boot_init_failed", String(error));
+        console.error(error);
+      });
     void refresh(true, false, false, true).finally(() => {
       // refresh() can queue its paint for the next animation frame. The
       // tour must discover anchors after that paint, including first boot.
@@ -25473,6 +25490,9 @@ async function openSettingsPanel(): Promise<void> {
       queueBootNotices();
       drainNoticeQueue();
     });
+  }).catch((error) => {
+    paneBootSignal()?.report?.("boot_init_failed", String(error));
+    console.error(error);
   });
 
   // Countdown texts ("Resets in 3h 41m") tick every 30 s — but only for
