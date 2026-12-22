@@ -32,6 +32,11 @@ Ground rules that apply to every provider:
 - Expired OAuth tokens are refreshed against the vendor's own token
   endpoint and written back to the CLI's credential file, keeping the CLI
   signed in — identical to what the CLI does itself.
+- ModelDial and similar catalogs are third-party references, not vendor
+  quota APIs. Pane shows them only when explicitly bound to one account
+  window, labels them with their publication date/sample count, and falls
+  back to unknown or a labelled local projection when the source is stale,
+  changed or unreadable.
 
 ---
 

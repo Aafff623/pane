@@ -62,7 +62,11 @@ fn remember_ok(id: &str, snap: &Snapshot) {
                 let prefix = format!("{service}:");
                 map.retain(|key, _| !key.starts_with(&prefix));
             }
-            map.insert(id.into(), (Instant::now(), snap.clone()));
+            let mut reading = snap.clone();
+            if reading.observed_at.is_none() {
+                reading.observed_at = Some(chrono::Utc::now().timestamp_millis());
+            }
+            map.insert(id.into(), (Instant::now(), reading));
         }
     }
 }
@@ -528,11 +532,19 @@ fn firecrawl_key_metric(label: &str, usage: &FirecrawlKeyUsage) -> Metric {
     // balance above it; those are still a full bar (0% of the plan used) and
     // never a negative percentage. This is a plan-consumption view, not a
     // claim that the team balance is exclusively this key's.
-    let used_percent = if usage.plan > 0.0 {
-        ((usage.plan - usage.remaining.min(usage.plan)) / usage.plan * 100.0).clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
+    if usage.plan <= 0.0 {
+        // No plan credits to measure against (e.g. free / pay-as-you-go
+        // team): a 0% progress bar would read as a full quota, so report the
+        // balance as text instead and call out an exhausted balance.
+        let value = if usage.remaining <= 0.0 {
+            format!("已耗尽 · {detail}")
+        } else {
+            detail
+        };
+        return Metric::text(label, value).with_reset(usage.reset, usage.period);
+    }
+    let used_percent =
+        ((usage.plan - usage.remaining.min(usage.plan)) / usage.plan * 100.0).clamp(0.0, 100.0);
     let row = Metric::progress(label, used_percent, Some(detail));
     row.with_reset(usage.reset, usage.period)
 }
@@ -729,8 +741,8 @@ async fn brave_fetch_key(key: &str) -> Result<BraveKeyQuota, String> {
 /// Multi-key Brave: every key gets its own 12h probe-cache slot (a
 /// dedicated quota cache, since the payload is numbers, not a Snapshot),
 /// so the snapshot aggregates without re-spending queries on each tick.
-fn brave_quota_cache() -> &'static Mutex<HashMap<String, (Instant, BraveKeyQuota)>> {
-    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, (Instant, BraveKeyQuota)>>> =
+fn brave_quota_cache() -> &'static Mutex<HashMap<String, (Instant, i64, BraveKeyQuota)>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, (Instant, i64, BraveKeyQuota)>>> =
         std::sync::OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -743,20 +755,24 @@ async fn brave_fetch(keys: &[Keyed]) -> Result<Snapshot, String> {
     let mut per_key: Vec<Metric> = Vec::new();
     let mut first_error: Option<String> = None;
     let mut ok_count = 0usize;
+    let mut observed_at: Option<i64> = None;
     for k in keys {
         let slot = credential_slot("brave", &k.key);
         let cached = brave_quota_cache().lock().ok().and_then(|m| {
             m.get(&slot)
-                .and_then(|(at, q)| cached_brave_quota(q, at.elapsed()))
+                .and_then(|(at, observed, q)| {
+                    cached_brave_quota(q, at.elapsed()).map(|quota| (quota, *observed))
+                })
         });
-        let quota = match cached {
-            Some(q) => q,
+        let (quota, observed) = match cached {
+            Some(cached) => cached,
             None => match brave_fetch_key(&k.key).await {
                 Ok(q) => {
+                    let now = chrono::Utc::now().timestamp_millis();
                     if let Ok(mut m) = brave_quota_cache().lock() {
-                        m.insert(slot, (Instant::now(), q.clone()));
+                        m.insert(slot, (Instant::now(), now, q.clone()));
                     }
-                    q
+                    (q, now)
                 }
                 Err(e) => {
                     per_key.push(Metric::text(&k.label, e.clone()).with_available(false));
@@ -767,6 +783,7 @@ async fn brave_fetch(keys: &[Keyed]) -> Result<Snapshot, String> {
                 }
             },
         };
+        observed_at = Some(observed_at.map_or(observed, |oldest| oldest.min(observed)));
         ok_count += 1;
         if quota.limit == 0.0 {
             unlimited_count += 1;
@@ -809,7 +826,7 @@ async fn brave_fetch(keys: &[Keyed]) -> Result<Snapshot, String> {
     };
     let mut metrics = vec![headline.with_reset(reset, None)];
     metrics.extend(per_key);
-    Ok(Snapshot::ok("brave", "Brave Search", None, metrics))
+    Ok(Snapshot::ok("brave", "Brave Search", None, metrics).with_observed_at(observed_at))
 }
 
 #[cfg(test)]
@@ -1013,6 +1030,24 @@ mod tests {
         assert!(
             firecrawl_snapshot_from_results(vec![("key".into(), Err("key 无效".into()))]).is_err()
         );
+    }
+
+    #[test]
+    fn firecrawl_zero_plan_has_no_progress_bar_and_marks_exhaustion() {
+        let empty = parse_firecrawl_usage(&json!({"remainingCredits": 0, "planCredits": 0})).unwrap();
+        let row = firecrawl_key_metric("key", &empty);
+        assert_eq!(row.kind, "text");
+        assert_eq!(row.used_percent, None);
+        let value = row.value.as_deref().unwrap();
+        assert!(value.contains("已耗尽"), "{value}");
+        assert!(value.contains("剩余 0 credits"), "{value}");
+
+        let topped_up =
+            parse_firecrawl_usage(&json!({"remainingCredits": 500, "planCredits": 0})).unwrap();
+        let row = firecrawl_key_metric("key", &topped_up);
+        assert_eq!(row.kind, "text");
+        assert_eq!(row.used_percent, None);
+        assert!(row.value.as_deref().unwrap().contains("剩余 500 credits"));
     }
 
     #[test]

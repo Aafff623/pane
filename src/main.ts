@@ -16,8 +16,9 @@ import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding }
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
 import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
-import { enterpriseWorkspaceUsd, isModelDialQuotaMetric, modelDialEnterpriseRemaining, modelDialOptions, modelDialPlanBudgetRemaining, modelDialRemaining, modelDialWindowId, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
+import { isModelDialQuotaMetric, modelDialOptions, modelDialReferenceFresh, modelDialRemaining, modelDialWindowId, quotaRange, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
 import { modelDialDiagnostics, mountModelDialStats } from "./settings/modeldial";
+import { mountLanShare, refreshLanShare } from "./settings/lanShare";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
 import { MECHANISMS } from "./providerMechanisms";
 import { uiIcon, type UiIconName } from "./uiIcons";
@@ -30,6 +31,9 @@ import { placeContextSubmenu } from "./ui/contextMenuPlacement";
 import { enabledOverviewQuotaPools, hiddenOverviewPoolsAfterChange, overviewQuotaPools } from "./overviewQuotaPools";
 import type { OverviewQuotaPool } from "./overviewQuotaPools";
 import { groupSpendModels, type ModelSpend, type SpendModelChannel, type SpendWindow } from "./spendModels";
+import { buildUsageReport, type UsageReportInput } from "./usageReport";
+import { renderShareCardHtml, SHARE_THEMES, type ShareTheme } from "./shareCardThemes";
+import { ensurePixelFontLoaded, pixelFontFaceCss, renderSnapshot } from "./shareSnapshot";
 import { RefreshState } from "./refreshState";
 import { RenderScheduler } from "./renderScheduler";
 import { primaryMeterTrend, type MeterTrend, type UsageUnit } from "./usageUnits";
@@ -67,6 +71,7 @@ const WINDOW_LABEL = (() => {
   }
 })();
 const IS_PANEL_FORM = WINDOW_LABEL === "panel";
+const IS_WINDOWS = navigator.userAgent.includes("Windows");
 if (IS_PANEL_FORM) document.body.classList.add("panel-form");
 
 // Inlined as data URIs (not URLs) so the share-card SVG snapshot can
@@ -77,7 +82,7 @@ import { gsap } from "gsap";
 import { RTK_RANGES, rtkDailySeries, type RtkRange, type RtkDay, type RtkTotals } from "./rtkDaily";
 import { chooseWallpaper, initWallpaper, removeWallpaper, wallpaperState } from "./wallpaper";
 import paneLogo from "./assets/pane-logo.png?inline";
-import paneIcon from "./assets/pane-icon.png?inline";
+import pixelFontDataUrl from "./assets/fonts/fusion-pixel-12px-zh_hans.woff2?inline";
 import authAvatarFallback from "./assets/auth-avatar-robot.webp";
 import { initialTourPending } from "./onboardingState";
 import { fingerprintIdentity, reconcileDiscovery, type DiscoveryBaseline } from "./accountDiscovery";
@@ -256,6 +261,7 @@ interface ProviderSpend {
   pricing_mode?: "display" | "auto" | "calculate" | "unknown";
   cc_sourced_days?: SpendWindowDays;
   likely_undercount_days?: SpendWindowDays;
+  estimated_days?: SpendWindowDays;
 }
 
 /// Day counts per spend view, so a marker never quotes a wider range than
@@ -667,6 +673,8 @@ interface Config {
   shortcutBindingsMigrated: boolean;
   proxy: { enabled: boolean; url: string };
   showTotalSpend: boolean;
+  upstreamStatusProbe: boolean;
+  wslMode: "off" | "running";
   welcomeDismissed: boolean;
   tourSeen: boolean;
   tourPending: boolean;
@@ -757,6 +765,8 @@ const FRONTEND_CONFIG_KEYS = [
   "shortcutBindingsMigrated",
   "proxy",
   "showTotalSpend",
+  "upstreamStatusProbe",
+  "wslMode",
   "welcomeDismissed",
   "tourSeen",
   "tourPending",
@@ -994,6 +1004,8 @@ let config: Config = {
   shortcutBindingsMigrated: false,
   proxy: { enabled: false, url: "" },
   showTotalSpend: true,
+  upstreamStatusProbe: true,
+  wslMode: "off",
   welcomeDismissed: false,
   tourSeen: false,
   tourPending: false,
@@ -1283,6 +1295,53 @@ function foldRows<T extends { id: string }>(
   return [...out.values()];
 }
 
+/// Day counts are distinct calendar days per spend view, so folding two
+/// ledgers of the same product keeps the per-view maximum instead of adding
+/// overlapping days twice or dropping the second row's provenance.
+function mergeSpendWindowDays(a?: SpendWindowDays, b?: SpendWindowDays): SpendWindowDays | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return {
+    today: Math.max(a.today, b.today),
+    yesterday: Math.max(a.yesterday, b.yesterday),
+    d7: Math.max(a.d7, b.d7),
+    d30: Math.max(a.d30, b.d30),
+    all: Math.max(a.all, b.all),
+  };
+}
+
+function mergeBillingMode(
+  a?: ProviderSpend["billing_mode"],
+  b?: ProviderSpend["billing_mode"],
+): ProviderSpend["billing_mode"] {
+  if (!a) return b;
+  if (!b) return a;
+  if (a === b) return a;
+  if (a === "unknown") return b;
+  if (b === "unknown") return a;
+  const rank = { subscription: 4, api: 3, local: 2, payg: 1, unknown: 0 };
+  return rank[a] >= rank[b] ? a : b;
+}
+
+function mergePricingMode(
+  a?: ProviderSpend["pricing_mode"],
+  b?: ProviderSpend["pricing_mode"],
+): ProviderSpend["pricing_mode"] {
+  if (!a) return b;
+  if (!b) return a;
+  if (a === b) return a;
+  if (a === "auto") return b;
+  if (b === "auto") return a;
+  const rank = { display: 3, calculate: 2, unknown: 1, auto: 0 };
+  return rank[a] >= rank[b] ? a : b;
+}
+
+function mergeEstimatedDays(a?: number, b?: number): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return Math.max(a, b);
+}
+
 function normalizeProviderSpend(list: ProviderSpend[]): ProviderSpend[] {
   return foldRows(
     list,
@@ -1296,6 +1355,12 @@ function normalizeProviderSpend(list: ProviderSpend[]): ProviderSpend[] {
       trend_cost: a.trend_cost.map((v, i) => v + (b.trend_cost[i] ?? 0)),
       unpriced: a.unpriced + b.unpriced,
       unpriced_models: [...new Set([...a.unpriced_models, ...b.unpriced_models])],
+      estimated: Boolean(a.estimated || b.estimated),
+      billing_mode: mergeBillingMode(a.billing_mode, b.billing_mode),
+      pricing_mode: mergePricingMode(a.pricing_mode, b.pricing_mode),
+      cc_sourced_days: mergeSpendWindowDays(a.cc_sourced_days, b.cc_sourced_days),
+      likely_undercount_days: mergeSpendWindowDays(a.likely_undercount_days, b.likely_undercount_days),
+      estimated_days: mergeSpendWindowDays(a.estimated_days, b.estimated_days),
     }),
     (row, id) => ({ ...row, id, name: spendProductName(id, row.name) }),
   );
@@ -1311,6 +1376,7 @@ function normalizeHistory(rows: HistorySpend[]): HistorySpend[] {
       tokens: a.tokens + b.tokens,
       active_days: Math.max(a.active_days, b.active_days),
       models: mergeModelSpends(a.models, b.models),
+      estimated_days: mergeEstimatedDays(a.estimated_days, b.estimated_days),
     }),
     (row, id) => ({ ...row, id }),
   );
@@ -1350,12 +1416,13 @@ function readModelDialQuota(force = false): Promise<ModelDialQuotaReference | nu
   const request = invoke<ModelDialQuotaReference | null>("fetch_modeldial_quota", { force })
     .catch(() => null)
     .then((reference) => {
-      nextModelDialRead = Date.now() + (reference ? 5 : 2) * 60_000;
-      if (JSON.stringify(modelDialQuota) !== JSON.stringify(reference)) {
-        modelDialQuota = reference;
+      const fresh = modelDialReferenceFresh(reference) ? reference : null;
+      nextModelDialRead = Date.now() + (fresh ? 5 : 2) * 60_000;
+      if (JSON.stringify(modelDialQuota) !== JSON.stringify(fresh)) {
+        modelDialQuota = fresh;
         requestRender();
       }
-      return reference;
+      return fresh;
     }).finally(() => { if (pendingModelDialRead === request) pendingModelDialRead = undefined; });
   if (!force) pendingModelDialRead = request;
   return request;
@@ -1363,11 +1430,11 @@ function readModelDialQuota(force = false): Promise<ModelDialQuotaReference | nu
 
 async function refreshModelDialQuota(force = false): Promise<void> {
   if (!force && Date.now() < nextModelDialRead) return;
-  if (!lastSnapshots.some((snapshot) =>
-    snapshot.status === "ok" && supportsModelDial(providerFamily(snapshot.id))
-      && snapshot.metrics.some((metric) => isModelDialQuotaMetric(providerFamily(snapshot.id), metric)
-        || enterpriseWorkspaceUsd(providerFamily(snapshot.id), snapshot.plan, metric) !== null)
-  )) return;
+  const hasExplicitReference = lastSnapshots.some((snapshot) => {
+    const references = providerLayout(snapshot.id).modelDialReferences;
+    return snapshot.status === "ok" && Boolean(references && Object.keys(references.windows ?? {}).length);
+  });
+  if (!hasExplicitReference) return;
   await readModelDialQuota(force);
 }
 let lastRtkSavings: RtkSavings | null = null;
@@ -1489,10 +1556,25 @@ const fmtCredits = (v: number): string => Math.round(v).toLocaleString(localeTag
 /// has one, else the credits ledger for credits-billed cards (Qoder CN /
 /// Trae CN). API-key and relay cards have no honest per-day quantity
 /// source, so they show no trend row at all.
+/// The bare family ledger/snapshot belongs to the family's default account.
+/// An extra account card may borrow it only when no sibling account snapshot
+/// exists in the same family (or the card itself is the bare family id).
+function familyFallbackAllowed(id: string): boolean {
+  const family = providerFamily(id);
+  return id === family || !lastSnapshots.some((snapshot) => snapshot.id !== id && providerFamily(snapshot.id) === family);
+}
+
 function localSpendFor(id: string): ProviderSpend | undefined {
   return (
     lastSpend.find((sp) => sp.id === id) ??
-    lastSpend.find((sp) => sp.id === providerFamily(id))
+    (familyFallbackAllowed(id) ? lastSpend.find((sp) => sp.id === providerFamily(id)) : undefined)
+  );
+}
+
+function trendSnapshotFor(id: string): Snapshot | undefined {
+  return (
+    lastSnapshots.find((snapshot) => snapshot.id === id) ??
+    (familyFallbackAllowed(id) ? lastSnapshots.find((snapshot) => snapshot.id === providerFamily(id)) : undefined)
   );
 }
 
@@ -1759,8 +1841,14 @@ async function reloadConfigFromBackend(force = false): Promise<void> {
     (config.hideUnconfigured !== false) !== (fresh.hideUnconfigured !== false);
   const layoutChanged = JSON.stringify(config.layout ?? null) !== JSON.stringify(fresh.layout ?? null);
   const meterModeChanged = config.meterMode !== fresh.meterMode;
+  const wslModeChanged = config.wslMode !== fresh.wslMode;
   config = fresh;
   if (hideUnconfiguredChanged || layoutChanged || meterModeChanged) requestRender();
+  if (wslModeChanged) {
+    lastSpendHistory = { d7: [], all: [] };
+    requestRender();
+    void refresh(true);
+  }
   if (layoutChanged) {
     if (customizeOpen) renderDrawerBody();
     if (IS_PANEL_FORM && authViewActive) renderAuthCenter();
@@ -2502,6 +2590,12 @@ function setCardNote(cardId: string, note: string): void {
   requestRender();
 }
 
+/// Deleting a provider without keeping usage clears every card of that
+/// family, including extra accounts stored under `family@<fingerprint>`.
+function removeProviderUsageHistory(family: string): Promise<unknown> {
+  return invoke("remove_family_usage_history", { family });
+}
+
 /// Hides a provider card from the dashboard while keeping its credentials and
 /// layout available in Customize for a later re-enable.
 function removeProviderCard(cardId: string): void {
@@ -2640,8 +2734,8 @@ function saveLayout(syncTray = true): void {
 /// thresholds stay independent in the notification settings.
 function usageHeatTone(used: number): "" | "warn" | "low" {
   if (!Number.isFinite(used)) return "";
-  if (used >= 90) return "low";
-  if (used >= 50) return "warn";
+  if (used >= 75) return "low";
+  if (used >= 60) return "warn";
   return "";
 }
 
@@ -2649,80 +2743,32 @@ function windowTokenEstimate(
   m: Metric,
   providerId?: string,
   plan?: string | null,
-): { text: string; tip: string; separateRow?: boolean } | null {
+): { text: string; tip: string } | null {
   if (m.usage && m.usage.unit === "tokens" && typeof m.usage.total === "number" && m.usage.total > 0) {
     const left = Math.max(0, m.usage.total - m.usage.used);
     return { text: t("spend.windowExact", { n: fmtTokens(left) }), tip: t("spend.windowExactTip") };
   }
   const family = providerId ? providerFamily(providerId) : "";
-  const budgetReference = modelDialPlanBudgetRemaining(family, m.quota);
-  if (budgetReference) {
-    return {
-      text: t("spend.windowEstimate", { source: "ModelDial", n: fmtTokens(budgetReference.tokens) }),
-      tip: t("spend.modelDialPlanTip", { plan: budgetReference.plan, date: budgetReference.published }),
-    };
-  }
-  const workspaceUsd = enterpriseWorkspaceUsd(family, plan, m);
-  if (workspaceUsd !== null) {
-    const reference = modelDialEnterpriseRemaining(modelDialQuota, workspaceUsd);
-    if (!reference) return null;
-    const estimate = fmtTokens(reference.standard);
-    return {
-      text: t("spend.windowEstimate", { source: "ModelDial", n: estimate }),
-      tip: t("spend.modelDialEnterpriseTip", { remaining: fmtMoney(workspaceUsd), date: reference.published }),
-      separateRow: true,
-    };
-  }
   const windowId = modelDialWindowId(m.label, m.period_ms);
   const bindings = providerId ? providerLayout(providerId).modelDialReferences : undefined;
   const selected = windowId && bindings && bindings.reportedPlan === (plan ?? null) ? bindings.windows?.[windowId] : undefined;
   const reference = providerId && supportsModelDial(family) && isModelDialQuotaMetric(family, m)
-    ? modelDialRemaining(modelDialQuota, family, plan, m.label, m.period_ms, m.used_percent, selected)
+    && modelDialQuota && modelDialReferenceFresh(modelDialQuota)
+    ? modelDialRemaining(modelDialQuota, family, m.period_ms, m.used_percent, selected)
     : null;
   if (reference) {
-    const estimate = fmtTokens(reference.standard);
+    const amount = reference.standard !== undefined
+      ? fmtTokens(reference.standard)
+      : quotaRange({ low: reference.low, high: reference.high, high_known: reference.highKnown }, fmtTokens);
     return {
-      text: t("spend.windowEstimate", { source: modelDialQuota?.demo ? t("modeldial.demoSource") : "ModelDial", n: estimate }),
-      tip: selected
-        ? t("spend.modelDialBoundTip", { date: reference.published, plan: selected })
-        : t(reference.usesPlusProxy ? "spend.modelDialPlusTip" : "spend.modelDialTip", { date: reference.published }),
+      text: t("spend.windowEstimate", {
+        source: modelDialQuota?.demo ? t("modeldial.demoSource") : t("spend.modelDialSource"),
+        n: amount,
+      }),
+      tip: t("spend.modelDialBoundTip", { date: reference.published, plan: selected ?? "", samples: reference.samples ?? "—" }),
     };
   }
-  if (!providerId || !m.period_ms || m.period_ms < 86_400_000 || m.resets_at == null) return null;
-  const percent = m.used_percent;
-  if (percent == null || percent <= 1 || percent >= 99) return null;
-  const scoped = lastSpend.find((row) => row.id === providerId && row.id !== family);
-  const otherAccount = lastSnapshots.some((snapshot) => snapshot.id !== providerId
-    && providerFamily(snapshot.id) === family);
-  const spend = scoped ?? (!otherAccount ? lastSpend.find((row) => row.id === family) : undefined);
-  if (!spend) return null;
-  const start = m.resets_at - m.period_ms;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  if (start >= today.getTime()) return null;
-  const firstFull = new Date(start);
-  firstFull.setHours(24, 0, 0, 0);
-  const covered = Math.max(
-    0,
-    Math.floor((today.getTime() - firstFull.getTime()) / 86_400_000) + 1,
-  );
-  if (covered <= 0) return null;
-  let tokens = 0;
-  let days = 0;
-  for (let k = 0; k < Math.min(covered, 29); k += 1) {
-    const value = spend.trend[29 - k] ?? 0;
-    if (value > 0) {
-      tokens += value;
-      days += 1;
-    }
-  }
-  if (tokens <= 0 || days <= 0) return null;
-  const left = tokens * ((100 - percent) / percent);
-  if (!Number.isFinite(left) || left <= 0) return null;
-  return {
-    text: t("spend.windowEstimate", { source: t("spend.windowLocalSource"), n: fmtTokens(left) }),
-    tip: t("spend.windowEstimateTip", { days, used: Math.round(percent) }),
-  };
+  return null;
 }
 
 /// A 28px sparkline of the current window's remaining percentage plus the
@@ -2800,7 +2846,7 @@ function renderMetric(m: Metric, providerId?: string, plan?: string | null): str
     const estimateHtml = windowEstimate
       ? `<span class="window-estimate" title="${escapeHtml(windowEstimate.tip)}">${escapeHtml(windowEstimate.text)}</span>`
       : "";
-    const detailHtml = [resetHtml, detailText ? escapeHtml(detailText) : "", windowEstimate?.separateRow ? "" : estimateHtml]
+    const detailHtml = [resetHtml, detailText ? escapeHtml(detailText) : "", estimateHtml]
       .filter(Boolean)
       .join(" · ");
     const footTitle = [resetPlain, detailText, windowEstimate?.text].filter(Boolean).join(" · ");
@@ -2860,7 +2906,6 @@ function renderMetric(m: Metric, providerId?: string, plan?: string | null): str
           <span class="left-val clickable" data-flip="usage" title="${escapeHtml(headlineAlt)}">${headline}</span>
           <span class="detail" title="${escapeHtml(footTitle)}">${detailHtml}</span>
         </div>
-        ${windowEstimate?.separateRow ? `<div class="metric-token-reference">${estimateHtml}</div>` : ""}
       </div>`;
   }
   // Action row (reset credits): exact expiry, plus a Use button only when
@@ -3016,9 +3061,7 @@ function renderTrend(source: TrendSource): string {
   // Numeric spend beside the chart: credits from the card's meter when
   // available, tokens from the measured local ledger. WorkBuddy can have
   // both; a card with neither keeps the chart-only row.
-  const snapshot =
-    lastSnapshots.find((s) => s.id === source.id) ??
-    lastSnapshots.find((s) => s.id === providerFamily(source.id));
+  const snapshot = trendSnapshotFor(source.id);
   const snapshotCredit = snapshot?.metrics.find(
     (m) => m.usage?.unit === "credits" && (m.usage.used ?? 0) > 0,
   )?.usage?.used;
@@ -5595,8 +5638,14 @@ function routingSnapshot(account: RoutingAccount): Snapshot | undefined {
   }
   if (label.startsWith("sk-")) {
     const tail = label.includes("…") ? label.split("…").pop()! : label.slice(-4);
-    const entry = (accountsCache.get(provider) ?? []).find((row) => row.maskedKey?.endsWith(tail));
-    return entry ? snapshots.find((snapshot) => snapshot.id === entry.id) : undefined;
+    const accounts = accountsCache.get(provider) ?? [];
+    const index = accounts.findIndex((row) => row.maskedKey?.endsWith(tail));
+    if (index < 0) return undefined;
+    const entry = accounts[index];
+    // Index 0 is the family's default account and publishes under the bare
+    // family id; extra accounts publish under their fingerprint card id.
+    return snapshots.find((snapshot) => snapshot.id === entry.id)
+      ?? (index === 0 ? snapshots.find((snapshot) => snapshot.id === provider) : undefined);
   }
   return undefined;
 }
@@ -5715,6 +5764,21 @@ async function openRoutingAccountLink(key: string, label: string, currentNote: s
   shell.focusFirst(select);
 }
 
+/// Days represented by the selected spend window for the daily-equivalent
+/// lightning tier. "All" uses the span of the retained daily ledger instead
+/// of pretending the whole history is a 30-day window.
+function spendWindowDaysForTier(rangeSelected: boolean, range: RangeTab, daily: readonly { day: string }[]): number {
+  if (!rangeSelected) return 1;
+  if (range === "d7") return 7;
+  if (range === "d30") return 30;
+  const days = daily.map((row) => row.day).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day)).sort();
+  if (!days.length) return 1;
+  const first = Date.parse(`${days[0]}T00:00:00Z`);
+  const last = Date.parse(`${days[days.length - 1]}T00:00:00Z`);
+  if (!Number.isFinite(first) || !Number.isFinite(last)) return 1;
+  return Math.max(1, Math.round((last - first) / 86_400_000) + 1);
+}
+
 function renderTotalSpend(): string {
   if (!config.showTotalSpend) return "";
   const isFolded = isSpendFolded();
@@ -5823,6 +5887,7 @@ function renderTotalSpend(): string {
           ${shown.map(legendRowHtml).join("")}
           ${overflow > 0 ? `<div class="legend-row more">+${overflow}</div>` : ""}
         </div>
+        ${rangeSelected && rangeTab !== "d30" ? `<p class="spend-scope-note">${escapeHtml(t(config.wslMode === "running" ? "spend.wslScopeOn" : "spend.wslScopeOff"))}</p>` : ""}
       </div>`;
   };
 
@@ -5910,9 +5975,10 @@ function renderTotalSpend(): string {
     : t("spend.headTokens", { range: t(headRangeKey) }) +
       (estimatedTokens > 0 ? ` · ${t("spend.estimateTotal")}` : "");
   // ⚡ tier by daily-equivalent usage: the built-in ladder is 100M / 250M /
-  // 500M tokens per day; the 7d/30d windows rescale by their day count
-  // (700M/week reads "medium"). config.spendIconTiers overrides the ladder.
-  const windowDays = rangeSelected ? (rangeTab === "d7" ? 7 : 30) : 1;
+  // 500M tokens per day; the 7d/30d windows rescale by their day count, and
+  // "all" uses the retained daily ledger's actual span (700M/week reads
+  // "medium"). config.spendIconTiers overrides the ladder.
+  const windowDays = spendWindowDaysForTier(rangeSelected, rangeTab, lastSpendDaily);
   const tiers = config.spendIconTiers ?? { medium: 100_000_000, high: 250_000_000, max: 500_000_000 };
   const boltTier =
     headTokens >= tiers.max * windowDays ? 3
@@ -6587,6 +6653,9 @@ interface OverviewPoolReading {
   pool: OverviewQuotaPool;
   quota: OverviewQuota;
   maxed: boolean;
+  /// Pool carries core quota metrics rather than an auxiliary allowance
+  /// (e.g. Z.ai Web Searches); only core pools decide "maxed" for the tile.
+  core: boolean;
 }
 
 function extractOverviewPools(snap: Snapshot): OverviewPoolReading[] {
@@ -6594,14 +6663,28 @@ function extractOverviewPools(snap: Snapshot): OverviewPoolReading[] {
   if (!pools || snap.status !== "ok") return [];
   const readings = pools.map((pool) => {
     const metrics = snap.metrics.filter((metric) => pool.metrics.includes(metric.label));
+    const coreMetrics = metrics.filter(isCoreQuotaMetric);
     return {
       pool,
       quota: extractOverviewQuota(snap, metrics),
-      maxed: metrics.some((metric) => metric.kind === "progress" && (metric.used_percent ?? 0) >= MAXED_PCT),
+      maxed: coreMetrics.some((metric) =>
+        metric.kind === "progress" && !isDerivedCeilingDetail(metric.detail)
+        && metric.used_percent !== null && metric.used_percent >= MAXED_PCT),
+      core: coreMetrics.length > 0,
     };
   });
   // An older plan or a cached response may only expose a legacy total.
   return readings.some(({ quota }) => quota.status !== "no_data") ? readings : [];
+}
+
+/// Tile exhaustion uses the same core-only predicate as `isSnapshotMaxed`:
+/// auxiliary pools stay visible in the details but cannot keep a card with
+/// an exhausted core quota in the available section.
+function overviewPoolsMaxed(shown: Snapshot, reported: readonly OverviewPoolReading[]): boolean {
+  const coreReported = reported.filter(({ core }) => core);
+  return coreReported.length
+    ? /out of credit/i.test(shown.plan ?? "") || coreReported.every((pool) => pool.maxed)
+    : isSnapshotMaxed(shown);
 }
 
 function visibleOverviewPools(family: string, readings: OverviewPoolReading[]): OverviewPoolReading[] {
@@ -6691,9 +6774,7 @@ function renderQuotaOverview(): string {
     const readings = extractOverviewPools(shown);
     const pools = visibleOverviewPools(family, readings);
     const reported = readings.filter(({ quota }) => quota.status !== "no_data");
-    const maxed = reported.length
-      ? /out of credit/i.test(shown.plan ?? "") || reported.every((pool) => pool.maxed)
-      : isSnapshotMaxed(shown);
+    const maxed = overviewPoolsMaxed(shown, reported);
     const resetPool = pools.filter(({ quota }) => !quota.notStarted && quota.resetsAt !== null)
       .reduce<OverviewPoolReading | undefined>((next, pool) =>
         !next || (pool.quota.resetsAt ?? Infinity) < (next.quota.resetsAt ?? Infinity) ? pool : next, undefined);
@@ -8655,6 +8736,16 @@ function managedAccountForCard(family: string, cardId: string, accounts: Account
   return accounts.find((entry, index) => entry.id === cardId || (cardId === family && index === 0 && (providerDefinition(family)?.supportsApiKey || isWebSessionFamily(family))));
 }
 
+/// The bare `codex` row is the official CLI's own local login; the backend
+/// refuses to archive it (`account_archive` in lib.rs).
+function canArchiveAccount(cardId: string | undefined): cardId is string {
+  return !!cardId && cardId !== "codex"; // provider-specific: bare codex is the official CLI login; backend account_archive refuses it
+}
+
+function archiveTargetFor(shownAccount: AccountEntry | undefined): AccountEntry | undefined {
+  return shownAccount && canArchiveAccount(shownAccount.id) ? shownAccount : undefined;
+}
+
 function refreshCardQuota(id: string, btn?: HTMLElement): void {
   if (btn?.classList.contains("spinning")) return;
   if (!refreshState.requestCard(id)) return;
@@ -8745,15 +8836,16 @@ function openGroupMenu(
     ?? accountAnchor?.dataset.cardPin?.split("|")[1];
   const shownId = contextAccount ?? anchor.closest<HTMLElement>("[data-shown-account]")?.dataset.shownAccount ?? cardId;
   const shownSnapshot = lastSnapshots.find((snapshot) => snapshot.id === shownId);
+  const hasSavedReference = Object.keys(providerLayout(shownId).modelDialReferences?.windows ?? {}).length > 0;
   const canBindReference = supportsModelDial(family)
-    && shownSnapshot?.metrics.some((metric) => isModelDialQuotaMetric(family, metric));
+    && (hasSavedReference || shownSnapshot?.metrics.some((metric) => isModelDialQuotaMetric(family, metric)));
   const noteId = isOverview ? family : cardId;
   const name = notedName(noteId, providerDisplayName(family));
   const familyAccounts = accountsCache.get(family) ?? [];
   const shownAccount = contextAccount
     ? familyAccounts.find((entry) => entry.id === contextAccount)
     : managedAccountForCard(family, shownId, familyAccounts);
-  const archiveAccountId = shownAccount?.id;
+  const archiveAccountId = archiveTargetFor(shownAccount)?.id;
   const archiveAccountLabel = archiveAccountId ? labelForAccount(archiveAccountId, familyAccounts, name) : "";
   const serviceDisabled = isCardDisabled(family);
   const menuButton = (action: string, title: string, icon: UiIconName, submenu = false, danger = false) =>
@@ -8925,7 +9017,7 @@ function openGroupMenu(
         checkboxDefault: true,
       }).then(async (res) => {
         if (!res.ok) return;
-        if (!res.checked) await invoke("remove_usage_history", { cardId: family }).catch(() => {});
+        if (!res.checked) await removeProviderUsageHistory(family).catch(() => {});
         removeProviderCard(family);
       });
     }
@@ -9377,110 +9469,35 @@ function computeWhatsNew(version: string): ChangelogSection[] | null {
   return out.length ? out : null;
 }
 
-/// Rasterizes one prepared element (a curated card clone, or the spend
-/// envelope) into a PNG data URL. Page CSS is collected with animations
-/// frozen at their final state (static SVG rasterization would otherwise
-/// render entrance animations invisible), the element is measured offscreen,
-/// wrapped in the snapshot frame (pad + logo foot), rendered through an SVG
-/// image document, and drawn onto a 2x canvas.
+/// Provider-card snapshots keep the original unframed signature; themed
+/// usage reports go through renderThemedSnapshot with their own frame colors.
 async function renderElementSnapshot(el: HTMLElement, W: number): Promise<string> {
-  await document.fonts.ready;
-  const S = 2;
-  const PAD = 20; // frame around the card, like the Mac share cards
-  const FOOT = 30; // logo + tagline row
+  return renderSnapshot(el, W, {
+    tagline: t("share.tagline"),
+    colorPalette: normalizeColorPalette(config.colorPalette),
+  });
+}
 
-  let css = "";
-  const appendRules = (rules: CSSRuleList) => {
-    for (const rule of Array.from(rules)) {
-      // SVG image dimensions include the 2x export scale; media queries
-      // must retain the live window's layout rather than reflow at 2x width.
-      if (rule instanceof CSSMediaRule) {
-        if (matchMedia(rule.conditionText).matches) appendRules(rule.cssRules);
-      } else css += rule.cssText + "\n";
-    }
-  };
-  // Installed packs inject their whole (self-contained) stylesheet, artwork
-  // included. A snapshot only needs the pack it was taken under; carrying the
-  // others would bloat the SVG data URL by megabytes for no visible effect.
-  for (const sheet of Array.from(document.styleSheets)) {
-    try {
-      appendRules(sheet.cssRules);
-    } catch {
-      // Inaccessible sheet (shouldn't happen — all styles are bundled).
-    }
-  }
-  // Static rasterization renders CSS animations at time zero, which for
-  // the entrance animations means an invisible card. Freeze final state.
-  // The body's inherited text styles are re-declared on the wrapper since
-  // the snapshot document has no <body>.
-  const bodyStyle = getComputedStyle(document.body);
-  css +=
-    "*{animation:none!important;transition:none!important}" +
-    "#snap-root .share-btn{display:none!important}" +
-    `#snap-foot{display:flex;align-items:center;justify-content:center;gap:6px;` +
-    `height:${FOOT}px;color:var(--muted-foreground);font-size:12px}` +
-    "#snap-foot img{width:16px;height:16px;border-radius:4px}";
+const SHARE_THEME_FRAME: Record<ShareTheme, { background: string; footColor: string }> = {
+  cream: { background: "#efe3cf", footColor: "#7a5c45" },
+  wrapped: { background: "#1a0e4d", footColor: "#cbbcf5" },
+  neon: { background: "#05030a", footColor: "#9d8cc4" },
+  receipt: { background: "#cfc6b2", footColor: "#5a5140" },
+  activity: { background: "#eaf1f6", footColor: "#64748b" },
+  minimax: { background: "#050505", footColor: "#a3a3a3" },
+  editorial: { background: "#efe8da", footColor: "#555555" },
+};
 
-  el.style.margin = "0";
-  el.style.width = `${W}px`;
-  el.style.boxSizing = "border-box";
-
-  // The curated clone is shorter than the on-screen card (chrome removed),
-  // so measure IT — briefly attached offscreen — instead of sizing the
-  // canvas from the original and leaving dead space.
-  el.style.position = "fixed";
-  el.style.left = "-99999px";
-  el.style.top = "0";
-  document.body.appendChild(el);
-  // scrollHeight catches content that overflows the measured box (narrow
-  // cards wrap more, and a clipped tagline in the saved PNG is unfixable
-  // afterwards). The extra 12px is breathing room for the footer row.
-  const H = Math.ceil(Math.max(el.getBoundingClientRect().height, el.scrollHeight));
-  el.remove();
-  el.style.position = "";
-  el.style.left = "";
-  el.style.top = "";
-  const W2 = W + PAD * 2;
-  const H2 = H + PAD * 2 + FOOT + 12;
-  css +=
-    `#snap-root{font-family:${bodyStyle.fontFamily};font-size:${bodyStyle.fontSize};` +
-    `color:${bodyStyle.color};letter-spacing:${bodyStyle.letterSpacing};` +
-    `background:var(--background);padding:${PAD}px;box-sizing:border-box;` +
-    `width:${W2}px;height:${H2}px}`;
-
-  // data-theme / data-density live on <html>; :root of the snapshot
-  // document is the <svg>, so the attributes are mirrored there for the
-  // :root[data-…] rules to keep matching.
-  const root = document.documentElement;
-  const svgMarkup =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${W2 * S}" height="${H2 * S}" ` +
-    `viewBox="0 0 ${W2} ${H2}" data-theme="${root.dataset.theme ?? ""}" ` +
-    `data-density="${root.dataset.density ?? ""}" data-color-palette="${normalizeColorPalette(config.colorPalette)}" ` +
-    `style="${escapeHtml(root.style.cssText)}">` +
-    // CDATA so CSS containing XML-special characters (`<`, `&` — e.g. in
-    // a content: string) can never malform the snapshot document. A
-    // literal "]]>" inside CSS would end the section early, so split it.
-    // An SVG-namespace style is parsed as CSS in an SVG image document;
-    // XHTML style + CDATA inside foreignObject loses theme rules in Chromium.
-    `<style xmlns="http://www.w3.org/2000/svg"><![CDATA[${css.split("]]>").join("]]]]><![CDATA[>")}]]></style>` +
-    `<foreignObject width="${W2}" height="${H2}">` +
-    `<div xmlns="http://www.w3.org/1999/xhtml" id="snap-root">` +
-    new XMLSerializer().serializeToString(el) +
-    `<div id="snap-foot"><img src="${paneIcon}" alt="" /><span>${escapeHtml(t("share.tagline"))}</span></div>` +
-    `</div></foreignObject></svg>`;
-
-  const img = new Image();
-  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
-  await img.decode();
-
-  const canvas = document.createElement("canvas");
-  canvas.width = W2 * S;
-  canvas.height = H2 * S;
-  const ctx = canvas.getContext("2d")!;
-  ctx.drawImage(img, 0, 0);
-
-  const dataUrl = canvas.toDataURL("image/png");
-  return dataUrl;
+async function renderThemedSnapshot(el: HTMLElement, W: number, theme: ShareTheme): Promise<string> {
+  if (theme === "receipt") await ensurePixelFontLoaded(pixelFontDataUrl);
+  const frame = SHARE_THEME_FRAME[theme];
+  return renderSnapshot(el, W, {
+    background: frame.background,
+    footColor: frame.footColor,
+    extraCss: theme === "receipt" ? pixelFontFaceCss(pixelFontDataUrl) : undefined,
+    tagline: t("share.tagline"),
+    colorPalette: normalizeColorPalette(config.colorPalette),
+  });
 }
 
 async function copyShareDataUrl(dataUrl: string): Promise<void> {
@@ -9503,17 +9520,42 @@ function shareFileName(label: string): string {
 /// makes the rendered image and the result visible next to the action.
 let dismissSharePreview: (() => void) | null = null;
 let dismissStatePreview: (() => void) | null = null;
+let shareThemeChoice: ShareTheme = "cream";
+
+interface SharePreviewStudio {
+  range: ShareRange;
+  theme: ShareTheme;
+  build: (range: ShareRange, theme: ShareTheme) => Promise<{ el: HTMLElement; W: number; title: string; fileName: string }>;
+}
+
+function shareStudioControlsHtml(range: ShareRange, theme: ShareTheme): string {
+  const ranges = (Object.keys(SHARE_RANGE_LABEL) as ShareRange[])
+    .map(
+      (r) =>
+        `<button type="button" class="share-control-chip" data-share-range-pick="${r}" aria-pressed="${r === range}">${escapeHtml(t(SHARE_RANGE_LABEL[r]))}</button>`,
+    )
+    .join("");
+  const themes = SHARE_THEMES.map(
+    (item) =>
+      `<button type="button" class="share-control-chip" data-share-theme-pick="${item.id}" aria-pressed="${item.id === theme}"><span class="share-theme-swatch sw-${item.id}" aria-hidden="true"></span>${escapeHtml(t(item.labelKey))}</button>`,
+  ).join("");
+  return `
+    <div class="share-control-row" data-share-range-row><span class="share-control-label">${escapeHtml(t("share.rangeLabel"))}</span>${ranges}</div>
+    <div class="share-control-row" data-share-theme-row><span class="share-control-label">${escapeHtml(t("share.styleLabel"))}</span>${themes}</div>`;
+}
 
 function openSharePreview(
   el: HTMLElement,
   W: number,
-  opts: { title: string; fileName: string; trigger?: HTMLElement },
+  opts: { title: string; fileName: string; trigger?: HTMLElement; studio?: SharePreviewStudio },
 ): void {
   dismissSharePreview?.();
   const trigger = opts.trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  const unlockScroll = lockBackgroundScroll();
   const shell = mountDialogShell({
     overlayId: "share-preview-overlay",
     onClose: () => {
+      unlockScroll();
       if (dismissSharePreview === shell.close) dismissSharePreview = null;
       // An explicit trigger can differ from whatever held focus when the card
       // was rendered, and that is the node the user expects to come back to.
@@ -9521,6 +9563,7 @@ function openSharePreview(
     },
   });
   const overlay = shell.host;
+  const studio = opts.studio;
   overlay.innerHTML = `
     <div class="share-preview" role="dialog" aria-modal="true" aria-labelledby="share-preview-title">
       <div class="share-preview-head">
@@ -9530,6 +9573,7 @@ function openSharePreview(
         </div>
         <button type="button" class="share-preview-close" aria-label="${escapeHtml(t("share.close"))}" title="${escapeHtml(t("share.close"))}">${uiIcon("x")}</button>
       </div>
+      <div class="share-preview-controls"${studio ? "" : " hidden"}>${studio ? shareStudioControlsHtml(studio.range, studio.theme) : ""}</div>
       <div class="share-preview-stage">
         <span class="share-preview-loading" role="status">${escapeHtml(t("share.generating"))}</span>
         <img class="share-preview-image" alt="" hidden>
@@ -9545,15 +9589,31 @@ function openSharePreview(
   shell.focusFirst(overlay.querySelector<HTMLElement>(".share-preview-close"));
   dismissSharePreview = close;
 
+  const heading = overlay.querySelector<HTMLElement>("#share-preview-title")!;
+  const controls = overlay.querySelector<HTMLElement>(".share-preview-controls")!;
   const image = overlay.querySelector<HTMLImageElement>(".share-preview-image")!;
   const loading = overlay.querySelector<HTMLElement>(".share-preview-loading")!;
   const result = overlay.querySelector<HTMLElement>(".share-preview-result")!;
   const copy = overlay.querySelector<HTMLButtonElement>(".share-preview-copy")!;
   const save = overlay.querySelector<HTMLButtonElement>(".share-preview-save")!;
   let dataUrl = "";
+  let fileName = opts.fileName;
+  let renderSeq = 0;
 
-  void renderElementSnapshot(el, W)
-    .then((url) => {
+  async function renderCard(target: HTMLElement, width: number, theme?: ShareTheme): Promise<void> {
+    const seq = ++renderSeq;
+    dataUrl = "";
+    copy.disabled = true;
+    save.disabled = true;
+    loading.hidden = false;
+    image.hidden = true;
+    result.textContent = "";
+    result.classList.remove("error");
+    try {
+      const url = theme
+        ? await renderThemedSnapshot(target, width, theme)
+        : await renderElementSnapshot(target, width);
+      if (seq !== renderSeq) return;
       dataUrl = url;
       image.src = url;
       image.hidden = false;
@@ -9561,12 +9621,65 @@ function openSharePreview(
       copy.disabled = false;
       save.disabled = false;
       copy.focus();
-    })
-    .catch((err) => {
+    } catch (err) {
+      if (seq !== renderSeq) return;
       loading.hidden = true;
       result.textContent = t("share.renderFailed", { err: String(err) });
       result.classList.add("error");
+    }
+  }
+
+  let studioState = studio ? { range: studio.range, theme: studio.theme } : null;
+  async function applyStudioPick(nextRange: ShareRange, nextTheme: ShareTheme): Promise<void> {
+    if (!studio || !studioState) return;
+    studioState = { range: nextRange, theme: nextTheme };
+    shareThemeChoice = nextTheme;
+    controls.querySelectorAll<HTMLButtonElement>("[data-share-range-pick]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.shareRangePick === nextRange));
     });
+    controls.querySelectorAll<HTMLButtonElement>("[data-share-theme-pick]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.shareThemePick === nextTheme));
+    });
+    const seq = ++renderSeq;
+    dataUrl = "";
+    copy.disabled = true;
+    save.disabled = true;
+    loading.hidden = false;
+    image.hidden = true;
+    result.textContent = "";
+    result.classList.remove("error");
+    try {
+      const built = await studio.build(nextRange, nextTheme);
+      if (seq !== renderSeq) return;
+      fileName = built.fileName;
+      heading.textContent = built.title;
+      await renderCard(built.el, built.W, nextTheme);
+    } catch (err) {
+      if (seq !== renderSeq) return;
+      loading.hidden = true;
+      result.textContent = t("share.renderFailed", { err: String(err) });
+      result.classList.add("error");
+    }
+  }
+
+  if (studio && studioState) {
+    controls.addEventListener("click", (event) => {
+      const target = event.target as HTMLElement;
+      const rangePick = target.closest<HTMLElement>("[data-share-range-pick]");
+      if (rangePick && studioState) {
+        const next = rangePick.dataset.shareRangePick as ShareRange;
+        if (next !== studioState.range) void applyStudioPick(next, studioState.theme);
+        return;
+      }
+      const themePick = target.closest<HTMLElement>("[data-share-theme-pick]");
+      if (themePick && studioState) {
+        const next = themePick.dataset.shareThemePick as ShareTheme;
+        if (next !== studioState.theme) void applyStudioPick(studioState.range, next);
+      }
+    });
+  }
+
+  void renderCard(el, W, studio?.theme);
 
   copy.addEventListener("click", () => {
     if (!dataUrl) return;
@@ -9577,8 +9690,9 @@ function openSharePreview(
         result.classList.remove("error");
       })
       .catch((err) => {
-        result.textContent = t("share.copyFailed", { err: String(err) });
+        result.textContent = `${t("share.copyFailed", { err: String(err) })} ${t("share.copyFallback")}`;
         result.classList.add("error");
+        if (!save.disabled) save.focus();
       })
       .finally(() => {
         copy.disabled = false;
@@ -9589,7 +9703,7 @@ function openSharePreview(
     if (!dataUrl) return;
     save.disabled = true;
     const pngBase64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-    void invoke<string>("save_share_image", { pngBase64, suggestedName: opts.fileName })
+    void invoke<string>("save_share_image", { pngBase64, suggestedName: fileName })
       .then((path) => {
         result.textContent = t("share.saved", { path });
         result.classList.remove("error");
@@ -9605,7 +9719,7 @@ function openSharePreview(
 }
 
 /// Opens the share preview for one provider card. The total-spend button
-/// lands on the range menu instead and previews a spend envelope.
+/// opens the themed usage-report studio instead.
 async function shareCard(id: string, trigger?: HTMLElement): Promise<void> {
   const status = document.querySelector("#status")!;
   try {
@@ -9639,9 +9753,9 @@ async function shareCard(id: string, trigger?: HTMLElement): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Spend envelope share (ticket 082-04): the total-spend share button opens a
-// time-range menu, and the copy is a purpose-built envelope template for the
-// chosen window — not a screenshot of whatever tabs happen to be active.
+// Usage-report share (#106): the total-spend share button opens the studio
+// (range + theme + preview + copy/save) built from the read-only UsageReport
+// snapshot — not a screenshot of whatever tabs happen to be active.
 // ---------------------------------------------------------------------------
 
 type ShareRange = "today" | "yesterday" | "d7" | "d30" | "all";
@@ -9653,17 +9767,6 @@ const SHARE_RANGE_LABEL: Record<ShareRange, string> = {
   d30: "spend.days30",
   all: "spend.rangeAll",
 };
-
-/// The same entries the spend panel renders for a window — grouped by the
-/// user's tool/model toggle — so the copied numbers can never disagree with
-/// the chosen range.
-function envelopeEntries(range: ShareRange): DonutEntry[] {
-  const byModel = config.spendGrouping === "model";
-  if (range === "today" || range === "yesterday") {
-    return byModel ? modelDonutEntries(range) : donutEntries(range);
-  }
-  return byModel ? modelEntriesForRange(range) : donutEntriesForRange(range);
-}
 
 /// Qoder CN's local transcript ledger for one spend window. Credits are
 /// measured; billed tokens are derived and join the token views as
@@ -9714,6 +9817,15 @@ function qoderModelSource(tab: SpendTab | RangeTab): { id: string; name: string;
     : [];
 }
 
+function measuredUsageRow(row: ReturnType<typeof creditEntriesForRange>[number]): string {
+  const providerId = row.id === "qodercn-local" ? "qodercn" : row.id;
+  const icon = providerVisual(providerId)?.iconSvg;
+  const mark = icon ? `<span class="legend-ico" aria-hidden="true">${icon}</span>`
+    : `<span class="dot" aria-hidden="true" style="background:${spendColor(providerId)}"></span>`;
+  return `<span class="spend-credit-item">${mark}<span class="spend-credit-name">${escapeHtml(row.name)}</span>
+    <span class="spend-credit-value">${escapeHtml(formatUsageQuantity(row.value, row.unit))}</span>${row.note ? `<span class="spend-credit-note">${escapeHtml(row.note)}</span>` : ""}</span>`;
+}
+
 function creditEntriesForRange(range: ShareRange): { id: string; name: string; value: number; unit: UsageUnit; note?: string }[] {
   const qoder = qoderWindowFor(range);
   // Online samples and local transcripts have different coverage (other
@@ -9746,106 +9858,131 @@ function creditEntriesForRange(range: ShareRange): { id: string; name: string; v
   return rows.sort((a, b) => a.name.localeCompare(b.name, localeTag()));
 }
 
-function measuredUsageRow(row: ReturnType<typeof creditEntriesForRange>[number]): string {
-  const providerId = row.id === "qodercn-local" ? "qodercn" : row.id;
-  const icon = providerVisual(providerId)?.iconSvg;
-  const mark = icon ? `<span class="legend-ico" aria-hidden="true">${icon}</span>`
-    : `<span class="dot" aria-hidden="true" style="background:${spendColor(providerId)}"></span>`;
-  return `<span class="spend-credit-item">${mark}<span class="spend-credit-name">${escapeHtml(row.name)}</span>
-    <span class="spend-credit-value">${escapeHtml(formatUsageQuantity(row.value, row.unit))}</span>${row.note ? `<span class="spend-credit-note">${escapeHtml(row.note)}</span>` : ""}</span>`;
+/// One read-only report snapshot for a window, fed to the shared adapter.
+/// Sources are the same ledger rows the spend panel reads; account ids and
+/// user notes never enter the report.
+function shareReportInput(range: ShareRange): UsageReportInput {
+  const providers: UsageReportInput["providers"][number][] = [];
+  if (range === "today" || range === "yesterday" || range === "d30") {
+    const tab: SpendTab = range === "today" ? "today" : range === "yesterday" ? "yesterday" : "last30";
+    for (const row of lastSpend) {
+      providers.push({
+        id: row.id,
+        name: row.name,
+        cost: row[tab].cost,
+        tokens: row[tab].tokens,
+        models: row[tab].models,
+        estimated: row.estimated === true,
+        unpriced: row.unpriced,
+      });
+    }
+    const qoder = qoderSpendEntry(tab);
+    if (qoder) {
+      providers.push({
+        id: QODER_SPEND_ID,
+        name: t("qoder.localName"),
+        cost: 0,
+        tokens: qoder.w.tokens,
+        models: qoder.w.models,
+        estimated: true,
+      });
+    }
+  } else {
+    const rows = range === "d7" ? lastSpendHistory.d7 : lastSpendHistory.all;
+    for (const row of rows) {
+      providers.push({
+        id: row.id,
+        name: providerDisplayName(providerFamily(row.id)),
+        cost: row.cost,
+        tokens: row.tokens,
+        models: row.models,
+        estimatedDays: row.estimated_days,
+      });
+    }
+    const qoder = qoderSpendEntry(range);
+    if (qoder) {
+      providers.push({
+        id: QODER_SPEND_ID,
+        name: t("qoder.localName"),
+        cost: 0,
+        tokens: qoder.w.tokens,
+        models: qoder.w.models,
+        estimated: true,
+      });
+    }
+  }
+  return {
+    range,
+    today: localDayKey(new Date()),
+    ready: spendLoaded,
+    providers,
+    credits: creditEntriesForRange(range).map((row) => ({
+      id: row.id,
+      name: row.name,
+      value: row.value,
+      unit: row.unit,
+      note: row.note,
+    })),
+    daily: lastSpendDaily.map((row) => ({
+      day: row.day,
+      id: row.id,
+      cost: row.cost,
+      tokens: row.tokens,
+    })),
+  };
+}
+
+function buildShareCardElement(report: ReturnType<typeof buildUsageReport>, theme: ShareTheme): HTMLElement {
+  const host = document.createElement("div");
+  host.innerHTML = renderShareCardHtml(theme, report, {
+    t,
+    visual: (id) => {
+      const visual = providerVisual(id);
+      return visual ? { svg: visual.iconSvg, color: spendColor(providerFamily(id)) } : undefined;
+    },
+    localeTag: localeTag(),
+  });
+  return host.firstElementChild as HTMLElement;
 }
 
 async function shareSpendEnvelope(range: ShareRange, trigger?: HTMLElement): Promise<void> {
   const status = document.querySelector("#status")!;
   try {
-    const entries = envelopeEntries(range);
-    const credits = creditEntriesForRange(range);
-    const totals = entries.reduce(
-      (acc, e) => ({ cost: acc.cost + e.w.cost, tokens: acc.tokens + e.w.tokens }),
-      { cost: 0, tokens: 0 },
-    );
-    const estimated = estimatedTokensFor(entries);
-    const estimateNote = estimated > 0
-      ? ` · ${t("spend.estimatedIncluded", { n: fmtTokens(estimated) })}`
-      : "";
-    // Bars track the active metric so the visual matches the printed values.
-    const metricVal = (w: SpendWindow) => spendVal(w);
-    const denom = Math.max(...entries.map((e) => metricVal(e.w)), 0);
-    const shown = entries.slice(0, 6);
-    const overflow = entries.length - shown.length;
-    const lead = (id: string) => {
-      const icon = providerVisual(id)?.iconSvg;
-      return icon
-        ? `<span class="legend-ico">${icon}</span>`
-        : `<span class="dot" style="background:${spendColor(id)}"></span>`;
+    const W = 420;
+    const build = async (nextRange: ShareRange, nextTheme: ShareTheme) => {
+      const report = buildUsageReport(shareReportInput(nextRange));
+      if (nextTheme === "receipt") await ensurePixelFontLoaded(pixelFontDataUrl);
+      const el = buildShareCardElement(report, nextTheme);
+      const title = `${t("share.reportTitle")} · ${t(SHARE_RANGE_LABEL[nextRange])}`;
+      const fileName = shareFileName(`${t("share.reportTitle")}-${t(SHARE_RANGE_LABEL[nextRange])}-${nextTheme}`);
+      return { el, W, title, fileName };
     };
-    const rows = shown
-      .map((e) => {
-        const pct = denom > 0 ? Math.max(2, Math.round((metricVal(e.w) / denom) * 100)) : 0;
-        return `<div class="envelope-row">${lead(e.s.id)}<span class="envelope-name">${escapeHtml(e.s.name)}</span><span class="envelope-bar" aria-hidden="true"><i style="width:${pct}%;background:${spendColor(e.s.id)}"></i></span><span class="envelope-val">${escapeHtml(fmtSpendVal(e.w))}</span></div>`;
-      })
-      .join("");
-    const body = entries.length
-      ? `${rows}${overflow > 0 ? `<div class="envelope-more">+${overflow}</div>` : ""}`
-      : credits.length ? "" : `<div class="envelope-empty">${escapeHtml(t("spend.noUsage"))}</div>`;
-    const creditBody = credits.length ? `<div class="spend-credits"><span class="spend-credits-label">${escapeHtml(t("usage.meters"))}</span>${credits.map(measuredUsageRow).join("")}</div>` : "";
-
-    const card = document.createElement("div");
-    card.className = "envelope snap-card";
-    card.innerHTML = `
-      <div class="envelope-head"><span class="envelope-title">${escapeHtml(t("spend.title"))}</span><span class="envelope-chip">${escapeHtml(t(SHARE_RANGE_LABEL[range]))}</span></div>
-      <div class="envelope-total">${escapeHtml(fmtMoney(totals.cost))} · ${escapeHtml(t("card.tokens", { n: fmtTokens(totals.tokens) }))}${escapeHtml(estimateNote)}</div>
-      <div class="envelope-rows">${body}</div>${creditBody}`;
-    const live = document.querySelector<HTMLElement>("article.total-spend");
-    const W = live ? Math.ceil(live.getBoundingClientRect().width) : 380;
-    const title = `${t("spend.title")} · ${t(SHARE_RANGE_LABEL[range])}`;
-    openSharePreview(card, W, { title, fileName: shareFileName(title), trigger });
+    const initial = buildUsageReport(shareReportInput(range));
+    if (shareThemeChoice === "receipt") await ensurePixelFontLoaded(pixelFontDataUrl);
+    const card = buildShareCardElement(initial, shareThemeChoice);
+    const title = `${t("share.reportTitle")} · ${t(SHARE_RANGE_LABEL[range])}`;
+    const fileName = shareFileName(`${t("share.reportTitle")}-${t(SHARE_RANGE_LABEL[range])}-${shareThemeChoice}`);
+    openSharePreview(card, W, {
+      title,
+      fileName,
+      trigger,
+      studio: { range, theme: shareThemeChoice, build },
+    });
   } catch (err) {
     status.textContent = t("footer.shareFailed", { err: String(err) });
   }
 }
 
-/// Time-range menu behind the total-spend share button. Same overlay/menu
-/// styling as the card group menu; Esc and outside clicks dismiss.
+/// Total-spend share entry: opens the usage-report studio with range, style,
+/// preview, copy and save. The original function name stays so the card button
+/// wiring is unchanged.
 function openShareRangeMenu(anchor: HTMLElement): void {
   hideSpendPop();
   closeGroupMenu();
   const current: ShareRange = rangeSelected ? rangeTab : spendTab === "yesterday" ? "yesterday" : "today";
-  const unlockScroll = lockBackgroundScroll();
-  const shell = mountDialogShell({
-    overlayClass: "group-menu-overlay",
-    arrowKeys: true,
-    onClose: () => { unlockScroll(); releaseGroupMenuSlot(shell); },
-  });
-  dismissGroupMenu = shell.close;
-  const overlay = shell.host;
-  overlay.innerHTML = `
-    <div class="group-menu" role="menu">
-      <div class="group-menu-title">${escapeHtml(t("share.rangeTitle"))}</div>
-      ${(Object.keys(SHARE_RANGE_LABEL) as ShareRange[])
-        .map(
-          (r) =>
-            `<button type="button" role="menuitemradio" aria-checked="${r === current}" class="group-menu-item${r === current ? " on" : ""}" data-share-range="${r}"><span class="group-menu-check">${r === current ? uiIcon("check") : ""}</span>${escapeHtml(t(SHARE_RANGE_LABEL[r]))}</button>`,
-        )
-        .join("")}
-    </div>`;
-  const close = shell.close;
-  overlay.addEventListener("click", (e) => {
-    const pick = (e.target as HTMLElement).closest<HTMLElement>("[data-share-range]");
-    if (pick) {
-      close();
-      void shareSpendEnvelope(pick.dataset.shareRange as ShareRange, anchor);
-      return;
-    }
-    if (e.target === overlay) close();
-  });
-  // Drop the menu under the button's right edge, clamped inside the window.
-  const menu = overlay.querySelector<HTMLElement>(".group-menu")!;
-  placeMenuAt(menu, anchor.getBoundingClientRect(), { align: "right", gap: 4 });
-  shell.focusFirst(menu.querySelector<HTMLElement>(".group-menu-item"));
+  void shareSpendEnvelope(current, anchor);
 }
 
-// ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // First-run spotlight tour (ticket 082-05). Steps highlight one entry point
 // at a time with a dimmed hole and a small card: 上一步 / 下一步 / 跳过.
@@ -12805,7 +12942,7 @@ async function archiveAccountById(family: string, cardId: string, label: string)
 
 async function doAccountArchive(family: string, index: number): Promise<void> {
   const entry = accountsCache.get(family)?.[index];
-  if (!entry?.id) return;
+  if (!entry?.id || !canArchiveAccount(entry.id)) return;
   try {
     if (await archiveAccountById(family, entry.id, entry.label || t("customize.acctDefaultName", { n: index + 1 }))) {
       document.querySelector("#status")!.textContent = t("customize.acctArchived");
@@ -13545,7 +13682,7 @@ function renderAccountConfig(id: string): string {
       </div>
       <div class="form-actions">
         <button class="mini-btn" data-needs-setup="${escapeHtml(id)}">${escapeHtml(t("card.needsSetupAction"))}</button><button class="mini-btn" data-acct-note-save="${escapeHtml(id)}">${escapeHtml(t("settings.save"))}</button>
-        <button class="mini-btn" data-acct-archive="${escapeHtml(fam)}|${index}" title="${escapeHtml(t("customize.acctArchive"))}">${escapeHtml(t("customize.acctArchive"))}</button>
+        ${canArchiveAccount(id) ? `<button class="mini-btn" data-acct-archive="${escapeHtml(fam)}|${index}" title="${escapeHtml(t("customize.acctArchive"))}">${escapeHtml(t("customize.acctArchive"))}</button>` : ""}
         <button class="mini-btn danger" data-acct-del="${escapeHtml(fam)}|${index}" title="${escapeHtml(t("customize.acctDelete"))}">${escapeHtml(t("customize.acctDelete"))}</button>
       </div>
     </div>`;
@@ -15311,7 +15448,7 @@ async function handleCustomizeClick(target: HTMLElement): Promise<boolean> {
     }).then(async (res) => {
       if (!res.ok) return;
       if (!res.checked) {
-        await invoke("remove_usage_history", { cardId: id }).catch(() => {});
+        await removeProviderUsageHistory(id).catch(() => {});
       }
       removeProviderCard(id);
     });
@@ -19136,7 +19273,7 @@ function settingsAccountRow(family: string, entry: AccountEntry): HTMLElement {
       menu.push({ label: t("card.needsSetupAction"), icon: "question", run: () => openAccountDialog(family, entry.id) });
     }
     if (!keyable) menu.push({ label: t("settings.acctRename"), icon: "pencil", run: rename });
-    menu.push({
+    if (canArchiveAccount(entry.id)) menu.push({
       label: t("customize.acctArchive"),
       icon: "archive",
       run: () => {
@@ -19759,6 +19896,19 @@ async function initSettings(): Promise<void> {
     void patchConfig({ showTotalSpend: showSpend.checked }).then(requestRender);
   });
 
+  const wslSpend = document.querySelector<HTMLInputElement>("#wsl-spend");
+  if (wslSpend) {
+    wslSpend.checked = config.wslMode === "running";
+    wslSpend.addEventListener("change", () => {
+      const next = wslSpend.checked ? "running" : "off";
+      void patchConfig({ wslMode: next }).then(() => {
+        lastSpendHistory = { d7: [], all: [] };
+        requestRender();
+        void refresh(true);
+      });
+    });
+  }
+
   // Spend-bolt tiers: built-in ladder or three custom daily thresholds (the
   // inputs hold M tokens; config stores raw token counts).
   const tierMode = document.querySelector<HTMLSelectElement>("#spend-tier-mode")!;
@@ -20057,6 +20207,95 @@ async function initSettings(): Promise<void> {
 
 }
 
+/// The preference values a fresh install starts with. API keys are stored
+/// outside config; lastSeenVersion and welcomeDismissed intentionally survive
+/// so What's-new does not pop again.
+function resetPreferencePatch(
+  defaultDisabled: readonly string[],
+  fixedWake: boolean,
+  wakeDefault = shortcutDefaults("wake")[0] ?? "",
+): Partial<Config> {
+  return {
+    refreshMinutes: 5,
+    disabled: [...defaultDisabled],
+    pinned: null,
+    trayProviders: [],
+    notifyAlmostOut: true,
+    notifyCuttingClose: true,
+    notifyWillRunOut: true,
+    notifyResetSoon: true,
+    spendTab: "today",
+    overviewTab: "5h",
+    overviewCategory: "coding",
+    overviewStyle: "bars",
+    categoryOverrides: {},
+    spendMetric: "cost",
+    spendGrouping: "tool",
+    spendShowAll: false,
+    meterMode: "used",
+    showTrend: true,
+    resetExact: false,
+    timeFormat: "auto",
+    routingAccountNotes: {},
+    routingAccountLinks: {},
+    layout: null,
+    appearance: "dark",
+    colorPalette: "default",
+    density: "compact",
+    highContrast: false,
+    accentColor: "",
+    sidebarMode: "auto",
+    uiFont: "",
+    uiFontCjk: "",
+    uiFontPromptVersion: "",
+    configNoticeVersion: "",
+    glassEffects: true,
+    ...(fixedWake ? {} : { shortcut: wakeDefault }),
+    categoryShortcut: "Shift+1",
+    localShortcuts: {},
+    shortcutBindings: {},
+    shortcutBindingsMigrated: true,
+    proxy: { enabled: false, url: "" },
+    showTotalSpend: true,
+    upstreamStatusProbe: true,
+    wslMode: "off",
+    tourSeen: false,
+    tourPending: false,
+    onboardingSeen: false,
+    onboardingDismissed: false,
+    reduceAnimations: false,
+    jumpAnimation: "smooth",
+    hideUsageWhileSharing: false,
+    locale: "auto",
+    windowForm: "floating",
+    windowResizeEnabled: true,
+    popoverSize: null,
+    windowScale: 1,
+    windowScaleVersion: 2,
+    uiTextSize: "small",
+    codeFont: "",
+    codeFontWeight: "400",
+    colorblindMode: false,
+    silentStart: false,
+    hideUnconfigured: true,
+    setupPicked: false,
+    setupPickedVersion: "",
+    startupAnimation: true,
+    lastStartupBootId: null,
+    overviewExpanded: [],
+    spendIconTiers: null,
+    overviewCatFull: false,
+    mainScrollTop: 0,
+    updateCheckHours: 4,
+    removedProviders: [],
+    panelIntent: null,
+    popoverPin: false,
+    popoverLock: true,
+    popoverPos: null,
+    lastView: { kind: "main", id: null },
+  };
+}
+
 /// Restore every preference to the same defaults a fresh install gets.
 /// API keys, lastSeenVersion, and welcomeDismissed stay (keys are not
 /// "settings"; What's-new shouldn't pop again).
@@ -20068,64 +20307,38 @@ async function resetAllSettings(): Promise<void> {
     danger: true,
   });
   if (!ok) return;
+  const wasWslRunning = config.wslMode === "running";
   try {
     await invoke("set_autostart", { enabled: true });
   } catch {
     // Dev builds skip autostart; the preference is still saved below.
   }
+  const wakeDefault = shortcutDefaults("wake")[0] ?? "";
   if (!fixedWakeShortcut) {
     try {
-      await invoke("set_shortcut", { shortcut: "" });
+      await invoke("set_shortcut", { shortcut: wakeDefault });
     } catch {
       // Invalid leftover shortcut shouldn't block the rest of the reset.
     }
   }
-  await patchConfig({
-    refreshMinutes: 5,
-    disabled: [],
-    pinned: null,
-    trayProviders: [],
-    notifyAlmostOut: true,
-    notifyCuttingClose: true,
-    notifyWillRunOut: true,
-    notifyResetSoon: true,
-    spendTab: "today",
-    overviewTab: "5h",
-      overviewStyle: "bars",
-    categoryOverrides: {},
-    spendMetric: "cost",
-    spendGrouping: "tool",
-    spendShowAll: false,
-    meterMode: "used",
-    showTrend: true,
-    resetExact: false,
-    timeFormat: "auto",
-    layout: null,
-    appearance: "dark",
-    colorPalette: "default",
-    density: "compact",
-    glassEffects: true,
-    ...(fixedWakeShortcut ? {} : { shortcut: "" }),
-    categoryShortcut: "Shift+1",
-    localShortcuts: {},
-    shortcutBindings: {},
-    shortcutBindingsMigrated: true,
-    proxy: { enabled: false, url: "" },
-    showTotalSpend: true,
-    reduceAnimations: false,
-    jumpAnimation: "smooth",
-    hideUsageWhileSharing: false,
-    locale: "auto",
-    windowForm: "floating",
-    silentStart: false,
-    hideUnconfigured: true,
-    setupPicked: false,
-    updateCheckHours: 4,
-  }).catch(() => {});
+  let defaultDisabled: string[];
+  try {
+    defaultDisabled = await invoke<string[]>("default_disabled_families");
+  } catch {
+    // Never wipe the disabled list if the canonical fresh-install list
+    // cannot be read.
+    defaultDisabled = config.disabled;
+  }
+  await patchConfig(resetPreferencePatch(defaultDisabled, Boolean(fixedWakeShortcut), wakeDefault)).catch(() => {});
   spendTab = "today";
   rangeSelected = false;
   rangeTab = "d30";
   overviewTab = "5h";
+  if (wasWslRunning) {
+    lastSpendHistory = { d7: [], all: [] };
+    requestRender();
+    void refresh(true);
+  }
   
   if (config.spendGrouping !== "tool" && config.spendGrouping !== "model") {
     config.spendGrouping = "tool";
@@ -20161,6 +20374,7 @@ function syncSettingsControls(): void {
   setCheck("#notify-runout", config.notifyWillRunOut);
   setCheck("#notify-resetsoon", config.notifyResetSoon === true);
   setCheck("#hide-while-sharing", config.hideUsageWhileSharing === true);
+  setCheck("#wsl-spend", config.wslMode === "running");
   setCheck("#show-trend", config.showTrend === true);
   setCheck("#show-total-spend", config.showTotalSpend);
   syncOverviewPoolSettings();
@@ -20268,32 +20482,35 @@ async function openCardTokenReference(snapshot: Snapshot): Promise<void> {
     <div class="group-menu-title">${escapeHtml(t("modeldial.cardSource"))}</div>
     <p class="settings-note">${escapeHtml(t("modeldial.cardSourceHint", { provider: providerDisplayName(family), plan: snapshot.plan ?? "—" }))}</p>
     <div data-modeldial-windows></div>
+    <p class="settings-note" data-modeldial-cross-plan hidden></p>
     <p class="modeldial-meta" role="status">${escapeHtml(t("stats.loading"))}</p>
     <div class="modeldial-actions">
-      <button type="button" class="mini-btn">${escapeHtml(t("customize.done"))}</button>
+      <button type="button" class="mini-btn" data-modeldial-clear hidden>${escapeHtml(t("modeldial.clearBinding"))}</button>
+      <button type="button" class="mini-btn" data-modeldial-done>${escapeHtml(t("customize.done"))}</button>
       <button type="submit" class="mini-btn" disabled>${escapeHtml(t("settings.save"))}</button>
     </div>`;
   const status = dialog.querySelector<HTMLElement>("[role=status]")!;
   const fields = dialog.querySelector<HTMLElement>("[data-modeldial-windows]")!;
+  const crossPlanNote = dialog.querySelector<HTMLElement>("[data-modeldial-cross-plan]")!;
+  const clear = dialog.querySelector<HTMLButtonElement>("[data-modeldial-clear]")!;
   const save = dialog.querySelector<HTMLButtonElement>('[type="submit"]')!;
-  dialog.querySelector('[type="button"]')!.addEventListener("click", shell.close);
+  dialog.querySelector("[data-modeldial-done]")!.addEventListener("click", shell.close);
   shell.host.append(dialog);
   shell.focusFirst();
 
-  const reference = modelDialQuota ?? await readModelDialQuota();
+  const loaded = modelDialQuota && modelDialReferenceFresh(modelDialQuota)
+    ? modelDialQuota
+    : await readModelDialQuota();
+  const reference = loaded && modelDialReferenceFresh(loaded) ? loaded : null;
   if (!dialog.isConnected) return;
-  if (!reference) {
-    status.textContent = t("modeldial.unavailable");
-    return;
-  }
   const saved = providerLayout(snapshot.id).modelDialReferences;
   const windows = saved?.reportedPlan === snapshot.plan ? { ...saved.windows } : {};
   const rows = snapshot.metrics.filter((metric) => isModelDialQuotaMetric(family, metric));
   const rendered = new Set<string>();
   for (const metric of rows) {
     const id = modelDialWindowId(metric.label, metric.period_ms)!;
-    const options = modelDialOptions(reference, family, metric.period_ms);
-    if (!options.length || rendered.has(id)) continue;
+    const options = reference ? modelDialOptions(reference, family, metric.period_ms) : [];
+    if (rendered.has(id)) continue;
     rendered.add(id);
     const label = document.createElement("label");
     label.className = "modeldial-choice";
@@ -20301,13 +20518,49 @@ async function openCardTokenReference(snapshot: Snapshot): Promise<void> {
     name.textContent = displayMetricLabel(metric.label);
     const select = document.createElement("select");
     select.dataset.modeldialWindow = id;
-    select.add(new Option(t("modeldial.autoReference"), ""));
+    select.add(new Option(t("modeldial.noReference"), ""));
     for (const option of options) select.add(new Option(option, option));
-    select.value = options.includes(windows[id]) ? windows[id] : "";
+    const savedValue = windows[id];
+    if (savedValue && !options.includes(savedValue)) {
+      select.add(new Option(`${savedValue} · ${t("modeldial.unavailable")}`, savedValue));
+    }
+    select.value = savedValue ?? "";
+    select.addEventListener("change", updateCrossPlanNote);
     label.append(name, select);
     fields.append(label);
   }
-  status.textContent = rendered.size ? t("modeldial.referenceDate", { date: reference.published }) : t("modeldial.noMatchingWindow");
+  const planLabel = snapshot.plan ?? "";
+  function planMatches(selected: string): boolean {
+    return selected.split(" · ").some((part) => part.toLowerCase() === planLabel.toLowerCase());
+  }
+  function updateCrossPlanNote(): void {
+    const selected = [...fields.querySelectorAll<HTMLSelectElement>("select[data-modeldial-window]")]
+      .map((select) => select.value)
+      .find((value) => value && !planMatches(value));
+    crossPlanNote.hidden = !selected;
+    if (selected) crossPlanNote.textContent = t("modeldial.crossPlanSelected", { plan: planLabel, selected });
+  }
+  updateCrossPlanNote();
+  clear.hidden = !saved;
+  clear.addEventListener("click", async () => {
+    clear.disabled = true;
+    const layout = config.layout ?? { providerOrder: [], providers: {} };
+    const entry = { ...providerLayout(snapshot.id) };
+    delete entry.modelDialReferences;
+    try {
+      await patchConfig({ layout: { ...layout, providers: { ...layout.providers, [snapshot.id]: entry } } });
+      requestRender();
+      shell.close();
+    } catch {
+      status.textContent = t("modeldial.referenceSaveFailed");
+      clear.disabled = false;
+    }
+  });
+  status.textContent = reference
+    ? rendered.size
+      ? `${t("modeldial.referenceDate", { date: reference.published })} · ${t("modeldial.thirdParty")}`
+      : t("modeldial.noMatchingWindow")
+    : t("modeldial.unavailable");
   save.disabled = rendered.size === 0;
   dialog.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -20621,7 +20874,7 @@ function panelRowDesc(
   return row;
 }
 
-function panelSwitchRow(labelKey: string, tipKey: string, input: HTMLInputElement): HTMLElement {
+function panelSwitchRow(labelKey: string, tipKey: string | null, input: HTMLInputElement): HTMLElement {
   input.setAttribute("aria-label", t(labelKey));
   const toggle = document.createElement("label");
   toggle.className = "toggle";
@@ -20689,6 +20942,7 @@ const PANEL_PAGES: ReadonlyArray<readonly [string, string, string, string, UiIco
   ["notifications", "st-notifications", "settings.tabNotifications", "panel.desc.notifications", "bell"],
   ["privacy", "st-privacy", "settings.tabPrivacy", "panel.desc.privacy", "shield"],
   ["network", "st-network", "settings.tabNetwork", "panel.desc.network", "globe"],
+  ["lan-share", "st-lan-share", "settings.tabLanShare", "panel.desc.lanShare", "shareNetwork"],
   ["about", "st-about", "settings.tabAbout", "panel.desc.about", "info"],
 ];
 let activePanelPage = "general";
@@ -20717,7 +20971,7 @@ const panelPageMeta = (id: string) =>
 const PANEL_GROUPS: ReadonlyArray<readonly [string, string, readonly string[]]> = [
   ["general", "settings.group.general", ["general", "shortcuts", "notifications"]],
   ["data", "settings.group.data", ["usage", "stats"]],
-  ["network", "settings.group.network", ["network", "privacy"]],
+  ["network", "settings.group.network", ["network", "lan-share", "privacy"]],
   ["about", "settings.group.about", ["about"]],
 ];
 const PANEL_GROUP_STORE = "pane.settings.groups";
@@ -20841,6 +21095,7 @@ function activatePanelPage(pageId: string): void {
     else renderStatsPage();
   }
   if (pageId === "usage") syncSkeyAz();
+  if (pageId === "lan-share") refreshLanShare();
   document.querySelectorAll<HTMLElement>("#panel-nav [data-nav-section]").forEach((section) => {
     section
       .querySelector(".panel-nav-parent")
@@ -21493,6 +21748,11 @@ function buildPanelShell(): void {
   adoptControl("pinned", "settings.trayShows", "settings.desc.pinned", [], windowSettings.body);
   adoptControl("timeformat", "settings.timeFormat", "settings.desc.timeFormat", [], usageSettings.body);
   adoptSwitch("show-total-spend", "settings.showSpend", "settings.desc.showSpend", usageSettings.body);
+  if (IS_WINDOWS) {
+    adoptSwitch("wsl-spend", "settings.wslSpend", "settings.desc.wslSpend", usageSettings.body);
+  } else {
+    document.querySelector("#wsl-spend")?.closest(".setting-row")?.remove();
+  }
   const tierModeControl = document.querySelector<HTMLElement>("#spend-tier-mode");
   if (tierModeControl) {
     const modeRow = panelRowDesc("settings.spendTiers", "settings.desc.spendTiers", tierModeControl);
@@ -21665,9 +21925,9 @@ function buildPanelShell(): void {
   includeSettings.checked = true;
   includeSettings.dataset.backupSettings = "";
   backupSettings.body.append(
-    panelRow("settings.backupAccounts", backupAccounts),
-    panelRow("settings.backupKeys", backupKeys),
-    panelRow("settings.backupSettings", includeSettings),
+    panelSwitchRow("settings.backupAccounts", null, backupAccounts),
+    panelSwitchRow("settings.backupKeys", null, backupKeys),
+    panelSwitchRow("settings.backupSettings", null, includeSettings),
   );
   const backupActions = document.createElement("div");
   backupActions.className = "backup-actions";
@@ -22086,6 +22346,7 @@ function buildPanelShell(): void {
   }
   network.body.append(modelDialDiagnostics());
   settingsView.append(network.section);
+  settingsView.append(mountLanShare());
 
   const frame = document.createElement("div");
   frame.className = "set-shell__frame";
@@ -23547,7 +23808,7 @@ function openAuthRowMenu(family: string, index: number, anchor: HTMLElement): vo
     <div class="group-menu-title">${escapeHtml(name)}</div>
     <button class="group-menu-item" type="button" role="menuitem" data-auth-menu-rename="${escapeHtml(family)}|${escapeHtml(acct.id)}"><span class="group-menu-check">${uiIcon("pencil")}</span>${escapeHtml(t("auth.note"))}</button>
     <div class="group-menu-sep"></div>
-    <button class="group-menu-item" type="button" role="menuitem" data-auth-menu-archive="${escapeHtml(family)}|${index}"><span class="group-menu-check">${uiIcon("archive")}</span>${escapeHtml(t("customize.acctArchive"))}</button>
+    ${canArchiveAccount(acct.id) ? `<button class="group-menu-item" type="button" role="menuitem" data-auth-menu-archive="${escapeHtml(family)}|${index}"><span class="group-menu-check">${uiIcon("archive")}</span>${escapeHtml(t("customize.acctArchive"))}</button>` : ""}
     <button class="group-menu-item danger" type="button" role="menuitem" data-auth-menu-remove="${escapeHtml(family)}|${index}"><span class="group-menu-check">${uiIcon("trash")}</span>${escapeHtml(t("auth.remove"))}</button>
   </div>`;
   const close = shell.close;
@@ -24348,9 +24609,9 @@ async function openSettingsPanel(): Promise<void> {
     }
     const shareBtn = target.closest<HTMLElement>("[data-share]");
     if (shareBtn) {
-      // The total-spend copy is range-scoped (ticket 082-04): pick a window
-      // first, then the envelope template for that window goes to the
-      // clipboard. Provider cards keep the instant as-is snapshot.
+      // The total-spend copy is range-scoped: the studio picks a window and a
+      // theme, previews the same snapshot, then copies or saves it. Provider
+      // cards keep the instant as-is snapshot.
       if (shareBtn.dataset.share === "__total__") openShareRangeMenu(shareBtn);
       else void shareCard(shareBtn.dataset.share!, shareBtn);
       return;

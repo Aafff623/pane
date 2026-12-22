@@ -1329,10 +1329,13 @@ changes.
   tool_use only, dedupes (message id, request), sums the row's token buckets
   and `costUSD`, never stores args, caches 5 minutes and exposes
   `fetch_skill_usage`; the General settings page renders the list.
-- **WSL** — `wsl.rs` discovers distros (`wsl.exe -l -q` UTF-16LE) and their
-  homes, returns native + `\\wsl.localhost\…` roots, and is wired into the
-  Claude/Codex/Copilot scanners. `spend.wsl_mode` / `wslMode` defaults to both;
-  native-only is available for scans that must not touch WSL.
+- **WSL** — `wsl.rs` is opt-in (`wslMode: "running"`, default `"off"`).
+  Missing, legacy (`both`/`wsl-first`) and invalid values read as off and
+  never call `wsl.exe` or touch `\\wsl.localhost\…`. When on, only distros
+  in `wsl.exe --list --running --quiet` are considered; stopped distros are
+  not enumerated or started. Claude/Codex/Copilot scanners stop WSL I/O when
+  the setting changes mid-scan. `spend_history` marks pre-switch rollups as
+  mixed and does not let a native-only scan overwrite them.
 - **API hygiene** — providers/status/doctor/sources carry `schemaVersion: 1`;
   provider rows carry `statusCode` (ok 200, no_credentials 401, needs_setup
   424, error 503); MCP tools advertise read-only annotations; a failed port

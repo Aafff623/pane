@@ -16,10 +16,12 @@ This is the complete list. Anything not listed here does not happen.
 | `amr-api.open-design.ai` (OpenDesign) | OpenDesign sign-in, quota refresh, and explicit reset-card confirmation | Each account's own control key. Redeeming sends the selected card ID, workspace ID and operation ID to OpenDesign. |
 | User-configured One/New API origins | Status probe when saving/changing a site, plus one unauthenticated backfill if a stored site has no display unit; billing on every refresh for enabled keys | `/api/status` with no key. Subscription + usage send that site's key as Bearer, **only to that origin** — never to Pane servers. |
 | `raw.githubusercontent.com` (LiteLLM), `models.dev`, `robinebers.github.io` | ~Daily | Anonymous GET for public model price tables (no identifying data) |
+| `modeldial.com/subscriptions` | Only when you open the ModelDial quota reference, or when an explicit per-window reference is already saved | Anonymous GET for public third-party subscription estimates. No account IDs, keys or quota values are sent. The app shows the source date and never treats the result as vendor quota. |
 | `pane.threetwoa.live/update/latest.json` (this project's own Cloudflare edge route), then `github.com/Aafff623/pane/releases/latest/download/latest.json` | On launch + every 4 h | Anonymous GET for this project's own update manifest, carrying no app data. The edge route serves the same manifest but rewrites the Windows installer URL to the Gitee mirror for CN clients; GitHub is the reachable-everywhere fallback. Cloudflare and GitHub may each log the request as the host; Pane runs no counter. See "The update check" below. |
 | `github.com/rtk-ai/rtk/releases/latest`, GitHub's releases API and the WinGet package source | Periodically when RTK is installed, and when checking or updating RTK in Pane | Requests version and package metadata. RTK command history, savings and the chosen wallpaper stay on the device. Windows package or release downloads require clicking Update RTK. |
 | `status.claude.com` | Only when a Claude card is stale or failed, and the status probe is on | Anonymous GET for the public Statuspage incident summary; no app data. |
 | `127.0.0.1:11434` (your own PC) | Every refresh, if Ollama is enabled | Local-only query of your Ollama server |
+| User-selected private LAN devices | Only when sharing or subscribing explicitly | An invitation and independent share credential travel over pinned TLS. A recipient receives only the selected quota fields and explicit alias. [LAN quota sharing](lan-quota-sharing.md) |
 
 Notably absent: session recording, event streams, A/B flags, autocapture
 of any kind — none of it exists in the codebase. There is no analytics
@@ -32,12 +34,12 @@ any payload, log or crash report:
 
 - credentials, API keys, OAuth tokens, cookies, vault contents and master
   passwords;
-- quotas, usage percentages, spend amounts, token counts, balances and
-  reset times;
+- spend history, prompts and local usage logs. Quota readings, balances
+  and reset times leave the device only for explicitly authorized LAN shares;
 - model names read from session logs, prompts, completions, tool arguments,
   file contents, file paths and project names;
-- account identities, labels, site ids, relay origins and configured
-  counts;
+- raw account identities, local account labels, site ids, relay origins
+  and configured counts. A sender chooses the alias used in an authorized share;
 - window titles, screenshots, clipboard contents and keystrokes.
 
 Pane has no analytics payload. If a future feature needs to send

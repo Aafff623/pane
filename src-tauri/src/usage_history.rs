@@ -740,6 +740,22 @@ pub fn remove_card_history(id: &str) {
     }
 }
 
+/// Remove history for a provider family and all of its account cards
+/// (`family@<fingerprint>`) when the provider is deleted without keeping usage.
+pub fn remove_family_history(family: &str) {
+    let prefix = format!("{family}@");
+    let mut store = credit_store().lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(file) = &store.file else {
+        return;
+    };
+    let mut next = file.clone();
+    next.meters
+        .retain(|meter| meter.id != family && !meter.id.starts_with(&prefix));
+    if persist_credits_at(&credit_persist_path(), &next).is_ok() {
+        store.file = Ok(next);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -961,6 +977,7 @@ mod tests {
             usage: None,
             daily_usage: None,
             quota: None,
+            unlimited_quota_unit: None,
             pace: None,
         }
     }
@@ -1131,6 +1148,7 @@ mod tests {
             }),
             daily_usage: None,
             quota: None,
+            unlimited_quota_unit: None,
             pace: None,
         };
         assert_eq!(readings_from_metrics(&[credits])[0].used, 38.0);
@@ -1147,6 +1165,7 @@ mod tests {
             usage: None,
             daily_usage: None,
             quota: None,
+            unlimited_quota_unit: None,
             pace: None,
         };
         assert!(readings_from_metrics(&[lookalike]).is_empty());

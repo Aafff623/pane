@@ -4,6 +4,7 @@ mod adaptive_interval;
 mod account_token_lock;
 mod identity_guard;
 mod limits;
+mod lan_share;
 mod login_commands;
 mod onenewapi_commands;
 mod meter_samples;
@@ -140,6 +141,16 @@ fn get_config() -> Value {
         cfg["fixedWakeShortcut"] = json!(shortcut);
     }
     cfg
+}
+
+/// Fresh-install hidden provider families, so "restore default settings"
+/// matches a brand-new config instead of enabling every niche provider.
+#[tauri::command]
+fn default_disabled_families() -> Vec<String> {
+    provider_catalog::default_disabled_families()
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }
 
 /// Every key config.json may hold — the same set config_with_defaults seeds.
@@ -2596,6 +2607,9 @@ async fn run_usage_fetch_inner_mode(
         expected_key_identities.entry(definition.family_id.into()).or_default();
     }
     expected_key_identities.extend(account_index::managed_identities());
+    if let Some(identity) = providers::claude::default_identity() {
+        expected_key_identities.insert("claude".into(), identity);
+    }
     let mut futs: Vec<(String, BoxedSnap)> = base
         .into_iter()
         .filter(|(id, _)| {
@@ -2750,6 +2764,7 @@ async fn run_usage_fetch_inner_mode(
         }
     }
     let mut expected_onenewapi_generations = HashMap::new();
+    let mut expected_share_relay_identities = HashMap::new();
     let onenewapi_generation_before = commands::mutation_generation();
     let onenewapi_active_before = commands::active_mutations();
     if !disabled.iter().any(|d| d == "onenewapi") {
@@ -2764,6 +2779,7 @@ async fn run_usage_fetch_inner_mode(
             if stable {
                 let clients = providers::onenewapi::refresh_clients(&cards);
                 for card in cards {
+                    expected_share_relay_identities.insert(card.id.clone(), lan_share::relay_identity(&card));
                     let client = clients
                         .get(&card.origin)
                         .cloned()
@@ -3027,6 +3043,7 @@ async fn run_usage_fetch_inner_mode(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
+        providers::stamp_observations(&mut all, now_ms);
         if let Ok(mut map) = cache.lock() {
             retain_current_key_accounts(&mut all, &expected_key_identities);
             let mut dirty = false;
@@ -3117,6 +3134,7 @@ async fn run_usage_fetch_inner_mode(
         let current_disabled = effective_disabled_list(&config_with_defaults(load_config()));
         all.retain(|snapshot| !card_is_disabled(&snapshot.id, &current_disabled));
     }
+    lan_share::publish(&all, &expected_key_identities, &expected_onenewapi_generations, &expected_share_relay_identities);
     httpapi::publish(&all);
 
     let mut failed_providers = std::collections::BTreeSet::new();
@@ -3299,10 +3317,35 @@ async fn fetch_spend() -> Vec<spend::ProviderSpend> {
     } else {
         providers::cursor::fetch_usage_csv().await
     };
-    let result = tauri::async_runtime::spawn_blocking(move || spend::collect_daily(cursor_csv))
+    let mut finished = None;
+    for attempt in 0..2 {
+        let generation = crate::wsl::generation();
+        let wsl_enabled = crate::wsl::enabled();
+        let csv = cursor_csv.clone();
+        let scanned = tauri::async_runtime::spawn_blocking(move || {
+            let token = crate::wsl::begin_scan(generation);
+            let result = spend::collect_daily(csv);
+            crate::wsl::end_scan(token);
+            (result, crate::wsl::generation() == generation)
+        })
         .await
         .unwrap_or_default();
-    if let Err(err) = spend_history::merge_daily(&result.1) {
+        finished = Some((scanned.0, wsl_enabled));
+        if scanned.1 && crate::wsl::generation() == generation {
+            break;
+        }
+        if attempt == 0 {
+            // The user switched WSL collection while this scan was running.
+            // Its WSL roots are already gated off; discard the mixed result
+            // and rescan so the published numbers match the new scope.
+            eprintln!("[pane] spend: WSL setting changed mid-scan; rescanning");
+        }
+    }
+    let (result, wsl_enabled) = finished.unwrap_or_default();
+    if let Err(err) = spend_history::merge_daily(
+        &result.1,
+        if wsl_enabled { "all" } else { "native" },
+    ) {
         eprintln!("[pane] spend history: {err}");
     }
     let result = result.0;
@@ -4092,6 +4135,31 @@ fn remove_usage_history(card_id: String) {
     usage_history::remove_card_history(&card_id);
 }
 
+/// Deletes recorded usage history for a provider family and every account
+/// card under it (`family@<fingerprint>`) when the provider is deleted
+/// without keeping usage.
+#[tauri::command]
+fn remove_family_usage_history(family: String) {
+    usage_history::remove_family_history(&family);
+    if let Err(err) = spend_history::remove_family_history(&family) {
+        eprintln!("[pane] spend history removal: {err}");
+    }
+}
+
+/// A restored account becomes the family's default when the active list is
+/// empty; from the next fetch it publishes under the bare family id, so the
+/// history kept under its stable card id must move there too.
+fn migrate_restored_default_history(
+    provider: &str,
+    card_id: &str,
+    restored_index: usize,
+    migrate: impl FnOnce(&str, &str),
+) {
+    if restored_index == 0 {
+        migrate(card_id, provider);
+    }
+}
+
 /// Restores an archived account: its kept credential re-enters the active
 /// accounts file under the original stable card id, so usage history and
 /// layout reattach without migration. Accounts archived before credentials
@@ -4190,6 +4258,7 @@ fn account_restore(provider: String, card_id: String) -> Result<(), String> {
         return Err(error);
     }
     let _ = forget_provider_snapshot(&card_id);
+    migrate_restored_default_history(&provider, &card_id, restored_index, usage_history::migrate_card_id);
     if restored_index == 0 {
         let _ = forget_provider_snapshot(&provider);
     }
@@ -4466,6 +4535,9 @@ fn retain_current_key_accounts(snapshots: &mut Vec<providers::Snapshot>, expecte
         identities
     }).collect();
     current.extend(account_index::managed_identities());
+    if let Some(identity) = providers::claude::default_identity() {
+        current.insert("claude".into(), identity);
+    }
     snapshot_store::retain_account_identities(snapshots, expected, &current);
 }
 
@@ -5096,6 +5168,15 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            lan_share::share_state,
+            lan_share::share_start,
+            lan_share::share_stop,
+            lan_share::share_preview,
+            lan_share::share_invite,
+            lan_share::share_revoke,
+            lan_share::receiver::share_add_source,
+            lan_share::receiver::share_remove_source,
+            lan_share::receiver::share_sources,
             keyvault_list,
             keyvault_add,
             keyvault_remove,
@@ -5193,6 +5274,7 @@ pub fn run() {
             account_archive,
             account_restore,
             remove_usage_history,
+            remove_family_usage_history,
             archived_accounts,
             account_rename,
             account_set_default,
@@ -5237,6 +5319,7 @@ pub fn run() {
             login_commands::zed_login_cancel,
             login_commands::oauth_logout,
             get_config,
+            default_disabled_families,
             fetch_modeldial_quota,
             fetch_modeldial_radar,
             read_magpie_routing,
@@ -5274,6 +5357,7 @@ pub fn run() {
             sensenova_oauth_finish
         ])
         .setup(|app| {
+            lan_share::start_receiver();
             // Identity migration (#105) moved autostart to the new product
             // name but never deleted `Run\Pane`; a machine with an older
             // install kept booting it and re-offering the update it had
@@ -5615,11 +5699,27 @@ pub fn run() {
 mod tests {
     use super::{
         cached_extra_account_id_is_configured, card_is_disabled,
-        commit_strip_state_after_apply, load_config_from, refresh_minutes_from, set_config_in,
-        strip_entry_application_order, strip_icon_ids_to_clear, strip_is_active, strip_reset_ids,
-        tray_menu_signature, updater_endpoint_strings, StripEntry,
+        commit_strip_state_after_apply, load_config_from, migrate_restored_default_history,
+        refresh_minutes_from, set_config_in, strip_entry_application_order, strip_icon_ids_to_clear,
+        strip_is_active, strip_reset_ids, tray_menu_signature, updater_endpoint_strings,
+        StripEntry,
     };
     use serde_json::json;
+
+    #[test]
+    fn restoring_default_account_moves_history_to_bare_family_id() {
+        let mut moves = Vec::new();
+        migrate_restored_default_history("openrouter", "openrouter@fp", 0, |from, to| {
+            moves.push((from.to_string(), to.to_string()));
+        });
+        assert_eq!(moves, vec![("openrouter@fp".to_string(), "openrouter".to_string())]);
+
+        let mut moves = Vec::new();
+        migrate_restored_default_history("openrouter", "openrouter@fp", 2, |from, to| {
+            moves.push((from.to_string(), to.to_string()));
+        });
+        assert!(moves.is_empty());
+    }
 
     #[test]
     fn tray_signature_changes_only_with_visible_menu_state() {

@@ -621,7 +621,8 @@ async fn fetch_with_access(auth: Access, id: &str, name: &str) -> Result<Snapsho
         .pointer("/credits/unlimited")
         .is_some_and(|v| v.as_bool() == Some(true) || v.as_str().map(str::trim) == Some("true"));
     if unlimited {
-        metrics.push(Metric::text("Extra credits", "Unlimited".into()));
+        metrics.push(Metric::text("Extra credits", "Unlimited".into())
+            .with_unlimited_quota(crate::usage_units::UsageUnit::Credits));
     } else if let Some(credits) = credits_balance(&usage) {
         if credits > 0.0 {
             let dollars = credits * 0.04;
@@ -661,6 +662,7 @@ async fn fetch_with_access(auth: Access, id: &str, name: &str) -> Result<Snapsho
                     usage: None,
                     daily_usage: None,
                     quota: None,
+                    unlimited_quota_unit: None,
                     pace: None,
                 });
             }

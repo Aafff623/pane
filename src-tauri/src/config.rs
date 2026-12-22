@@ -149,6 +149,10 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     obj.entry("proxy")
         .or_insert(json!({ "enabled": false, "url": "" }));
     obj.entry("showTotalSpend").or_insert(json!(true));
+    // WSL spend collection is opt-in (#132). Missing/legacy/invalid values
+    // are read as "off" in wsl.rs; seeding the explicit value keeps the
+    // setting writable and visible in the panel.
+    obj.entry("wslMode").or_insert(json!("off"));
     obj.entry("welcomeDismissed").or_insert(json!(false));
     // First-run spotlight tour: false until the user finishes or skips it
     // (or replays it from Settings). Frontend-owned; seeded here so the
@@ -287,6 +291,7 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     "shortcutBindingsMigrated",
     "proxy",
     "showTotalSpend",
+    "wslMode",
     "welcomeDismissed",
     "tourSeen",
     "tourPending",
@@ -374,6 +379,12 @@ fn apply_config_patch(cfg: &mut Value, patch: &Value) {
                     target.insert(k.clone(), mode);
                 } else if k == "highContrast" {
                     target.insert(k.clone(), json!(v.as_bool().unwrap_or(false)));
+                } else if k == "wslMode" {
+                    let mode = match v.as_str() {
+                        Some("running") => json!("running"),
+                        _ => json!("off"),
+                    };
+                    target.insert(k.clone(), mode);
                 } else {
                     target.insert(k.clone(), v.clone());
                 }
@@ -389,7 +400,8 @@ pub(crate) fn persist_config_in(dir: &Path, cfg: &Value) -> Result<(), String> {
     let path = config_path_in(dir);
     // Keep the last good copy, then write atomically (temp file + rename) so
     // a crash or kill mid-write can never leave a truncated config behind.
-    if path.exists() {
+    // A damaged primary must not replace the only good backup.
+    if path.exists() && parse_config_file(&path).is_ok() {
         let _ = std::fs::copy(&path, dir.join("config.json.bak"));
     }
     let raw = serde_json::to_string_pretty(cfg).unwrap_or_default();
@@ -399,7 +411,12 @@ pub(crate) fn persist_config_in(dir: &Path, cfg: &Value) -> Result<(), String> {
 pub(crate) fn set_config_in(dir: &Path, patch: Value) -> Result<Value, String> {
     let _guard = CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = config_with_defaults(load_config_from(dir));
+    let wsl_before = crate::wsl::mode_from_config(&cfg);
     apply_config_patch(&mut cfg, &patch);
+    // A switch must stop the next WSL I/O from a scan already in flight.
+    if crate::wsl::mode_from_config(&cfg) != wsl_before {
+        crate::wsl::bump_generation();
+    }
     persist_config_in(dir, &cfg)?;
     Ok(cfg)
 }
@@ -409,6 +426,49 @@ pub(crate) fn refresh_minutes_from(cfg: &Value) -> u64 {
         .and_then(Value::as_u64)
         .unwrap_or(5)
         .max(1)
+}
+
+pub(crate) fn removed_provider_families(cfg: &Value) -> Vec<String> {
+    cfg.get("removedProviders")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn current_removed_provider_families() -> Vec<String> {
+    removed_provider_families(&load_primary_config_from(&crate::providers::config_dir()))
+}
+
+/// True for a bare removed family id or any account card under it
+/// (`family@<fingerprint>`), without touching lookalike families such as
+/// `claude-desktop` when `claude` was removed.
+pub(crate) fn id_matches_removed_family(id: &str, removed: &[String]) -> bool {
+    removed
+        .iter()
+        .any(|family| id == family || id.strip_prefix(family).is_some_and(|rest| rest.starts_with('@')))
+}
+
+#[cfg(test)]
+mod test_removed_families {
+    use super::*;
+
+    #[test]
+    fn removed_family_predicate_matches_family_and_account_cards_only() {
+        let cfg = json!({ "removedProviders": ["claude", "zcode"] });
+        let removed = removed_provider_families(&cfg);
+        assert!(id_matches_removed_family("claude", &removed));
+        assert!(id_matches_removed_family("claude@abc123", &removed));
+        assert!(id_matches_removed_family("zcode", &removed));
+        assert!(!id_matches_removed_family("claude-desktop", &removed));
+        assert!(!id_matches_removed_family("claude2@abc", &removed));
+        assert!(!id_matches_removed_family("codex", &removed));
+    }
 }
 
 #[cfg(test)]
@@ -438,6 +498,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load_primary_config_from(&dir)["proxy"]["enabled"], false);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_primary_does_not_overwrite_the_good_backup() {
+        let dir = std::env::temp_dir().join(format!("pane-config-backup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json.bak"), json!({ "appearance": "light" }).to_string()).unwrap();
+        std::fs::write(dir.join("config.json"), "{").unwrap();
+        persist_config_in(&dir, &json!({ "appearance": "dark" })).unwrap();
+        assert_eq!(parse_config_file(&dir.join("config.json.bak")).unwrap()["appearance"], "light");
+        // Once the primary is valid again, the next save rotates it normally.
+        persist_config_in(&dir, &json!({ "appearance": "solarized" })).unwrap();
+        assert_eq!(parse_config_file(&dir.join("config.json.bak")).unwrap()["appearance"], "dark");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -477,5 +551,17 @@ mod tests {
         assert_eq!(cfg["colorPalette"], "default");
         assert_eq!(cfg["highContrast"], false);
         assert_eq!(cfg["sidebarMode"], "auto");
+    }
+
+    #[test]
+    fn wsl_mode_is_whitelisted_and_invalid_values_fall_back_off() {
+        assert_eq!(config_with_defaults(json!({}))["wslMode"], "off");
+        let mut cfg = json!({});
+        apply_config_patch(&mut cfg, &json!({ "wslMode": "running" }));
+        assert_eq!(cfg["wslMode"], "running");
+        apply_config_patch(&mut cfg, &json!({ "wslMode": "both" }));
+        assert_eq!(cfg["wslMode"], "off");
+        apply_config_patch(&mut cfg, &json!({ "wslMode": true }));
+        assert_eq!(cfg["wslMode"], "off");
     }
 }

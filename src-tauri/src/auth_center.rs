@@ -489,6 +489,14 @@ mod tests {
     #[test]
     fn rows_cover_slots_cursor_accounts_and_oauth_logins() {
         let base = temp_base("full");
+        // Reading temp oauth files migrates them into the process-global
+        // vault slot, so clear it before and after to keep other tests and
+        // later runs isolated from these synthetic tokens.
+        let vault_keys = ["oauth/codex", "oauth/grok"]
+            .map(|family| crate::secretstore::token_key(family));
+        for key in &vault_keys {
+            crate::secretstore::remove(key);
+        }
         antigravity_accounts::save_slots_to(
             &base,
             &[antigravity_accounts::AgSlot {
@@ -578,6 +586,9 @@ mod tests {
         // Families without a stored login stay empty.
         assert!(by_family("copilot").accounts.is_empty());
         let _ = std::fs::remove_dir_all(&base);
+        for key in &vault_keys {
+            crate::secretstore::remove(key);
+        }
     }
 
     #[test]

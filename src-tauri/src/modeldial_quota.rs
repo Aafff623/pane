@@ -10,9 +10,9 @@ use tokio::task::JoinSet;
 
 const ORIGIN: &str = "https://modeldial.com";
 const PAGE: &str = "https://modeldial.com/subscriptions";
-const ENTERPRISE_RATE_CARD: &str =
-    "https://help.openai.com/en/articles/20001415-chatgpt-rate-card-for-enterprise-usd-pricing";
+const SOURCE_URL: &str = "https://modeldial.com/subscriptions";
 const MAX_RESPONSE: usize = 6 * 1024 * 1024;
+const MAX_REFERENCE_AGE_DAYS: i64 = 45;
 const CACHE_FILE: &str = "modeldial-reference.json";
 const CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -25,6 +25,8 @@ struct Bounds {
     /// Conservative single baseline used for point estimates. The range stays
     /// available for diagnostics, but the product never shows it as a quota.
     standard: f64,
+    high_known: bool,
+    samples: u32,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -36,9 +38,11 @@ struct PlanQuota {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct QuotaReference {
+    source: String,
+    source_url: String,
     published: String,
+    retrieved_at: String,
     plans: BTreeMap<String, PlanQuota>,
-    enterprise_tokens_per_usd: Option<Bounds>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -63,11 +67,12 @@ struct ReferenceState {
 
 #[derive(Deserialize)]
 struct QuotaRecord {
-    id: Option<String>,
     provider: String,
     plan: String,
     model_en: String,
     record_status: String,
+    kind: String,
+    token_basis: String,
     archive: bool,
     conflict: bool,
     five_hour_limit: Option<String>,
@@ -79,38 +84,18 @@ struct QuotaRecord {
     tokens: Option<f64>,
     tokens_high: Option<f64>,
     quota_pool: Option<String>,
-    calculation: Option<Calculation>,
-}
-
-#[derive(Deserialize)]
-struct Calculation {
-    token_mix: Option<TokenMix>,
-    reference_record_id: Option<String>,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-struct TokenMix {
-    uncached_input: f64,
-    #[serde(alias = "cache_read")]
-    cached_input: f64,
-    output: f64,
 }
 
 static SCRIPTS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"<script\b[^>]*\bsrc="(/_next/static/chunks/[\w.-]+\.js)""#).unwrap());
+static CHUNKS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(/_next/static/chunks/[\w.-]+\.js)"#).unwrap());
 static PUBLISHED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"ModelDial 实测与公开样本（(\d{4}-\d{2}-\d{2})）").unwrap());
 static DATASETS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"JSON\.parse\('((?:[^'\\]|\\.)+)'\)"#).unwrap());
 static JS_ESCAPES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\\(['\\])"#).unwrap());
-static RATE_TABLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)<table\b[^>]*>.*?</table>").unwrap());
-static RATE_ROW: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)<tr\b[^>]*>(.*?)</tr>").unwrap());
-static RATE_CELL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)<td\b[^>]*>(.*?)</td>").unwrap());
-static HTML_TAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]*>").unwrap());
 static CACHE: Mutex<Option<ReferenceState>> = Mutex::const_new(None);
 static SYNC: Mutex<()> = Mutex::const_new(());
 
@@ -118,15 +103,32 @@ fn add_bounds(bounds: &mut Option<Bounds>, low: Option<f64>, high: Option<f64>) 
     let Some(low) = low.filter(|value| value.is_finite() && *value > 0.0 && *value <= 1e12) else {
         return;
     };
-    let high = high.filter(|value| value.is_finite() && *value >= low && *value <= 1e12).unwrap_or(low);
+    let (high, high_known) = match high.filter(|value| value.is_finite() && *value >= low && *value <= 1e12) {
+        Some(value) => (value, true),
+        None => (low, false),
+    };
     *bounds = Some(match *bounds {
         Some(previous) => Bounds {
             low: previous.low.min(low),
             high: previous.high.max(high),
             standard: previous.standard.min(low),
+            high_known: previous.high_known && high_known,
+            samples: previous.samples.saturating_add(1),
         },
-        None => Bounds { low, high, standard: low },
+        None => Bounds { low, high, standard: low, high_known, samples: 1 },
     });
+}
+
+fn published_age_days(published: &str, today: chrono::NaiveDate) -> Result<i64, String> {
+    let date = chrono::NaiveDate::parse_from_str(published, "%Y-%m-%d")
+        .map_err(|error| error.to_string())?;
+    Ok((today - date).num_days())
+}
+
+fn reference_is_fresh(reference: &QuotaReference, today: chrono::NaiveDate) -> bool {
+    published_age_days(&reference.published, today)
+        .map(|age| (0..=MAX_REFERENCE_AGE_DAYS).contains(&age))
+        .unwrap_or(false)
 }
 
 fn catalog_keys(record: &QuotaRecord) -> Vec<String> {
@@ -162,84 +164,7 @@ fn catalog_keys(record: &QuotaRecord) -> Vec<String> {
     }
 }
 
-type EnterpriseRates = std::collections::BTreeMap<String, [f64; 3]>;
-
-fn enterprise_rate_card(html: &str) -> Option<EnterpriseRates> {
-    RATE_TABLE.find_iter(html).find_map(|table| {
-        let mut rates: EnterpriseRates = BTreeMap::new();
-        for row in RATE_ROW.captures_iter(table.as_str()) {
-            let cells: Vec<String> = RATE_CELL
-                .captures_iter(&row[1])
-                .map(|cell| {
-                    HTML_TAGS
-                        .replace_all(&cell[1], " ")
-                        .replace("&amp;", "&")
-                        .replace("&#x27;", "'")
-                        .replace("&nbsp;", " ")
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .collect();
-            if cells.len() < 4 {
-                continue;
-            }
-            let price_cells = &cells[cells.len() - 3..];
-            let Some(prices) = price_cells
-                .iter()
-                .map(|cell| cell.trim().strip_prefix('$')?.trim().parse::<f64>().ok())
-                .collect::<Option<Vec<f64>>>()
-            else {
-                continue;
-            };
-            if prices.iter().any(|rate| !rate.is_finite() || *rate <= 0.0) {
-                continue;
-            }
-            for part in cells[0].split('/') {
-                let base = part.split('(').next().unwrap_or(part);
-                let name = base.trim().trim_end_matches(|c| matches!(c, '*' | '†' | '‡')).trim();
-                if !name.is_empty() {
-                    rates.insert(name.to_owned(), [prices[0], prices[1], prices[2]]);
-                }
-            }
-        }
-        (rates.contains_key("GPT-6.3 Astra")
-            || (rates.contains_key("GPT-6.2 Astra") && rates.contains_key("GPT-6.1 Terra")))
-            .then_some(rates)
-    })
-}
-
-fn enterprise_token_rates(records: &[QuotaRecord], rates: &EnterpriseRates) -> Option<Bounds> {
-    let mut bounds = None;
-    let models = records.iter().filter(|record| {
-        record.provider == "openai" && !record.archive && !record.conflict && record.record_status == "current"
-    });
-    for record in models.clone() {
-        let Some(&[input_usd, cached_usd, output_usd]) = rates.get(&record.model_en) else { continue };
-        let Some(calculation) = &record.calculation else { continue };
-        let mix = calculation.token_mix.or_else(|| {
-            if record.model_en != "GPT-6.1 Terra" {
-                return None;
-            }
-            let source_id = calculation.reference_record_id.as_deref()?;
-            models.clone().find(|source| {
-                source.id.as_deref() == Some(source_id) && source.model_en == "GPT-6.1 Sol"
-            })?.calculation.as_ref()?.token_mix
-        });
-        let Some(mix) = mix else { continue };
-        let parts = [mix.uncached_input, mix.cached_input, mix.output];
-        if !parts.iter().all(|part| (0.0..=1.0).contains(part))
-            || (parts.iter().sum::<f64>() - 1.0).abs() > 0.000_001
-        {
-            continue;
-        }
-        let cost = mix.uncached_input * input_usd + mix.cached_input * cached_usd + mix.output * output_usd;
-        add_bounds(&mut bounds, Some(1_000_000.0 / cost), None);
-    }
-    bounds
-}
-
-fn parse_reference_with_rates(script: &str, published: &str, rates: Option<&EnterpriseRates>) -> Option<QuotaReference> {
+fn parse_reference(script: &str, published: &str, retrieved_at: &str) -> Option<QuotaReference> {
     for data in DATASETS.captures_iter(script).filter_map(|capture| capture.get(1)) {
         let raw = data.as_str();
         if !raw.starts_with("[{") || !raw.contains(r#""weekly_tokens""#) {
@@ -252,7 +177,12 @@ fn parse_reference_with_rates(script: &str, published: &str, rates: Option<&Ente
         let records: Vec<_> = records.into_iter().filter_map(|record| serde_json::from_value::<QuotaRecord>(record).ok()).collect();
         let mut plans = std::collections::BTreeMap::<String, PlanQuota>::new();
         for record in &records {
-            if record.archive || record.conflict || record.record_status != "current" {
+            if record.archive
+                || record.conflict
+                || record.record_status != "current"
+                || record.kind != "estimate"
+                || record.token_basis.trim().is_empty()
+            {
                 continue;
             }
             for key in catalog_keys(record) {
@@ -273,8 +203,11 @@ fn parse_reference_with_rates(script: &str, published: &str, rates: Option<&Ente
         plans.retain(|_, quota| quota.five_hour.is_some() || quota.weekly.is_some() || quota.monthly.is_some());
         if plans.get("Plus").is_some_and(|quota| quota.weekly.is_some()) {
             return Some(QuotaReference {
-                published: published.to_owned(), plans,
-                enterprise_tokens_per_usd: rates.and_then(|rates| enterprise_token_rates(&records, rates)),
+                source: "ModelDial".to_owned(),
+                source_url: SOURCE_URL.to_owned(),
+                published: published.to_owned(),
+                retrieved_at: retrieved_at.to_owned(),
+                plans,
             });
         }
     }
@@ -335,11 +268,13 @@ async fn fetch_public_text(url: &str, host: &str) -> Result<String, String> {
 }
 
 fn page_scripts(page: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
     let mut scripts: Vec<String> = SCRIPTS
         .captures_iter(page)
-        .filter_map(|capture| capture.get(1))
-        .take(24)
-        .map(|capture| capture.as_str().to_owned())
+        .chain(CHUNKS.captures_iter(page))
+        .filter_map(|capture| capture.get(1).map(|path| path.as_str().to_owned()))
+        .filter(|path| seen.insert(path.clone()))
+        .take(40)
         .collect();
     scripts.sort();
     scripts.dedup();
@@ -352,7 +287,10 @@ fn page_published(page: &str) -> Result<String, String> {
         .and_then(|capture| capture.get(1))
         .ok_or("ModelDial did not publish a quota reference date")?
         .as_str();
-    chrono::NaiveDate::parse_from_str(published, "%Y-%m-%d").map_err(|error| error.to_string())?;
+    let age_days = published_age_days(published, chrono::Utc::now().date_naive())?;
+    if !(0..=MAX_REFERENCE_AGE_DAYS).contains(&age_days) {
+        return Err(format!("ModelDial quota reference is {age_days} days old; refusing a stale estimate"));
+    }
     Ok(published.to_owned())
 }
 
@@ -401,22 +339,6 @@ fn chunks_to_scan(
     }
 }
 
-async fn fetch_enterprise_rates() -> Option<EnterpriseRates> {
-    match fetch_public_text(ENTERPRISE_RATE_CARD, "help.openai.com").await {
-        Ok(html) => {
-            let rates = enterprise_rate_card(&html);
-            if rates.is_none() {
-                eprintln!("[modeldial] Enterprise rate card: Enterprise USD rate table was not recognized");
-            }
-            rates
-        }
-        Err(error) => {
-            eprintln!("[modeldial] Enterprise rate card: {error}");
-            None
-        }
-    }
-}
-
 async fn sync_reference_from_page(
     page: &str,
     cached: Option<StoredReference>,
@@ -439,13 +361,15 @@ async fn sync_reference_from_page(
             return Ok(next);
         }
     }
+    let retrieved_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let to_scan = chunks_to_scan(&scripts, cached.as_ref(), &published);
     let mut requests = JoinSet::new();
     for path in &to_scan {
+        let path = path.clone();
         let url = format!("{ORIGIN}{path}");
         requests.spawn(async move {
             let script = get_public_text(&url).await;
-            (url, script)
+            (path, script)
         });
     }
     let mut dataset: Option<(String, String)> = None;
@@ -453,13 +377,13 @@ async fn sync_reference_from_page(
     let mut last_error = None;
     while let Some(result) = requests.join_next().await {
         match result {
-            Ok((url, Ok(script))) => {
-                fetched.push(url.clone());
+            Ok((path, Ok(script))) => {
+                fetched.push(path.clone());
                 if dataset.is_none()
                     && script.contains(r#""weekly_tokens""#)
                     && script.contains("JSON.parse('")
                 {
-                    dataset = Some((url, script));
+                    dataset = Some((path, script));
                 }
             }
             Ok((_, Err(error))) => last_error = Some(error),
@@ -476,8 +400,7 @@ async fn sync_reference_from_page(
         set.into_iter().collect()
     };
     if let Some((dataset_chunk, script)) = dataset {
-        let rates = fetch_enterprise_rates().await;
-        let reference = parse_reference_with_rates(&script, &published, rates.as_ref())
+        let reference = parse_reference(&script, &published, &retrieved_at)
             .ok_or_else(|| format!("ModelDial dataset in {dataset_chunk} could not be parsed"))?;
         return Ok(StoredReference {
             reference,
@@ -553,7 +476,13 @@ fn choose_current(
 
 fn new_state() -> ReferenceState {
     let stored = load_stored_reference();
-    let current = choose_current(stored.as_ref(), bundled_reference());
+    let today = chrono::Utc::now().date_naive();
+    let current = choose_current(
+        stored
+            .as_ref()
+            .filter(|entry| reference_is_fresh(&entry.reference, today)),
+        bundled_reference().filter(|reference| reference_is_fresh(reference, today)),
+    );
     ReferenceState {
         stored,
         current,
@@ -570,7 +499,11 @@ async fn sync_and_store(force: bool) -> Option<QuotaReference> {
             if let Some(state) = guard.as_ref() {
                 let ttl = if state.last_failed { RETRY_INTERVAL } else { CHECK_INTERVAL };
                 if state.last_checked.is_some_and(|at| at.elapsed() < ttl) {
-                    return state.current.clone();
+                    let today = chrono::Utc::now().date_naive();
+                    return state
+                        .current
+                        .clone()
+                        .filter(|reference| reference_is_fresh(reference, today));
                 }
             }
         }
@@ -593,11 +526,14 @@ async fn sync_and_store(force: bool) -> Option<QuotaReference> {
         }
         Err(error) => {
             eprintln!("[modeldial] {error}");
+            let _ = std::fs::remove_file(cache_path());
             let mut guard = CACHE.lock().await;
             let state = guard.get_or_insert_with(new_state);
+            state.current = None;
+            state.stored = None;
             state.last_checked = Some(checked);
             state.last_failed = true;
-            state.current.clone()
+            None
         }
     }
 }
@@ -611,11 +547,16 @@ pub(crate) async fn cached_reference(force: bool) -> Option<QuotaReference> {
         let state = guard.as_ref().unwrap();
         let ttl = if state.last_failed { RETRY_INTERVAL } else { CHECK_INTERVAL };
         let due = state.last_checked.map_or(true, |at| at.elapsed() >= ttl);
-        (state.current.clone(), due)
+        let today = chrono::Utc::now().date_naive();
+        let current = state
+            .current
+            .clone()
+            .filter(|reference| reference_is_fresh(reference, today));
+        (current, due)
     };
     drop(guard);
     if force || current.is_none() {
-        return sync_and_store(force).await.or(current);
+        return sync_and_store(force).await;
     }
     if due {
         tokio::spawn(async {
@@ -631,23 +572,54 @@ mod tests {
 
     #[test]
     fn reads_current_openai_ranges_and_ignores_missing_five_hour_pools() {
-        let script = r#"JSON.parse('[{"provider":"openai","plan":"Plus","model_en":"GPT-6 Sol","record_status":"current","archive":false,"conflict":false,"five_hour_tokens":10,"weekly_tokens":60},{"provider":"openai","plan":"Plus","model_en":"GPT-6.1 Terra","record_status":"current","archive":false,"conflict":false,"five_hour_tokens":20,"weekly_tokens":100,"weekly_tokens_high":120,"note":"vendor\'s estimate"},{"provider":"openai","plan":"Plus","model_en":"GPT-5 Sol","record_status":"current","archive":true,"conflict":false,"five_hour_tokens":1,"weekly_tokens":1},{"provider":"openai","plan":"Pro 100","model_en":"GPT-6 Sol","record_status":"current","archive":false,"conflict":false,"five_hour_limit":"none","five_hour_tokens":100,"weekly_tokens":1000}]')"#;
-        let reference = parse_reference_with_rates(script, "2026-11-25", None).expect("published dataset");
+        let script = r#"JSON.parse('[{"provider":"openai","plan":"Plus","model_en":"GPT-6 Sol","kind":"estimate","token_basis":"scenario","record_status":"current","archive":false,"conflict":false,"five_hour_tokens":10,"weekly_tokens":60},{"provider":"openai","plan":"Plus","model_en":"GPT-6.1 Terra","kind":"estimate","token_basis":"scenario","record_status":"current","archive":false,"conflict":false,"five_hour_tokens":20,"weekly_tokens":100,"weekly_tokens_high":120,"note":"vendor\'s estimate"},{"provider":"openai","plan":"Plus","model_en":"GPT-5 Sol","kind":"estimate","token_basis":"scenario","record_status":"current","archive":true,"conflict":false,"five_hour_tokens":1,"weekly_tokens":1},{"provider":"openai","plan":"Pro 100","model_en":"GPT-6 Sol","kind":"estimate","token_basis":"scenario","record_status":"current","archive":false,"conflict":false,"five_hour_limit":"none","five_hour_tokens":100,"weekly_tokens":1000}]')"#;
+        let reference = parse_reference(script, "2026-11-25", "2026-12-05T00:00:00Z").expect("published dataset");
         assert_eq!(reference.published, "2026-11-25");
+        assert_eq!(reference.source, "ModelDial");
+        assert_eq!(reference.plans["Plus"].weekly.expect("week").samples, 2);
         assert_eq!(reference.plans["Plus"].weekly.expect("week").low, 60.0);
         assert_eq!(reference.plans["Plus"].weekly.expect("week").high, 120.0);
+        assert!(!reference.plans["Plus"].weekly.expect("week").high_known);
+        assert!(!reference.plans["Plus"].five_hour.expect("five hour").high_known);
         assert_eq!(reference.plans["Plus"].five_hour.expect("five hour").high, 20.0);
         assert!(reference.plans["Pro 100"].five_hour.is_none());
-        assert!(parse_reference_with_rates("use a different data format", "2026-11-25", None).is_none());
+        assert!(parse_reference("use a different data format", "2026-11-25", "2026-12-05T00:00:00Z").is_none());
     }
 
     #[test]
     fn reads_weekly_pools_with_a_cache_read_token_mix() {
-        let script = r#"JSON.parse('[{"provider":"openai","plan":"Plus","model_en":"GPT-6 Sol","record_status":"current","archive":false,"conflict":false,"weekly_tokens":60},{"provider":"google-antigravity","plan":"AI Pro · Antigravity","model_en":"Gemini 4 Argon","record_status":"current","archive":false,"conflict":false,"weekly_tokens":100,"five_hour_limit":"none","quota_pool":"argon-weekly","calculation":{"token_mix":{"uncached_input":0.6,"cache_read":0.0,"output":0.4}}}]')"#;
-        let reference = parse_reference_with_rates(script, "2026-11-25", None).expect("published dataset");
+        let script = r#"JSON.parse('[{"provider":"openai","plan":"Plus","model_en":"GPT-6 Sol","kind":"estimate","token_basis":"scenario","record_status":"current","archive":false,"conflict":false,"weekly_tokens":60},{"provider":"google-antigravity","plan":"AI Pro · Antigravity","model_en":"Gemini 4 Argon","kind":"estimate","token_basis":"measured_quota_delta","record_status":"current","archive":false,"conflict":false,"weekly_tokens":100,"five_hour_limit":"none","quota_pool":"argon-weekly","calculation":{"token_mix":{"uncached_input":0.6,"cache_read":0.0,"output":0.4}}}]')"#;
+        let reference = parse_reference(script, "2026-11-25", "2026-12-05T00:00:00Z").expect("published dataset");
         let argon = &reference.plans["Antigravity · AI Pro · Argon"];
         assert_eq!(argon.weekly.expect("week").low, 100.0);
         assert!(argon.five_hour.is_none());
+    }
+
+    #[test]
+    fn reports_a_closed_upper_bound_only_when_every_record_has_one() {
+        let script = r#"JSON.parse('[{"provider":"openai","plan":"Plus","model_en":"GPT-6 Sol","kind":"estimate","token_basis":"scenario","record_status":"current","archive":false,"conflict":false,"weekly_tokens":60,"weekly_tokens_high":80},{"provider":"openai","plan":"Plus","model_en":"GPT-6.1 Terra","kind":"estimate","token_basis":"scenario","record_status":"current","archive":false,"conflict":false,"weekly_tokens":100,"weekly_tokens_high":120}]')"#;
+        let reference = parse_reference(script, "2026-11-25", "2026-12-05T00:00:00Z").expect("dataset");
+        let weekly = reference.plans["Plus"].weekly.expect("week");
+        assert!(weekly.high_known);
+        assert_eq!(weekly.high, 120.0);
+    }
+
+    #[test]
+    fn rejects_invalid_or_stale_reference_dates() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        assert_eq!(published_age_days("2026-11-25", today).unwrap(), 10);
+        assert!(published_age_days("2026-10-01", today).unwrap() > MAX_REFERENCE_AGE_DAYS);
+        assert!(published_age_days("not-a-date", today).is_err());
+        assert!(published_age_days("2026-10-21", today).unwrap() == MAX_REFERENCE_AGE_DAYS);
+        assert!(published_age_days("2026-10-20", today).unwrap() > MAX_REFERENCE_AGE_DAYS);
+        let reference = parse_reference(
+            r#"JSON.parse('[{"provider":"openai","plan":"Plus","model_en":"GPT-6 Sol","kind":"estimate","token_basis":"scenario","record_status":"current","archive":false,"conflict":false,"weekly_tokens":60}]')"#,
+            "2026-10-21",
+            "2026-12-05T00:00:00Z",
+        ).expect("dataset");
+        assert!(reference_is_fresh(&reference, today));
+        let stale = QuotaReference { published: "2026-10-20".into(), ..reference };
+        assert!(!reference_is_fresh(&stale, today));
     }
 
     #[tokio::test]
@@ -664,9 +636,8 @@ mod tests {
         assert!(reference.plans["MiniMax · CN Scale · MiniMax M4"].weekly.is_some());
         assert!(reference.plans["MiMo · CN Pro"].monthly.is_some());
         assert!(reference.plans["MiMo · Pro"].weekly.is_none());
-        let rates = reference.enterprise_tokens_per_usd.expect("published Enterprise USD rates and ModelDial token mix");
-        assert!(rates.high > rates.low);
-        println!("Enterprise Standard tokens per USD: {:.0}–{:.0}", rates.low, rates.high);
+        assert_eq!(reference.source_url, SOURCE_URL);
+        assert!(!reference.retrieved_at.is_empty());
         println!("{} · {} plan and pool references", reference.published, reference.plans.len());
     }
 
@@ -680,28 +651,15 @@ mod tests {
     }
 
     #[test]
-    fn parses_enterprise_rate_card_with_availability_column_and_combined_model_rows() {
-        let html = r#"<table>
-<tr><th><span>Model</span></th><th><span>Available in</span></th><th><span>Input</span></th><th><span>Cached input</span></th><th><span>Output</span></th></tr>
-<tr><td><span>GPT-6.3 Astra</span></td><td><span>Work, Codex</span></td><td><span>$8.00</span></td><td><span>$0.40</span></td><td><span>$40.00</span></td></tr>
-<tr><td><span>GPT-6.2 Sol / GPT-6.2 Sol Work</span></td><td><span>Chat, Work, Codex</span></td><td><span>$2.00</span></td><td><span>$0.10</span></td><td><span>$10.00</span></td></tr>
-<tr><td><span>GPT-6.1 Terra</span></td><td><span>Work, Codex</span></td><td><span>$1.00</span></td><td><span>$0.05</span></td><td><span>$5.00</span></td></tr>
-</table>"#;
-        let rates = enterprise_rate_card(html).expect("rate table");
-        assert_eq!(rates["GPT-6.3 Astra"], [8.0, 0.4, 40.0]);
-        assert_eq!(rates["GPT-6.2 Sol"], [2.0, 0.1, 10.0]);
-        assert_eq!(rates["GPT-6.2 Sol Work"], [2.0, 0.1, 10.0]);
-        assert_eq!(rates["GPT-6.1 Terra"], [1.0, 0.05, 5.0]);
-    }
-
-    #[test]
     fn incremental_cache_reuses_known_dataset_and_only_rescans_changed_pages() {
         let scripts = vec!["/_next/a.js".to_owned(), "/_next/b.js".to_owned()];
         let cache = StoredReference {
             reference: QuotaReference {
+                source: "ModelDial".into(),
+                source_url: SOURCE_URL.into(),
                 published: "2026-12-19".into(),
+                retrieved_at: "2026-12-19T00:00:00Z".into(),
                 plans: BTreeMap::new(),
-                enterprise_tokens_per_usd: None,
             },
             checked_at_ms: 1,
             page_signature: page_signature("2026-12-19", &scripts),
@@ -723,9 +681,11 @@ mod tests {
     fn chooses_the_newer_reference_between_cache_and_bundled_snapshot() {
         let cached = StoredReference {
             reference: QuotaReference {
+                source: "ModelDial".into(),
+                source_url: SOURCE_URL.into(),
                 published: "2026-12-18".into(),
+                retrieved_at: "2026-12-18T00:00:00Z".into(),
                 plans: BTreeMap::new(),
-                enterprise_tokens_per_usd: None,
             },
             checked_at_ms: 1,
             page_signature: String::new(),
@@ -733,9 +693,11 @@ mod tests {
             scanned_chunks: Vec::new(),
         };
         let bundled = QuotaReference {
+            source: "ModelDial".into(),
+            source_url: SOURCE_URL.into(),
             published: "2026-12-19".into(),
+            retrieved_at: "2026-12-19T00:00:00Z".into(),
             plans: BTreeMap::new(),
-            enterprise_tokens_per_usd: None,
         };
         assert_eq!(
             choose_current(Some(&cached), Some(bundled))

@@ -587,6 +587,37 @@ fn route(method: &tiny_http::Method, url: &str) -> (u16, String) {
                     .map(|v| v.clone())
                     .unwrap_or_default();
                 (200, crate::limits::limits_payload(&snaps, &now_iso()).to_string())
+            } else if path == "/v2/limits" {
+                let snaps = latest_full()
+                    .lock()
+                    .map(|v| v.clone())
+                    .unwrap_or_default();
+                (
+                    200,
+                    crate::limits::limits_v2_payload(
+                        &snaps,
+                        &now_iso(),
+                    )
+                    .to_string(),
+                )
+            } else if let Some(id) = path.strip_prefix("/v2/limits/") {
+                let snaps = latest_full()
+                    .lock()
+                    .map(|v| v.clone())
+                    .unwrap_or_default();
+                let selected = crate::limits::select_snapshots(&snaps, id);
+                if selected.is_empty() {
+                    (404, json!({"error": "provider_not_found"}).to_string())
+                } else {
+                    (
+                        200,
+                        crate::limits::limits_v2_payload(
+                            &selected,
+                            &now_iso(),
+                        )
+                        .to_string(),
+                    )
+                }
             } else if let Some(id) = path.strip_prefix("/v1/limits/") {
                 let snaps = latest_full()
                     .lock()
@@ -772,6 +803,62 @@ mod tests {
 
         let (missing, _) = route(&tiny_http::Method::Get, "/v1/usage/onenewapi");
         assert_eq!(missing, 404);
+    }
+
+    #[test]
+    fn v2_limits_is_versioned_and_keeps_v1_available() {
+        publish(&[onenewapi_snap()]);
+        let (v1_status, v1_body) = route(&tiny_http::Method::Get, "/v1/limits");
+        let (v2_status, v2_body) = route(&tiny_http::Method::Get, "/v2/limits");
+        assert_eq!(v1_status, 200);
+        assert_eq!(v2_status, 200);
+        let v1: serde_json::Value = serde_json::from_str(&v1_body).unwrap();
+        let v2: serde_json::Value = serde_json::from_str(&v2_body).unwrap();
+        assert_eq!(v1["schema"], "openusage.limits.v1");
+        assert_eq!(v2["schema"], "openusage.limits.v2");
+        assert!(v2["providers"].is_array());
+        assert!(v2_body.contains("account_"));
+        assert!(!v2_body.contains("onenewapi@abc"));
+    }
+
+    #[test]
+    fn v2_observation_time_comes_from_the_published_snapshot() {
+        use chrono::TimeZone;
+        let first = Snapshot::ok(
+            "codex",
+            "Codex",
+            Some("Plus".into()),
+            vec![Metric::progress("Weekly", 20.0, None)],
+        )
+        .with_observed_at(Some(
+            chrono::Utc
+                .with_ymd_and_hms(2026, 12, 5, 12, 0, 0)
+                .unwrap()
+                .timestamp_millis(),
+        ));
+        publish(&[first]);
+        let (status, body) = route(&tiny_http::Method::Get, "/v2/limits");
+        assert_eq!(status, 200);
+        let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(payload["providers"][0]["observedAt"], "2026-12-05T12:00:00Z");
+
+        let second = Snapshot::ok(
+            "codex",
+            "Codex",
+            Some("Plus".into()),
+            vec![Metric::progress("Weekly", 30.0, None)],
+        )
+        .with_observed_at(Some(
+            chrono::Utc
+                .with_ymd_and_hms(2026, 12, 5, 13, 0, 0)
+                .unwrap()
+                .timestamp_millis(),
+        ));
+        publish(&[second]);
+        let (_, body) = route(&tiny_http::Method::Get, "/v2/limits");
+        let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(payload["providers"][0]["observedAt"], "2026-12-05T13:00:00Z");
+        assert_eq!(payload["providers"][0]["resources"][0]["used"], 30.0);
     }
 
     #[test]

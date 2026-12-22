@@ -39,9 +39,37 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: windows-latest
     steps:
+      # winget-releaser only updates an existing package. Until the first
+      # manifest (microsoft/winget-pkgs#463652) is merged by a moderator,
+      # every release would fail here with a generic error. Detect that
+      # state explicitly and skip the update instead; a real auth or API
+      # failure still fails the job.
+      - name: Check package presence
+        id: package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = "application/vnd.github+json"
+          }
+          try {
+            Invoke-RestMethod -Uri "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/a/Aafff623/Pane" -Headers $headers | Out-Null
+            "exists=true" >> $env:GITHUB_OUTPUT
+          } catch {
+            if ($_.Exception.Response.StatusCode.value__ -eq 404) {
+              "exists=false" >> $env:GITHUB_OUTPUT
+              Write-Warning "Aafff623.Pane is not published in microsoft/winget-pkgs yet. Merge the first manifest PR (microsoft/winget-pkgs#463652); skipping the automatic update."
+            } else {
+              throw
+            }
+          }
+
       # Pinned to a commit SHA (was @v2): this third-party action receives
       # WINGET_TOKEN, so a hijacked tag could exfiltrate it.
-      - uses: vedantmgoyal9/winget-releaser@4ffc7888bffd451b357355dc214d43bb9f23917e # v2
+      - if: steps.package.outputs.exists == 'true'
+        uses: vedantmgoyal9/winget-releaser@4ffc7888bffd451b357355dc214d43bb9f23917e # v2
         with:
           identifier: Aafff623.Pane
           installers-regex: '-setup\.exe$'
