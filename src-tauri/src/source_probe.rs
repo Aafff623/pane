@@ -384,6 +384,7 @@ pub fn local_credential_hint(family: &str) -> Option<String> {
         "volcengine" => crate::providers::volcengine::local_credential_hint(),
         "openkodo" => crate::providers::openkodo::local_credential_hint(),
         "api88" => crate::providers::api88::local_credential_hint(),
+        "zenmux" => crate::providers::zenmux::local_credential_hint(),
         "zcode" => crate::providers::zcode::local_credential_hint(),
         "bibigpt" => crate::providers::bibigpt::local_credential_hint(),
         "opendesign" => crate::providers::opendesign::local_credential_hint(),

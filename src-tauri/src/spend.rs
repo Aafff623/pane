@@ -2439,6 +2439,114 @@ fn minimax_agent_v2_data() -> FileData {
     data
 }
 
+/// One-shot cursor prefetch inspired by CC Switch's `load_sync_cursors`:
+/// snapshots `(mtime_ms, size)` for every cached file under a single mutex
+/// acquisition so scanning large session directories avoids per-file locking.
+#[allow(dead_code)]
+fn prefetch_file_cursors() -> HashMap<PathBuf, (SystemTime, u64)> {
+    let map = cache().lock().unwrap_or_else(|e| e.into_inner());
+    map.iter()
+        .map(|(path, entry)| (path.clone(), (entry.mtime, entry.size)))
+        .collect()
+}
+
+/// Oh My Pi (`omp`) session JSONL reader (schema mirrors CC Switch's
+/// `session_usage_omp.rs` synthetic fixture; marked `needs_probe` in
+/// `spend/sources/mod.rs` until calibrated against a real local log).
+/// When sharing a root with Pi, only files whose first line is a `title`
+/// slot belong to Oh My Pi so turns are never double-counted.
+#[allow(dead_code)]
+fn omp_opens_with_title_slot(path: &Path) -> bool {
+    use std::io::{BufRead, BufReader, Read};
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut line = String::new();
+    if BufReader::new(file.take(4096)).read_line(&mut line).is_err() {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(line.trim())
+        .is_ok_and(|v| v.get("type").and_then(|t| t.as_str()) == Some("title"))
+}
+
+#[allow(dead_code)]
+fn omp_files_data(files: &[PathBuf]) -> FileData {
+    let mut data = FileData::default();
+    let mut seen_ids = std::collections::HashSet::<String>::new();
+    for path in files {
+        let Ok(raw) = std::fs::read_to_string(path) else { continue };
+        for line in raw.lines() {
+            let Ok(ev) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            let ev_type = ev.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let (carrier, model_owner) = match ev_type {
+                "message" => {
+                    let Some(msg) = ev.get("message") else { continue };
+                    if msg.get("role").and_then(|v| v.as_str()) != Some("assistant") {
+                        continue;
+                    }
+                    (msg, msg)
+                }
+                "model_usage" => (&ev, &ev),
+                _ => continue,
+            };
+            if let Some(id) = ev.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                if !seen_ids.insert(id.to_string()) {
+                    continue;
+                }
+            }
+            let Some(usage) = carrier.get("usage") else { continue };
+            let num = |k: &str| usage.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let input = num("input");
+            let output = num("output");
+            let cache_read = num("cacheRead");
+            let cache_write = num("cacheWrite");
+            let tokens = input + output + cache_read + cache_write;
+            if tokens <= 0.0 {
+                continue;
+            }
+            let ts = ev
+                .get("timestamp")
+                .and_then(|v| v.as_str())
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Utc));
+            let Some(ts) = ts else { continue };
+            let model = model_owner
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("omp")
+                .to_string();
+            let reported_cost = usage
+                .pointer("/cost/total")
+                .and_then(|v| v.as_f64())
+                .filter(|c| c.is_finite() && *c > 0.0);
+            if let Some(cost) = reported_cost {
+                add_stored_event(&mut data, ts, &model, cost, tokens);
+            } else {
+                let priced = probe_lookup("omp", &model, ts.timestamp_millis());
+                match priced.price {
+                    Some(p) => {
+                        let u = pricing::Usage {
+                            input,
+                            output,
+                            cache_read,
+                            cache_write_5m: cache_write,
+                            cache_write_1h: 0.0,
+                        };
+                        add_event_est(
+                            &mut data,
+                            ts,
+                            &model,
+                            pricing::request_cost(&p, &u, true),
+                            tokens,
+                            priced.estimated,
+                        );
+                    }
+                    None => note_unpriced(&mut data, ts, &model, tokens),
+                }
+            }
+        }
+    }
+    data
+}
+
 /// DeepSeek Harness (dsh): session logs are multi-frame zstd JSONL under
 /// `~/.dsh/sessions/**/session*.jsonl.zstd`. Only `assistant/message` events
 /// carry usage (`data.usage.{input,output,cacheRead,total}Tokens` — the
@@ -4978,9 +5086,17 @@ mod tests {
             "unexpected gemini state {}",
             gemini.state
         );
-        assert!(
-            registry.iter().all(|spec| !spec.needs_probe),
-            "no source should still be parked at needs_probe"
+        let parked: Vec<&str> = registry
+            .iter()
+            .filter(|spec| spec.needs_probe)
+            .map(|spec| spec.id)
+            .collect();
+        // Truth gate (#140): omp-jsonl has a synthetic fixture test but no real
+        // local sample on this machine yet; every other source stays resolved.
+        assert_eq!(
+            parked,
+            vec!["omp-jsonl"],
+            "only explicitly unverified sources may stay parked at needs_probe"
         );
         let copilot = statuses.iter().find(|s| s.id == "copilot-local").expect("copilot row");
         assert_eq!(copilot.collector, "spend::sources::copilot");
@@ -7171,6 +7287,31 @@ mod tests {
             enc.write_all(frame.as_bytes()).unwrap();
             enc.finish().unwrap();
         }
+    }
+
+    #[test]
+    fn omp_reads_title_slot_carriers_and_deduplicates_ids() {
+        let dir = std::env::temp_dir().join(format!("pane-omp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("omp-session.jsonl");
+        let lines = [
+            r#"{"type":"title","v":1,"title":"Fix parser"}"#,
+            r#"{"type":"message","id":"call-1","timestamp":"2026-10-29T13:17:42Z","message":{"role":"assistant","model":"deepseek-v4.1-flash","usage":{"input":200,"output":100,"cacheRead":500,"cacheWrite":0,"cost":{"total":0.001}}}}"#,
+            r#"{"type":"message","id":"call-1","timestamp":"2026-10-29T13:17:42Z","message":{"role":"assistant","model":"deepseek-v4.1-flash","usage":{"input":200,"output":100,"cacheRead":500,"cacheWrite":0,"cost":{"total":0.001}}}}"#,
+            r#"{"type":"model_usage","id":"judge-1","timestamp":"2026-10-29T13:26:53Z","model":"deepseek-v4.1-flash","usage":{"input":300,"output":100,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.002}}}"#,
+            r#"{"type":"message","id":"abort-1","timestamp":"2026-10-29T13:28:00Z","message":{"role":"assistant","model":"deepseek-v4.1-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"cost":{"total":0}}}}"#,
+        ];
+        std::fs::write(&file, lines.join("\n")).unwrap();
+        assert!(omp_opens_with_title_slot(&file));
+        let data = omp_files_data(&[file]);
+        let (cost, tokens): (f64, f64) = data
+            .days
+            .values()
+            .fold((0.0, 0.0), |(c, t), v| (c + v.0, t + v.1));
+        assert!((tokens - 1200.0).abs() < 0.01);
+        assert!((cost - 0.003).abs() < 0.0001);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

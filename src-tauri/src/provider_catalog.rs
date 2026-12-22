@@ -1048,6 +1048,16 @@ const PROVIDER_DEFINITIONS: &[ProviderDefinition] = &[
         category: ProviderCategory::Coding,
         primary_unit: UsageUnit::Tokens,
     },
+    ProviderDefinition {
+        family_id: "zenmux",
+        display_name: "ZenMux",
+        query_kind: QueryKind::NativeCodingPlan,
+        supports_api_key: true,
+        supports_extra_accounts: true,
+        icon_key: "zenmux",
+        category: ProviderCategory::Coding,
+        primary_unit: UsageUnit::Tokens,
+    },
 ];
 
 pub fn provider_definitions() -> &'static [ProviderDefinition] {
@@ -1113,6 +1123,7 @@ pub fn provider_env_vars(provider: &str) -> &'static [&'static str] {
         "ollama" => &["OLLAMA_API_KEY"],
         "openkodo" => &["OPENKODO_API_KEY"],
         "api88" => &["API88_API_KEY"],
+        "zenmux" => &["ZENMUX_API_KEY"],
 
         "firecrawl" => &["FIRECRAWL_API_KEY", "FIRECRAWL_FIRECRAWL_API_KEY"],
         "brave" => &["BRAVE_API_KEY", "BRAVE_SEARCH_API_KEY"],
@@ -1161,7 +1172,7 @@ pub fn valid_card_id(id: &str) -> bool {
 /// URL (stored alongside the key, hashed into account card ids). Shared by
 /// lib.rs's save paths and accounts.rs so the two can't drift apart.
 pub fn takes_base_url(family_id: &str) -> bool {
-    matches!(family_id, "relaybalance" | "sub2api" | "api88")
+    matches!(family_id, "relaybalance" | "sub2api" | "api88" | "zenmux")
 }
 
 /// Returns the family part of a card id. Account fingerprints and One/New API
@@ -1261,6 +1272,7 @@ mod tests {
             "volcengine",
             "openkodo",
             "api88",
+            "zenmux",
         ];
         let actual: Vec<&str> = provider_definitions()
             .iter()
@@ -1282,6 +1294,7 @@ mod tests {
         assert!(takes_base_url("relaybalance"));
         assert!(takes_base_url("sub2api"));
         assert!(takes_base_url("api88"));
+        assert!(takes_base_url("zenmux"));
         assert!(!takes_base_url("deepseek"));
     }
 
@@ -1332,6 +1345,7 @@ mod tests {
             "volcengine",
             "openkodo",
             "api88",
+            "zenmux",
         ];
         let actual: Vec<&str> = provider_definitions()
             .iter()

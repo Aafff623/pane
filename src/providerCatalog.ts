@@ -112,6 +112,7 @@ export const providerCatalog: readonly ProviderDefinition[] = [
   { familyId: "volcengine", displayName: "Volcengine Ark", primaryUnit: "tokens", queryKind: "nativeCodingPlan", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "volcengine" },
   { familyId: "openkodo", displayName: "OpenKodo", primaryUnit: "tokens", queryKind: "nativeCodingPlan", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "openkodo" },
   { familyId: "api88", displayName: "88API", primaryUnit: "tokens", queryKind: "nativeBalance", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "api88" },
+  { familyId: "zenmux", displayName: "ZenMux", primaryUnit: "tokens", queryKind: "nativeCodingPlan", supportsApiKey: true, supportsExtraAccounts: true, supportsOAuth: false, iconKey: "zenmux" },
 ];
 
 export function providerFamily(id: string): string {

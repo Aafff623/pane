@@ -14,6 +14,9 @@ mod modeldial_radar;
 mod skill_usage;
 mod wsl;
 mod backup;
+mod cloud_sync;
+mod env_checker;
+mod exchange_rates;
 mod identity;
 mod share_image;
 mod secretstore;
@@ -3418,6 +3421,79 @@ async fn install_rtk_integration(app: tauri::AppHandle, target: String) -> Resul
 /// Returns the local token-ledger inventory without scanning or contacting
 /// providers. Used by diagnostics and future coverage UI.
 #[tauri::command]
+async fn fetch_exchange_rates() -> Result<exchange_rates::ExchangeRates, String> {
+    exchange_rates::fetch_usd_rates().await
+}
+
+#[tauri::command]
+fn get_cached_exchange_rates() -> Option<exchange_rates::ExchangeRates> {
+    exchange_rates::load_cached()
+}
+
+#[tauri::command]
+fn check_env_conflicts() -> Vec<env_checker::EnvConflict> {
+    env_checker::check_env_conflicts()
+}
+
+#[tauri::command]
+fn cloud_sync_save_secret(secret: String) -> Result<(), String> {
+    cloud_sync::save_secret(&secret)
+}
+
+#[tauri::command]
+async fn cloud_sync_test(
+    cfg: cloud_sync::CloudSyncConfig,
+    secret: Option<String>,
+) -> Result<String, String> {
+    cloud_sync::test_connection(&cfg, secret.as_deref()).await
+}
+
+#[tauri::command]
+async fn cloud_sync_push(
+    cfg: cloud_sync::CloudSyncConfig,
+    secret: Option<String>,
+    passphrase: String,
+    accounts: bool,
+    keys: bool,
+    settings: bool,
+) -> Result<usize, String> {
+    if !cfg.enabled {
+        return Err("Cloud sync is disabled.".into());
+    }
+    if passphrase.len() < 8 {
+        return Err("Encryption passphrase must be at least 8 characters.".into());
+    }
+    let settings_map = backup_settings_from(&get_config());
+    let sealed = backup::export_with_password(
+        &providers::config_dir(),
+        settings_map,
+        backup_selection(accounts, keys, settings),
+        &BackupSecretStore,
+        &passphrase,
+    )?;
+    cloud_sync::upload_encrypted(&cfg, secret.as_deref(), sealed).await
+}
+
+#[tauri::command]
+async fn cloud_sync_pull(
+    cfg: cloud_sync::CloudSyncConfig,
+    secret: Option<String>,
+    passphrase: String,
+    accounts: bool,
+    keys: bool,
+    settings: bool,
+) -> Result<backup::BackupPreview, String> {
+    cloud_sync::pull_and_preview(
+        &providers::config_dir(),
+        &cfg,
+        secret.as_deref(),
+        &passphrase,
+        backup_selection(accounts, keys, settings),
+    )
+    .await
+}
+
+#[tauri::command]
 fn fetch_spend_sources() -> Vec<spend::SpendSourceStatus> {
     spend::source_statuses()
 }
@@ -5242,6 +5318,13 @@ pub fn run() {
             cached_usage,
             fetch_spend,
             fetch_spend_sources,
+            fetch_exchange_rates,
+            get_cached_exchange_rates,
+            check_env_conflicts,
+            cloud_sync_save_secret,
+            cloud_sync_test,
+            cloud_sync_push,
+            cloud_sync_pull,
             fetch_rtk_savings,
             rtk_upgrade::rtk_update_status,
             rtk_upgrade::rtk_update,

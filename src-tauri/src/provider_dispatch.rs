@@ -95,6 +95,7 @@ native_snapshots! {
     "volcengine" => providers::volcengine::snapshot(),
     "openkodo" => providers::openkodo::snapshot(),
     "api88" => providers::api88::snapshot(),
+    "zenmux" => providers::zenmux::snapshot(),
 }
 
 pub(crate) fn registered_families() -> impl Iterator<Item = &'static str> {
@@ -159,6 +160,7 @@ pub(crate) fn supports_key_probe(provider: &str) -> bool {
             | "ollama"
             | "openkodo"
             | "api88"
+            | "zenmux"
             | "siliconflow"
             | "novita"
             | "relaybalance"
@@ -219,6 +221,7 @@ pub(crate) async fn key_snapshot_for(
         "ollama" => providers::ollama::snapshot_with_key(key).await,
         "openkodo" => providers::openkodo::snapshot_with_key(key).await,
         "api88" => providers::api88::snapshot_with_key(key, base_url.as_deref()).await,
+        "zenmux" => providers::zenmux::snapshot_with_key(key, base_url.as_deref()).await,
 
         "siliconflow" => providers::siliconflow::snapshot_with_key(key).await,
         "novita" => providers::novita::snapshot_with_key(key).await,

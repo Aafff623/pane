@@ -55,6 +55,8 @@
 | CodeBuddy CLI | `~/.codebuddy/projects/**/*.jsonl` | 同上 | 与 WorkBuddy 分开成卡；跨文件共享请求指纹（2026-10-21） |
 | CodeBuddy IDE | `CodeBuddyExtension/Data/**/history/**/index.json` | `requests[].usage`（camelCase；input 含 cache read） | 与 CLI 分开成卡；跨文件共享请求指纹（2026-10-21） |
 | GitHub Copilot CLI | `~/.copilot/session-store.db` → `assistant_usage_events`；`~/.copilot/session-state/*/events.jsonl` 兜底 | 逐调用 token 桶：`input_tokens` 是整段 prompt（含 cache），tokens = prompt + output；cache read/write 分开计价 | DB 优先，按 session 去重；DB 无该 session 时才用 `session.shutdown.modelMetrics`；`total_nano_aiu` 是 AI credits，不折美元 |
+| DeepSeek Harness (`dsh`) | `~/.dsh/sessions/**/session*.jsonl.zstd`（支持 `DSH_HOME`） | 多帧 zstd JSONL：`assistant/message` 的 `data.usage.{input,output,cacheRead}Tokens`，`request/context` 兜底模型名 | 已有解析器与 `dsh-jsonl-zstd` 源登记；reasoning 已含在 output 内；cc-switch 仅补缺日 |
+| Oh My Pi (`omp`) | `~/.omp/sessions/**/*.jsonl`（支持 `OMP_AGENT_DIR`） | `title` 槽首行区分于 Pi；`message` 与 `model_usage` 载体按 `id` 去重，读取 `usage.{input,output,cacheRead,cacheWrite}` 与 `cost.total` | **`needs_probe`**：已补解析核心、游标预取辅助函数与合成 fixture 单测，本机无真实样本前保持 `needs_probe: true`，未接入实测汇总 |
 
 订阅额度 API、网页余额和服务端百分比不属于 token spend ledger；它们继续走 quota provider，不能拿百分比反推 token。
 

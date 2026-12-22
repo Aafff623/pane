@@ -1983,5 +1983,29 @@
     "estimatePolicy": "none",
     "updatedAt": "2026-12-22",
     "notes": "GET {origin}/api/usage/token/（Bearer），严格白名单 HTTPS 88api.ai / 88api.net（含子域），单位 500000 = ¥1 CNY。仅合成单测，待真实 Key 实测。"
+  },
+  {
+    "family": "zenmux",
+    "displayName": "ZenMux",
+    "queryKind": "nativeCodingPlan",
+    "unit": "tokens",
+    "access": [
+      "api_key"
+    ],
+    "sourceClass": "vendor_coding_plan",
+    "provenance": "vendor_documented",
+    "evidenceLevel": "C",
+    "verification": "synthetic_test",
+    "docsVerified": false,
+    "windowSource": "vendor_response",
+    "adapterRef": "src-tauri/src/providers/zenmux.rs",
+    "adapterNeedle": "snapshot",
+    "testRef": "src-tauri/src/providers/zenmux.rs",
+    "contractHash": "c491fe8b6bb53148",
+    "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
+    "apiRef": "docs/provider-api-verification.md",
+    "estimatePolicy": "none",
+    "updatedAt": "2026-12-22",
+    "notes": "Bearer 查询 5h/周窗口与 USD 上限，严格白名单校验 HTTPS zenmux.ai（含子域）防 SSRF 与 Key 外泄。仅合成单测，端点路径与真实响应待实测。"
   }
 ]

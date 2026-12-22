@@ -78,6 +78,7 @@ pub mod xfyun_speech;
 pub mod zai;
 pub mod zcode;
 pub mod zed;
+pub mod zenmux;
 
 use serde::{Deserialize, Serialize};
 
@@ -1084,6 +1085,9 @@ pub fn save_api_key(provider: &str, key: &str, base_url: Option<&str>) -> Result
         if provider == "api88" {
             // provider-specific: 88API strictly pins HTTPS 88api.ai / 88api.net origins
             api88::validate_origin(url)?;
+        } else if provider == "zenmux" {
+            // provider-specific: ZenMux strictly pins HTTPS zenmux.ai URLs against SSRF
+            zenmux::validate_url(url)?;
         } else {
             relaybalance::validate_base_url_for(name, url)?;
         }

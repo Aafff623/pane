@@ -12,6 +12,7 @@ import {
   supportsExtraAccounts,
 } from "./providerCatalog";
 import { PEAK_RULES, isProviderInPeak, type PeakRule } from "./peakHours";
+import { DISPLAY_CURRENCIES, normalizeDisplayCurrency, resolveEffectiveRate, type ExchangeRatesSnapshot } from "./exchangeRates";
 import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding } from "./providerOnboarding";
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
@@ -656,6 +657,17 @@ interface Config {
   spendMetric: "cost" | "tokens" | "mtok" | "rtk";
   spendGrouping: "tool" | "model";
   spendShowAll: boolean;
+  displayCurrency: string;
+  manualExchangeRates: Record<string, number>;
+  cloudSync: {
+    enabled: boolean;
+    backend: "webdav" | "s3";
+    endpoint: string;
+    remotePath: string;
+    username: string;
+    bucket: string;
+    region: string;
+  };
   meterMode: "used" | "left";
   showTrend: boolean;
   resetExact: boolean;
@@ -748,6 +760,9 @@ const FRONTEND_CONFIG_KEYS = [
   "spendMetric",
   "spendGrouping",
   "spendShowAll",
+  "displayCurrency",
+  "manualExchangeRates",
+  "cloudSync",
   "meterMode",
   "showTrend",
   "resetExact",
@@ -989,6 +1004,17 @@ let config: Config = {
   spendMetric: "cost",
   spendGrouping: "tool",
   spendShowAll: false,
+  displayCurrency: "USD",
+  manualExchangeRates: {},
+  cloudSync: {
+    enabled: false,
+    backend: "webdav",
+    endpoint: "",
+    remotePath: "pane-backup.pane.enc",
+    username: "",
+    bucket: "",
+    region: "us-east-1",
+  },
   meterMode: "used",
   showTrend: true,
   resetExact: false,
@@ -12148,7 +12174,7 @@ const BROWSER_LOGIN_PROVIDERS = new Set([
 // Relay families whose saved credential also carries a user-chosen base
 // URL (relaybalance) — its gear panel and account dialog show
 // the extra URL field.
-const RELAY_BASE_URL_FAMILIES = new Set(["relaybalance", "sub2api", "api88"]);
+const RELAY_BASE_URL_FAMILIES = new Set(["relaybalance", "sub2api", "api88", "zenmux"]);
 
 // ---------------------------------------------------------------------------
 // Extra API-key accounts (Phase 3.2) — deepseek/kimi/stepfun/siliconflow/
@@ -20374,6 +20400,17 @@ function resetPreferencePatch(
     spendMetric: "cost",
     spendGrouping: "tool",
     spendShowAll: false,
+    displayCurrency: "USD",
+    manualExchangeRates: {},
+    cloudSync: {
+      enabled: false,
+      backend: "webdav",
+      endpoint: "",
+      remotePath: "pane-backup.pane.enc",
+      username: "",
+      bucket: "",
+      region: "us-east-1",
+    },
     meterMode: "used",
     showTrend: true,
     resetExact: false,
@@ -21961,6 +21998,63 @@ function buildPanelShell(): void {
     void patchConfig({ spendShowAll: spendShowAll.checked }).then(requestRender);
   });
   usageSettings.body.append(panelSwitchRow("settings.spendShowAll", "settings.spendShowAllTip", spendShowAll));
+  // Reference display currency (ADR 0003: indicative conversion only, never mixes billed currencies).
+  const currencySelect = document.createElement("select");
+  currencySelect.className = "st-select";
+  currencySelect.setAttribute("aria-label", t("settings.displayCurrency"));
+  for (const code of DISPLAY_CURRENCIES) {
+    const opt = document.createElement("option");
+    opt.value = code;
+    opt.textContent = code;
+    currencySelect.append(opt);
+  }
+  currencySelect.value = normalizeDisplayCurrency(config.displayCurrency);
+  const rateHint = document.createElement("span");
+  rateHint.className = "muted";
+  rateHint.style.fontSize = "11px";
+  let cachedRates: ExchangeRatesSnapshot | null = null;
+  const renderRateHint = () => {
+    const code = normalizeDisplayCurrency(currencySelect.value);
+    if (code === "USD") {
+      rateHint.textContent = "USD";
+      return;
+    }
+    const eff = resolveEffectiveRate(code, cachedRates, config.manualExchangeRates);
+    if (!eff) {
+      rateHint.textContent = `${code}: —`;
+      return;
+    }
+    const stamp = eff.fetchedAt > 0 ? new Date(eff.fetchedAt).toISOString().slice(0, 10) : "";
+    rateHint.textContent = `1 USD ≈ ${eff.rate.toFixed(4)} ${code} (${eff.source}${eff.stale ? " · 缓存" : ""}${stamp ? ` · ${stamp}` : ""})`;
+  };
+  void invoke<ExchangeRatesSnapshot | null>("get_cached_exchange_rates")
+    .then((snap) => { cachedRates = snap; renderRateHint(); })
+    .catch(() => renderRateHint());
+  currencySelect.addEventListener("change", () => {
+    void patchConfig({ displayCurrency: currencySelect.value }).then(() => {
+      renderRateHint();
+      requestRender();
+    });
+  });
+  const refreshRatesBtn = document.createElement("button");
+  refreshRatesBtn.type = "button";
+  refreshRatesBtn.className = "mini-btn";
+  refreshRatesBtn.textContent = t("settings.refreshRates");
+  refreshRatesBtn.addEventListener("click", () => {
+    refreshRatesBtn.disabled = true;
+    void invoke<ExchangeRatesSnapshot>("fetch_exchange_rates")
+      .then((snap) => {
+        cachedRates = snap;
+        renderRateHint();
+        settingsToast(`1 USD ≈ ${snap.rates[currencySelect.value]?.toFixed(4) ?? "—"} (${snap.source})`);
+      })
+      .catch((err) => settingsToast(String(err), true))
+      .finally(() => { refreshRatesBtn.disabled = false; });
+  });
+  const currencyControls = document.createElement("div");
+  currencyControls.className = "set-row__inline-fields";
+  currencyControls.append(currencySelect, refreshRatesBtn, rateHint);
+  usageSettings.body.append(panelRowDesc("settings.displayCurrency", "settings.displayCurrencyTip", currencyControls));
   const rescanSources = document.createElement("button");
   rescanSources.type = "button";
   rescanSources.className = "mini-btn";
@@ -21995,6 +22089,28 @@ function buildPanelShell(): void {
   sourceActions.className = "set-row__inline-fields";
   sourceActions.append(rescanSources, redetect, importFromTools);
   toolsSettings.body.append(panelRowDesc("settings.sourceScan", "settings.desc.sourceScan", sourceActions));
+  // Read-only environment variable conflict notice (never mutates user env).
+  const envCheckBtn = document.createElement("button");
+  envCheckBtn.type = "button";
+  envCheckBtn.className = "mini-btn";
+  envCheckBtn.textContent = t("settings.envConflictsCheck");
+  const envSummary = document.createElement("span");
+  envSummary.className = "muted";
+  envSummary.style.fontSize = "11px";
+  envCheckBtn.addEventListener("click", () => {
+    void invoke<Array<{ family: string; varName: string; maskedPreview: string; conflictsWithLocal: boolean }>>("check_env_conflicts")
+      .then((items) => {
+        const overlaps = items.filter((i) => i.conflictsWithLocal);
+        envSummary.textContent = overlaps.length === 0
+          ? t("settings.envConflictsNone")
+          : overlaps.map((i) => `${i.varName} (${i.family}: ${i.maskedPreview})`).join(" · ");
+      })
+      .catch((err) => settingsToast(String(err), true));
+  });
+  const envRowControls = document.createElement("div");
+  envRowControls.className = "set-row__inline-fields";
+  envRowControls.append(envCheckBtn, envSummary);
+  toolsSettings.body.append(panelRowDesc("settings.envConflicts", "settings.envConflictsTip", envRowControls));
   const formPill = pillControl<"floating" | "panel">(
     [
       { value: "floating", label: t("settings.windowFormFloating") },
@@ -22085,6 +22201,136 @@ function buildPanelShell(): void {
   backupImport.addEventListener("click", () => void runBackupImport());
   backupActions.append(backupExport, backupImport);
   backupSettings.body.append(backupActions);
+  // Optional E2E encrypted cloud sync (WebDAV / S3). Default OFF, zero Pane servers.
+  const syncCfg = {
+    enabled: config.cloudSync?.enabled === true,
+    backend: (config.cloudSync?.backend === "s3" ? "s3" : "webdav") as "webdav" | "s3",
+    endpoint: config.cloudSync?.endpoint ?? "",
+    remotePath: config.cloudSync?.remotePath ?? "pane-backup.pane.enc",
+    username: config.cloudSync?.username ?? "",
+    bucket: config.cloudSync?.bucket ?? "",
+    region: config.cloudSync?.region ?? "us-east-1",
+  };
+  const syncToggle = document.createElement("input");
+  syncToggle.type = "checkbox";
+  syncToggle.checked = syncCfg.enabled;
+  syncToggle.addEventListener("change", () => {
+    syncCfg.enabled = syncToggle.checked;
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  backupSettings.body.append(
+    panelSwitchRow("settings.cloudSyncEnabled", "settings.cloudSyncTip", syncToggle),
+  );
+  const syncBackend = document.createElement("select");
+  syncBackend.className = "st-select";
+  for (const [val, label] of [["webdav", "WebDAV"], ["s3", "S3-compatible"]] as const) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = label;
+    syncBackend.append(opt);
+  }
+  syncBackend.value = syncCfg.backend;
+  syncBackend.addEventListener("change", () => {
+    syncCfg.backend = syncBackend.value === "s3" ? "s3" : "webdav";
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  const makeSyncInput = (placeholder: string, value: string, type = "text") => {
+    const el = document.createElement("input");
+    el.type = type;
+    el.className = "st-input";
+    el.placeholder = placeholder;
+    el.value = value;
+    el.autocomplete = "off";
+    return el;
+  };
+  const syncEndpoint = makeSyncInput("https://dav.example.com/pane", syncCfg.endpoint);
+  syncEndpoint.addEventListener("change", () => {
+    syncCfg.endpoint = syncEndpoint.value.trim();
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  const syncPath = makeSyncInput("pane-backup.pane.enc", syncCfg.remotePath);
+  syncPath.addEventListener("change", () => {
+    syncCfg.remotePath = syncPath.value.trim();
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  const syncUser = makeSyncInput("user / access key", syncCfg.username);
+  syncUser.addEventListener("change", () => {
+    syncCfg.username = syncUser.value.trim();
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  const syncBucket = makeSyncInput("bucket (S3 only)", syncCfg.bucket);
+  syncBucket.addEventListener("change", () => {
+    syncCfg.bucket = syncBucket.value.trim();
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  const syncRegion = makeSyncInput("us-east-1", syncCfg.region);
+  syncRegion.addEventListener("change", () => {
+    syncCfg.region = syncRegion.value.trim() || "us-east-1";
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  const syncSecret = makeSyncInput("password / secret key", "", "password");
+  syncSecret.addEventListener("change", () => {
+    if (syncSecret.value.trim()) {
+      void invoke("cloud_sync_save_secret", { secret: syncSecret.value })
+        .catch((err) => settingsToast(String(err), true));
+    }
+  });
+  const syncPass = makeSyncInput("E2E passphrase (never saved)", "", "password");
+  const syncTestBtn = document.createElement("button");
+  syncTestBtn.type = "button";
+  syncTestBtn.className = "mini-btn";
+  syncTestBtn.textContent = t("settings.cloudSyncTest");
+  syncTestBtn.addEventListener("click", () => {
+    void invoke<string>("cloud_sync_test", { cfg: syncCfg, secret: syncSecret.value || null })
+      .then((msg) => settingsToast(msg))
+      .catch((err) => settingsToast(String(err), true));
+  });
+  const syncPushBtn = document.createElement("button");
+  syncPushBtn.type = "button";
+  syncPushBtn.className = "mini-btn";
+  syncPushBtn.textContent = t("settings.cloudSyncPush");
+  syncPushBtn.addEventListener("click", () => {
+    void invoke<number>("cloud_sync_push", {
+      cfg: syncCfg,
+      secret: syncSecret.value || null,
+      passphrase: syncPass.value,
+      accounts: backupAccounts.checked,
+      keys: backupKeys.checked,
+      settings: includeSettings.checked,
+    })
+      .then((bytes) => settingsToast(`OK (${bytes} bytes encrypted)`))
+      .catch((err) => settingsToast(String(err), true));
+  });
+  const syncPullBtn = document.createElement("button");
+  syncPullBtn.type = "button";
+  syncPullBtn.className = "mini-btn";
+  syncPullBtn.textContent = t("settings.cloudSyncPull");
+  syncPullBtn.addEventListener("click", () => {
+    void invoke<{ accountFiles: number; settingKeys: string[] }>("cloud_sync_pull", {
+      cfg: syncCfg,
+      secret: syncSecret.value || null,
+      passphrase: syncPass.value,
+      accounts: backupAccounts.checked,
+      keys: backupKeys.checked,
+      settings: includeSettings.checked,
+    })
+      .then((preview) => settingsToast(`Preview OK (${preview.accountFiles} files, ${preview.settingKeys.length} keys)`))
+      .catch((err) => settingsToast(String(err), true));
+  });
+  const syncActions = document.createElement("div");
+  syncActions.className = "backup-actions";
+  syncActions.append(syncTestBtn, syncPushBtn, syncPullBtn);
+  backupSettings.body.append(
+    panelRowDesc("settings.cloudSyncBackend", null, syncBackend),
+    panelRowDesc("settings.cloudSyncEndpoint", null, syncEndpoint),
+    panelRowDesc("settings.cloudSyncPath", null, syncPath),
+    panelRowDesc("settings.cloudSyncBucket", null, syncBucket),
+    panelRowDesc("settings.cloudSyncRegion", null, syncRegion),
+    panelRowDesc("settings.cloudSyncUser", null, syncUser),
+    panelRowDesc("settings.cloudSyncSecret", null, syncSecret),
+    panelRowDesc("settings.cloudSyncPassphrase", null, syncPass),
+    syncActions,
+  );
   const replayOnboarding = document.createElement("button");
   replayOnboarding.type = "button";
   replayOnboarding.className = "mini-btn";

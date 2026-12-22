@@ -117,6 +117,17 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     obj.entry("spendGrouping").or_insert(json!("tool"));
     // Cost view folds sub-threshold providers into "Others"; this lifts it.
     obj.entry("spendShowAll").or_insert(json!(false));
+    obj.entry("displayCurrency").or_insert(json!("USD"));
+    obj.entry("manualExchangeRates").or_insert(json!({}));
+    obj.entry("cloudSync").or_insert(json!({
+        "enabled": false,
+        "backend": "webdav",
+        "endpoint": "",
+        "remotePath": "pane-backup.pane.enc",
+        "username": "",
+        "bucket": "",
+        "region": "us-east-1"
+    }));
     obj.entry("overviewStyle").or_insert(json!("bars"));
     // Bar convention: "used" keeps the original used-fills-up look.
     obj.entry("meterMode").or_insert(json!("used"));
@@ -262,6 +273,9 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     "spendMetric",
     "spendGrouping",
     "spendShowAll",
+    "displayCurrency",
+    "manualExchangeRates",
+    "cloudSync",
     "overviewStyle",
     "spendTab",
     "overviewTab",

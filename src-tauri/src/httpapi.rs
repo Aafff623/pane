@@ -424,9 +424,32 @@ fn doctor_payload(cfg: &Value, fetched_at: &str) -> Value {
         if errored.is_empty() {
             "no provider is reporting an error".into()
         } else {
-            format!("error on: {}", errored.join(", "))
+            crate::text_scrub::redact_for_diagnostics(
+                &format!("error on: {}", errored.join(", ")),
+                crate::text_scrub::DETAIL_MAX_CHARS,
+            )
         },
         (!errored.is_empty()).then_some("see /v1/providers for each card's error text and route it by provider (auth expiry vs endpoint vs network)"),
+    ));
+
+    let env_overlaps: Vec<String> = crate::env_checker::check_env_conflicts()
+        .into_iter()
+        .filter(|c| c.conflicts_with_local)
+        .map(|c| format!("{} ({})", c.var_name, c.family))
+        .collect();
+    checks.push(check(
+        "env_conflicts",
+        env_overlaps.is_empty(),
+        if env_overlaps.is_empty() { "healthy" } else { "info" },
+        if env_overlaps.is_empty() {
+            "no environment variable overlaps with saved local credentials".into()
+        } else {
+            crate::text_scrub::redact_for_diagnostics(
+                &format!("env vars overlapping local credentials: {}", env_overlaps.join(", ")),
+                crate::text_scrub::DETAIL_MAX_CHARS,
+            )
+        },
+        (!env_overlaps.is_empty()).then_some("read-only notice: check whether your CLI prefers the environment variable over Pane's saved credential"),
     ));
 
     let probes = crate::source_probe::probe_all();

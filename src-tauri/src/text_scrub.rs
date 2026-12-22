@@ -62,14 +62,108 @@ pub(crate) fn redact_for_display(text: &str, max_chars: usize) -> String {
     out = replace(&out, authorization_re(), "Authorization: [redacted]");
     out = replace(&out, bearer_re(), "Bearer [redacted]");
     out = replace(&out, sk_re(), "[redacted]");
+    out = replace(&out, extra_vendor_token_re(), "[redacted]");
     out = replace(&out, github_re(), "[redacted]");
     out = replace(&out, jwt_re(), "[redacted]");
     out = replace(&out, aws_re(), "[redacted]");
+    out = replace(&out, context_secret_re(), "$1: [redacted]");
     out = replace(&out, assignment_re(), "$1$2[redacted]");
     out = replace(&out, email_re(), "[email]");
+    out = redact_high_entropy(&out);
 
     let folded: String = out.split_whitespace().collect::<Vec<_>>().join(" ");
     truncate_chars(&folded, max_chars)
+}
+
+/// Diagnostic-safe redaction for `/v1/doctor`, exported logs, and reports:
+/// combines origin stripping ([`sanitize_text`]) with full regex + Shannon
+/// entropy secret redaction. Never mutates local stored data.
+pub(crate) fn redact_for_diagnostics(text: &str, max_chars: usize) -> String {
+    redact_for_display(&sanitize_text(text), max_chars)
+}
+
+/// Shannon entropy (bits per byte), matching CC Switch's privacy_filter.
+pub(crate) fn shannon_entropy(s: &str) -> f64 {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let mut freq = [0usize; 256];
+    for &b in s.as_bytes() {
+        freq[b as usize] += 1;
+    }
+    let len = s.len() as f64;
+    let mut h = 0.0;
+    for &count in &freq {
+        if count > 0 {
+            let p = count as f64 / len;
+            h -= p * p.log2();
+        }
+    }
+    h
+}
+
+const ENTROPY_MIN: f64 = 4.0;
+const ENTROPY_MIN_STRICT: f64 = 4.8;
+
+const PLACEHOLDERS: &[&str] = &[
+    "replace_me",
+    "your_key",
+    "your_token",
+    "your_secret",
+    "your_api_key",
+    "placeholder",
+    "example_key",
+    "xxxx",
+];
+
+fn redact_high_entropy(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for m in entropy_candidate_re().find_iter(text) {
+        let candidate = m.as_str();
+        out.push_str(&text[cursor..m.start()]);
+        cursor = m.end();
+        if should_redact_entropy_token(text, m.start(), candidate) {
+            out.push_str("[redacted]");
+        } else {
+            out.push_str(candidate);
+        }
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn should_redact_entropy_token(full: &str, start: usize, candidate: &str) -> bool {
+    if candidate.contains("[redacted]") || candidate.starts_with('<') {
+        return false;
+    }
+    if uuid_re().is_match(candidate) {
+        return false;
+    }
+    // Skip pure hex digests / commit hashes (common in diagnostic messages).
+    if candidate.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let lower = candidate.to_ascii_lowercase();
+    if PLACEHOLDERS.iter().any(|p| lower.contains(p)) {
+        return false;
+    }
+    // Ignore path segments and URLs directly attached to slashes or dots.
+    if start > 0 {
+        let prev = full.as_bytes()[start - 1];
+        if prev == b'/' || prev == b'\\' {
+            return false;
+        }
+    }
+    let lookback_start = full.floor_char_boundary(start.saturating_sub(32));
+    let context = &full[lookback_start..start];
+    let has_context = secret_context_re().is_match(context);
+    let threshold = if has_context {
+        ENTROPY_MIN
+    } else {
+        ENTROPY_MIN_STRICT
+    };
+    shannon_entropy(candidate) >= threshold
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -200,7 +294,44 @@ fn bearer_re() -> &'static regex::Regex {
 
 fn sk_re() -> &'static regex::Regex {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    cached_regex(&RE, r"\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}")
+    cached_regex(&RE, r"\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{8,}")
+}
+
+fn extra_vendor_token_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    cached_regex(
+        &RE,
+        r"\b(?:xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|hf_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{16,})\b",
+    )
+}
+
+fn context_secret_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    cached_regex(
+        &RE,
+        r#"(?i)(密码|口令|密钥)\s*['"]?\s*(?:是|为|:|：|=)\s*['"]?([^\s'"，。；;]{4,})"#,
+    )
+}
+
+fn entropy_candidate_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    cached_regex(&RE, r"[A-Za-z0-9+/_\-]{20,}={0,3}")
+}
+
+fn secret_context_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    cached_regex(
+        &RE,
+        r"(?i)(?:password|passwd|pwd|secret|token|api[_\s-]?key|access[_\s-]?key|bearer|authorization|credential|jwt|密码|口令|密钥|凭证|令牌)",
+    )
+}
+
+fn uuid_re() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    cached_regex(
+        &RE,
+        r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+    )
 }
 
 fn github_re() -> &'static regex::Regex {
@@ -258,6 +389,34 @@ mod tests {
             sanitize_text("try http://a.test/x and https://b.test/y, then stop"),
             "try <endpoint> and <endpoint>, then stop"
         );
+    }
+
+    #[test]
+    fn privacy_filter_catches_vendor_tokens_chinese_context_and_high_entropy_only() {
+        assert!(shannon_entropy("aaaaaaaaaa") < 1.0);
+        let high = "Qz7xP2mL9vK4nR8wT1yB6fH3jD5s";
+        assert!(shannon_entropy(high) >= ENTROPY_MIN_STRICT);
+        assert_eq!(redact_for_display(&format!("x={high}"), 240), "x=[redacted]");
+
+        // Vendor prefixes
+        let sample = "bad xoxb-1234567890-abcdef and hf_AbCdEfGhIjKlMnOpQr and sk_live_1234567890abcd";
+        let clean = redact_for_display(sample, 240);
+        assert!(!clean.contains("xoxb-"));
+        assert!(!clean.contains("hf_AbCd"));
+        assert!(!clean.contains("sk_live_"));
+
+        // Chinese context password
+        let zh = redact_for_display("我的密码是 hunter2secret", 240);
+        assert!(!zh.contains("hunter2secret"));
+
+        // UUID and hex commit hashes survive
+        let benign = "request id 550e8400-e29b-41d4-a716-446655440000 commit 029713625e59b10a7c9076c40aebc9a1c6be7a74";
+        assert_eq!(redact_for_diagnostics(benign, 240), benign);
+
+        // Diagnostics strip URL origins AND redact secrets
+        let diag = redact_for_diagnostics("url https://private.relay.test/api token=AbC123dEf456gHi789jKl0", 240);
+        assert!(!diag.contains("private.relay.test"));
+        assert!(!diag.contains("AbC123dEf456"));
     }
 
     #[test]

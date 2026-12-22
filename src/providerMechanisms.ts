@@ -97,6 +97,7 @@ export const MECHANISMS: Record<string, Mechanism> = {
   "volcengine": { credential: "cloud", limitsKey: "provider.limit.general", provides: ["Agent Plan 5h / weekly / monthly", "Coding Plan level windows"], kind: "key", env: ["VOLC_ACCESS_KEY", "VOLC_SECRET_KEY"], hosts: ["open.volcengineapi.com"] },
   "openkodo": { credential: "key", limitsKey: "provider.limit.general", provides: ["5h window", "Weekly", "Monthly"], kind: "key", env: ["OPENKODO_API_KEY"], hosts: ["api.openkodo.ai"] },
   "api88": { credential: "key", limitsKey: "provider.limit.general", provides: ["Wallet balance", "Key quota"], kind: "key", env: ["API88_API_KEY"], hosts: ["88api.ai", "88api.net"] },
+  "zenmux": { credential: "key", limitsKey: "provider.limit.general", provides: ["5h window", "Weekly", "USD cap"], kind: "key", env: ["ZENMUX_API_KEY"], hosts: ["zenmux.ai"] },
   "giphy": { credential: "session", limitsKey: "provider.limit.giphy", provides: ["Completed-day calls", "7-day calls", "Beta-derived ceiling"], kind: "key", env: ["GIPHY_PARTNER_TOKEN", "GIPHY_ACCESS_TOKEN"], hosts: ["partner-hub-api.giphy.com"] },
   "codebuddy": { credential: "oauth", limitsKey: "provider.limit.general", provides: ["Credits", "Reserved", "Cycle reset"], kind: "local", reads: ["Pane auth center"], hosts: ["www.codebuddy.ai"] },
   "codebuddycn": { credential: "oauth", limitsKey: "provider.limit.general", provides: ["Credits", "Reserved", "Cycle reset"], kind: "local", reads: ["Pane auth center"], hosts: ["www.codebuddy.cn"] },
