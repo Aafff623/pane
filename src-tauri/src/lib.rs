@@ -1557,8 +1557,9 @@ fn settle_bench_after(snap: &providers::Snapshot) {
     if snap.status == "error" {
         map.insert(
             snap.id.clone(),
-            snapshot_store::bench_after_error(
+            snapshot_store::bench_after_failure(
                 snap.error.as_deref().unwrap_or_default(),
+                snap.error_info.as_ref(),
                 now,
                 60_000,
             ),

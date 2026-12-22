@@ -229,7 +229,7 @@ async fn fetch(dir: &std::path::Path, id: &str, name: &str) -> Result<Snapshot, 
             }))
             .send()
             .await
-            .map_err(|e| format!("token refresh: {e}"))?;
+            .map_err(|e| format!("token refresh: {}", super::error_chain(&e)))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
@@ -283,7 +283,7 @@ async fn fetch(dir: &std::path::Path, id: &str, name: &str) -> Result<Snapshot, 
         .header("anthropic-beta", "oauth-2025-04-20")
         .send()
         .await
-        .map_err(|e| format!("usage request: {e}"))?;
+        .map_err(|e| format!("usage request: {}", super::error_chain(&e)))?;
     if !resp.status().is_success() {
         // Anthropic's 429s state how long the cooldown runs (a plan change
         // can trigger a ~25-minute one); carry it so the fetch guard can

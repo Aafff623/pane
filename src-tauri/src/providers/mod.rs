@@ -20,6 +20,7 @@ pub mod deepseek;
 pub mod devin;
 pub mod doubao;
 pub mod elevenlabs;
+pub mod error;
 pub mod factory;
 pub mod giphy;
 pub mod grok;
@@ -79,6 +80,7 @@ pub mod zed;
 use serde::{Deserialize, Serialize};
 
 pub mod upstream_status;
+pub use error::{ErrorInfo, ErrorKind, ProviderError};
 use std::path::PathBuf;
 
 /// One row inside a provider card, e.g. "Session ▓▓▓░░ 43% left · Resets in 2h".
@@ -219,6 +221,10 @@ pub struct Snapshot {
     pub plan: Option<String>,
     pub status: String, // "ok" | "no_credentials" | "error"
     pub error: Option<String>,
+    /// Structured failure facts (kind/status/exit code/retry-after + redacted
+    /// detail). Optional so snapshots cached before 0.13.9 still deserialize.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_info: Option<ErrorInfo>,
     pub metrics: Vec<Metric>,
     pub stale: bool,
     /// Wall-clock time of the vendor read that produced these numbers.
@@ -265,6 +271,7 @@ impl Snapshot {
             plan,
             status: "ok".into(),
             error: None,
+            error_info: None,
             metrics,
             stale: false,
             observed_at: None,
@@ -287,6 +294,7 @@ impl Snapshot {
             plan: None,
             status: "no_credentials".into(),
             error: Some(hint.into()),
+            error_info: None,
             metrics: vec![],
             stale: false,
             observed_at: None,
@@ -302,6 +310,27 @@ impl Snapshot {
     }
 
     pub fn error(id: &str, name: &str, message: String) -> Self {
+        Self::error_from(id, name, ProviderError::from(message))
+    }
+
+    pub fn error_from(id: &str, name: &str, error: ProviderError) -> Self {
+        Self::error_with(id, name, error.message, error.info)
+    }
+
+    /// Structured failure constructor. The legacy `error` string is redacted
+    /// here so every consumer (desktop UI, cache, notifications, LAN share)
+    /// receives display-safe text; `info.detail` gets the same treatment.
+    pub fn error_with(
+        id: &str,
+        name: &str,
+        message: impl Into<String>,
+        info: ErrorInfo,
+    ) -> Self {
+        let message = crate::text_scrub::redact_for_display(
+            &message.into(),
+            crate::text_scrub::DETAIL_MAX_CHARS,
+        );
+        let info = info.redacted();
         Self {
             id: id.into(),
             account_card_id: None,
@@ -309,6 +338,7 @@ impl Snapshot {
             plan: None,
             status: "error".into(),
             error: Some(message),
+            error_info: Some(info),
             metrics: vec![],
             stale: false,
             observed_at: None,
@@ -320,6 +350,25 @@ impl Snapshot {
             limited: None,
             upstream_status: None,
             workbuddy_usage: None,
+        }
+    }
+
+    /// Structured view of this card's failure, including old cached
+    /// snapshots that predate `error_info` (derived from `status`/`error`).
+    pub fn effective_error_info(&self) -> Option<ErrorInfo> {
+        if let Some(info) = &self.error_info {
+            return Some(info.clone().redacted());
+        }
+        match self.status.as_str() {
+            "error" => Some(
+                ErrorInfo::from_message(self.error.as_deref().unwrap_or_default()).redacted(),
+            ),
+            "needs_setup" => Some(
+                ErrorInfo::new(ErrorKind::PermissionDenied)
+                    .with_detail(self.error.as_deref().unwrap_or_default())
+                    .redacted(),
+            ),
+            _ => None,
         }
     }
 
@@ -346,6 +395,7 @@ impl Snapshot {
             plan,
             status: "needs_setup".into(),
             error: Some(hint.into()),
+            error_info: None,
             metrics,
             stale: false,
             observed_at: None,

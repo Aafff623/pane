@@ -1,4 +1,4 @@
-use super::{http, Metric, Snapshot};
+use super::{http, ErrorKind, Metric, ProviderError, Snapshot};
 use serde_json::{json, Value};
 
 const ID: &str = "bedrock";
@@ -7,7 +7,7 @@ const NAME: &str = "AWS Bedrock";
 pub async fn snapshot() -> Snapshot {
     match fetch().await {
         Ok(s) => s,
-        Err(e) => Snapshot::error(ID, NAME, e),
+        Err(e) => Snapshot::error_from(ID, NAME, e),
     }
 }
 
@@ -17,9 +17,20 @@ struct AwsCreds {
     session_token: Option<String>,
 }
 
+fn aws_export_error(profile: &str, exit_code: Option<i32>, stderr: &str) -> ProviderError {
+    let lower = stderr.to_lowercase();
+    if lower.contains("sso") || lower.contains("expired") {
+        return ProviderError::new(
+            ErrorKind::AuthExpired,
+            format!("AWS profile session expired — run `aws sso login --profile {profile}`"),
+        );
+    }
+    ProviderError::cli_failed("aws", exit_code.unwrap_or(-1), stderr)
+}
+
 /// Static env keys first; else, if a profile is configured, let the AWS CLI
 /// resolve it (SSO, assume-role — we never parse ~/.aws ourselves).
-async fn resolve_creds() -> Result<Option<AwsCreds>, String> {
+async fn resolve_creds() -> Result<Option<AwsCreds>, ProviderError> {
     let akid = std::env::var("AWS_ACCESS_KEY_ID").ok().filter(|s| !s.is_empty());
     let secret = std::env::var("AWS_SECRET_ACCESS_KEY").ok().filter(|s| !s.is_empty());
     if let (Some(access_key), Some(secret_key)) = (akid, secret) {
@@ -40,16 +51,14 @@ async fn resolve_creds() -> Result<Option<AwsCreds>, String> {
             .output(),
     )
     .await
-    .map_err(|_| "aws CLI timed out".to_string())?
-    .map_err(|e| format!("aws CLI not runnable: {e}"))?;
+    .map_err(|_| ProviderError::new(ErrorKind::CliFailed, "aws CLI timed out"))?
+    .map_err(|e| ProviderError::cli_missing("aws", super::error_chain(&e)))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        if err.to_lowercase().contains("sso") || err.to_lowercase().contains("expired") {
-            return Err(format!("AWS profile session expired — run `aws sso login --profile {profile}`"));
-        }
-        return Err(format!("aws export-credentials failed: {}", err.trim()));
+        return Err(aws_export_error(&profile, out.status.code(), &err));
     }
-    let doc: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("aws CLI output: {e}"))?;
+    let doc: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| ProviderError::parse("aws CLI output", e))?;
     Ok(Some(AwsCreds {
         access_key: doc.get("AccessKeyId").and_then(Value::as_str).unwrap_or_default().into(),
         secret_key: doc.get("SecretAccessKey").and_then(Value::as_str).unwrap_or_default().into(),
@@ -148,7 +157,7 @@ fn bedrock_spend(doc: &Value) -> f64 {
     spend
 }
 
-async fn fetch() -> Result<Snapshot, String> {
+async fn fetch() -> Result<Snapshot, ProviderError> {
     let Some(creds) = resolve_creds().await? else {
         return Ok(Snapshot::no_credentials(
             ID,
@@ -185,9 +194,29 @@ async fn fetch() -> Result<Snapshot, String> {
     for (k, v) in headers {
         req = req.header(k, v);
     }
-    let resp = req.send().await.map_err(|e| format!("cost explorer request: {e}"))?;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| ProviderError::network("cost explorer request", &e))?;
     let status = resp.status();
-    let doc: Value = resp.json().await.map_err(|e| format!("cost explorer parse: {e}"))?;
+    let retry_after = super::retry_after_secs(resp.headers(), chrono::Utc::now().timestamp_millis());
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| ProviderError::network_message("cost explorer", super::error_chain(&e)))?;
+    let doc: Value = match serde_json::from_str(&text) {
+        Ok(doc) => doc,
+        Err(e) => {
+            if status.is_success() {
+                return Err(ProviderError::parse("cost explorer", e));
+            }
+            return Err(ProviderError::http(
+                status.as_u16(),
+                format!("cost explorer: HTTP {status}"),
+                retry_after,
+            ));
+        }
+    };
     if status.as_u16() == 400
         && doc.get("__type").and_then(Value::as_str).is_some_and(|t| t.ends_with("DataUnavailableException"))
     {
@@ -200,7 +229,12 @@ async fn fetch() -> Result<Snapshot, String> {
     }
     if !status.is_success() {
         let t = doc.get("__type").and_then(Value::as_str).unwrap_or("");
-        return Err(format!("cost explorer: HTTP {status} {t}"));
+        let message = if t.is_empty() {
+            format!("cost explorer: HTTP {status}")
+        } else {
+            format!("cost explorer: HTTP {status} {t}")
+        };
+        return Err(ProviderError::http(status.as_u16(), message, retry_after));
     }
 
     let spend = bedrock_spend(&doc);
@@ -237,6 +271,21 @@ async fn fetch() -> Result<Snapshot, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aws_cli_failures_keep_exit_code_and_last_stderr_line() {
+        let expired = aws_export_error("work", Some(255), "SSO session has expired");
+        assert_eq!(expired.info.kind, ErrorKind::AuthExpired);
+        assert!(expired.message.contains("aws sso login --profile work"));
+
+        let failed = aws_export_error("work", Some(255), "noise\nAccessDenied: not authorized\n");
+        assert_eq!(failed.info.kind, ErrorKind::CliFailed);
+        assert_eq!(failed.info.exit_code, Some(255));
+        assert_eq!(
+            failed.info.detail.as_deref(),
+            Some("AccessDenied: not authorized")
+        );
+    }
 
     #[test]
     fn only_bedrock_groups_are_summed() {

@@ -219,6 +219,16 @@ fn status_code(status: &str) -> u16 {
     }
 }
 
+/// Structured error facts for the public API: the detail keeps the existing
+/// `<endpoint>` sanitizer so private relay origins never leave loopback/LAN.
+fn public_error_info(info: crate::providers::ErrorInfo) -> Value {
+    let mut value = serde_json::to_value(&info).unwrap_or_else(|_| json!({}));
+    if let Some(detail) = info.detail.as_deref() {
+        value["detail"] = Value::String(sanitize_text(detail));
+    }
+    value
+}
+
 pub(crate) fn provider_full_json(s: &Snapshot, fetched_at: &str, probe: Option<&SourceProbe>) -> Value {
     let mut value = json!({
         "providerId": s.id,
@@ -229,6 +239,7 @@ pub(crate) fn provider_full_json(s: &Snapshot, fetched_at: &str, probe: Option<&
         "stale": s.stale,
         "error": s.error.as_deref().map(sanitize_text),
         "warning": s.warning.as_deref().map(sanitize_text),
+        "errorInfo": s.effective_error_info().map(public_error_info),
         "lines": metric_lines(&s.metrics),
         "fetchedAt": fetched_at,
         "justResetAt": s.just_reset_at.map(iso8601),
@@ -974,6 +985,56 @@ mod tests {
         ] {
             assert!(!raw.contains(leak), "leaked {leak}: {raw}");
         }
+    }
+
+    #[test]
+    fn providers_payload_exposes_error_info_and_keeps_legacy_fields() {
+        let snap = Snapshot::error_with(
+            "deepseek",
+            "DeepSeek",
+            "balance endpoint: HTTP 401 Unauthorized for https://alice:hunter2@private.relay.example/v1?api_key=sk-abcdefgh12345678",
+            crate::providers::ErrorInfo::http(crate::providers::ErrorKind::AuthRejected, 401)
+                .with_detail("balance endpoint: HTTP 401 https://private.relay.example/v1?api_key=sk-abcdefgh12345678"),
+        );
+        let cfg = json!({});
+        let payload =
+            super::providers_payload_from(&[snap], 1_700_000_000_000, &cfg, "2026-07-26T00:00:00Z", None);
+        let card = &payload["providers"][0];
+        assert_eq!(card["status"], "error");
+        assert_eq!(card["statusCode"], 503);
+        assert_eq!(card["errorInfo"]["kind"], "auth_rejected");
+        assert_eq!(card["errorInfo"]["httpStatus"], 401);
+        let detail = card["errorInfo"]["detail"].as_str().unwrap();
+        assert!(detail.contains("<endpoint>"), "{detail}");
+        assert!(card["error"].as_str().unwrap().contains("<endpoint>"));
+        let raw = payload.to_string().to_ascii_lowercase();
+        for leak in [
+            "private.relay.example",
+            "alice",
+            "hunter2",
+            "sk-abcdefgh12345678",
+            "api_key",
+        ] {
+            assert!(!raw.contains(leak), "leaked {leak}: {raw}");
+        }
+
+        // Old cached snapshots without errorInfo are classified on the way out.
+        let legacy: Snapshot = serde_json::from_value(json!({
+            "id": "opencode",
+            "name": "OpenCode",
+            "plan": null,
+            "status": "error",
+            "error": "usage endpoint: HTTP 503 Service Unavailable",
+            "metrics": [],
+            "stale": false,
+            "warning": null
+        }))
+        .unwrap();
+        let payload =
+            super::providers_payload_from(&[legacy], 1_700_000_000_000, &cfg, "2026-07-26T00:00:00Z", None);
+        let card = &payload["providers"][0];
+        assert_eq!(card["errorInfo"]["kind"], "server_error");
+        assert_eq!(card["errorInfo"]["httpStatus"], 503);
     }
 
     #[test]

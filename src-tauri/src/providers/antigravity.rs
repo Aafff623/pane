@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{Metric, Snapshot};
+use super::{ErrorInfo, ErrorKind, Metric, Snapshot};
 
 const ID: &str = "antigravity";
 const NAME: &str = "Antigravity";
@@ -46,15 +46,17 @@ pub async fn snapshot() -> Snapshot {
 
     match try_cloud().await {
         CloudResult::Ok(snap) => snap,
-        CloudResult::AuthExpired => Snapshot::error(
+        CloudResult::AuthExpired => Snapshot::error_with(
             ID,
             NAME,
-            "Antigravity sign-in expired. Open Antigravity to refresh it.".into(),
+            "Antigravity sign-in expired. Open Antigravity to refresh it.",
+            ErrorInfo::new(ErrorKind::AuthExpired),
         ),
-        CloudResult::Unavailable => Snapshot::error(
+        CloudResult::Unavailable => Snapshot::error_with(
             ID,
             NAME,
-            "Antigravity usage is temporarily unavailable. Try again shortly.".into(),
+            "Antigravity usage is temporarily unavailable. Try again shortly.",
+            ErrorInfo::new(ErrorKind::ServerError),
         ),
         CloudResult::NoCredentials => {
             if installed() {
@@ -466,14 +468,20 @@ pub async fn snapshot_for_slot(
             token
         }
         Refresh::AuthFailed => {
-            return Snapshot::error(
+            return Snapshot::error_with(
                 card_id,
                 card_name,
-                "Google 授权已失效 — 在 Antigravity 重新登录后重新捕获该账号".into(),
+                "Google 授权已失效 — 在 Antigravity 重新登录后重新捕获该账号",
+                ErrorInfo::new(ErrorKind::AuthExpired),
             );
         }
         Refresh::Unavailable => {
-            return Snapshot::error(card_id, card_name, "usage request failed (network)".into());
+            return Snapshot::error_with(
+                card_id,
+                card_name,
+                "usage request failed (network)",
+                ErrorInfo::new(ErrorKind::Network),
+            );
         }
     };
     match cloud_snapshot(&access).await {
@@ -482,11 +490,17 @@ pub async fn snapshot_for_slot(
             snap.name = card_name.to_string();
             snap
         }
-        Ok(None) => Snapshot::error(card_id, card_name, "usage temporarily unavailable".into()),
-        Err(_) => Snapshot::error(
+        Ok(None) => Snapshot::error_with(
             card_id,
             card_name,
-            "Google 授权已失效 — 在 Antigravity 重新登录后重新捕获该账号".into(),
+            "usage temporarily unavailable",
+            ErrorInfo::new(ErrorKind::ServerError),
+        ),
+        Err(_) => Snapshot::error_with(
+            card_id,
+            card_name,
+            "Google 授权已失效 — 在 Antigravity 重新登录后重新捕获该账号",
+            ErrorInfo::new(ErrorKind::AuthExpired),
         ),
     }
 }

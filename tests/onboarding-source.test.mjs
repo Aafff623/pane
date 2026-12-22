@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { credentialFailure } from '../src/credentialPolicy.ts';
+import { credentialFailure, snapshotFailure } from '../src/credentialPolicy.ts';
 
 // Exercise the detection-step helpers against a fake probe report. The real
 // command is read-only; these assertions lock the evidence/status contract and
@@ -56,6 +56,7 @@ function makeContext(report, selection = new Set(), snapshots = []) {
     sourceProbeError: null,
     lastSnapshots: snapshots,
     credentialFailure,
+    snapshotFailure,
     config: { disabled: ['disabled-fam'] },
     providerFamily: (id) => id.split('@')[0],
     onboardingSelection: selection,

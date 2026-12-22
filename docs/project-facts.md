@@ -1325,6 +1325,20 @@ changes.
 - **/v1/limits** — `limits.rs` emits `openusage.limits.v1` with progress/usage/
   quota projections and errors; `/v1/usage` is byte-shape unchanged. Balance
   quotas are attached at the onenewapi/relaybalance/aihubmix parse points.
+  Error entries gained additive `kind`/`detail` (#136); `/v2/limits` errors
+  gained only `kind` so `code = status` stays frozen.
+- **Structured query diagnostics (#136, 2026-12-22)** — `Snapshot.error_info`
+  (`providers/error.rs`: `ErrorKind` + `httpStatus`/`exitCode`/
+  `retryAfterSecs`/`detail`, serde-defaulted for old caches) is built where
+  the error originates. `Snapshot::error`/`error_with` redact `error` and
+  `detail` through `text_scrub::redact_for_display` (URLs keep scheme/host/
+  path, userinfo/sensitive query values/tokens/e-mails/PEM replaced, single
+  line, ≤240 chars); the HTTP API still applies `sanitize_text` so private
+  relay origins become `<endpoint>` on `/v1/providers` `errorInfo.detail` and
+  `/v1/limits` `errors[].detail`. `snapshot_store` eviction and the 429 bench
+  read structured fields first and keep string matching for old caches.
+  Frontend `snapshotFailure` prefers `error_info.kind`, keeps the regex
+  fallback, and classifies HTTP 5xx as `server` (no longer `network`).
 - **Skill usage** — `skill_usage.rs` scans Claude transcripts for Skill
   tool_use only, dedupes (message id, request), sums the row's token buckets
   and `costUSD`, never stores args, caches 5 minutes and exposes

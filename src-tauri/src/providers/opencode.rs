@@ -3,7 +3,7 @@
 //! auth.json (`opencode-go` entry), a Go key pasted in Settings, or
 //! OPENCODE_GO_API_KEY.
 
-use super::{Metric, Snapshot};
+use super::{ErrorInfo, ErrorKind, Metric, ProviderError, Snapshot};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -144,7 +144,7 @@ fn with_db_copy<T>(f: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, Stri
 pub async fn snapshot() -> Snapshot {
     match fetch().await {
         Ok(s) => s,
-        Err(e) => Snapshot::error(ID, NAME, e),
+        Err(e) => Snapshot::error_from(ID, NAME, e),
     }
 }
 
@@ -154,11 +154,11 @@ pub async fn snapshot() -> Snapshot {
 pub async fn snapshot_with_key(key: &str) -> Snapshot {
     match fetch_official(key).await {
         Ok(metrics) => Snapshot::ok(ID, NAME, Some("Go".into()), metrics),
-        Err(e) => Snapshot::error(ID, NAME, e),
+        Err(e) => Snapshot::error_from(ID, NAME, e),
     }
 }
 
-async fn fetch() -> Result<Snapshot, String> {
+async fn fetch() -> Result<Snapshot, ProviderError> {
     // auth.json first (existing installs keep working untouched), then a
     // key pasted in Settings / OPENCODE_GO_API_KEY for people who never
     // installed the OpenCode editor.
@@ -187,23 +187,49 @@ async fn fetch() -> Result<Snapshot, String> {
             // A rejected/expired key is not an offline machine. Falling back
             // to local windows here invented a "Go — this PC only" plan for
             // a subscription the user did not have; surface the rejection.
-            if super::credential_rejected(&e) {
-                return Err(format!(
-                    "OpenCode Go key was rejected or has expired — create a new key in OpenCode Console, or remove the stored key in Settings ({e})"
-                ));
+            if matches!(
+                e.info.kind,
+                ErrorKind::AuthRejected | ErrorKind::AuthExpired | ErrorKind::PermissionDenied
+            ) || super::credential_rejected(&e.message)
+            {
+                let kind = if e.info.kind == ErrorKind::Unknown {
+                    ErrorKind::AuthRejected
+                } else {
+                    e.info.kind
+                };
+                let mut rejected = ProviderError::new(
+                    kind,
+                    format!(
+                        "OpenCode Go key was rejected or has expired — create a new key in OpenCode Console, or remove the stored key in Settings ({})",
+                        e.message
+                    ),
+                );
+                rejected.info.http_status = e.info.http_status;
+                rejected.info.retry_after_secs = e.info.retry_after_secs;
+                rejected.info.detail = e.info.detail.clone();
+                return Err(rejected);
             }
             // Log the TRANSITION into fallback, not every refresh — an
             // offline machine would otherwise print this once a minute
             // for the app's lifetime.
             if !FALLBACK_ACTIVE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("[pane] opencode: usage API failed ({e}) — using local windows");
+                eprintln!("[pane] opencode: usage API failed ({}) — using local windows", e.message);
             }
             // If the fallback ALSO fails (fresh device with no local
             // history), the card must carry both causes — surfacing only
             // "opencode.db not found" would send someone troubleshooting
             // an offline/revoked-key card after the wrong problem.
-            let mut snap = local_windows_snapshot()
-                .map_err(|db| format!("usage API failed ({e}); local fallback: {db}"))?;
+            let mut snap = local_windows_snapshot().map_err(|db| {
+                let mut combined = ProviderError::new(
+                    e.info.kind,
+                    format!("usage API failed ({}); local fallback: {db}", e.message),
+                );
+                combined.info = ErrorInfo {
+                    detail: combined.info.detail.clone(),
+                    ..e.info.clone()
+                };
+                combined
+            })?;
             snap.plan = Some("Go — local records only".into());
             Ok(snap)
         }
@@ -212,23 +238,33 @@ async fn fetch() -> Result<Snapshot, String> {
 
 /// GET /zen/go/v1/usage with the Go key. The response is served by
 /// OpenCode's console — the same numbers the Zen dashboard shows.
-async fn fetch_official(key: &str) -> Result<Vec<Metric>, String> {
+async fn fetch_official(key: &str) -> Result<Vec<Metric>, ProviderError> {
     let resp = super::http()
         .get(USAGE_URL)
         .bearer_auth(key)
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|e| format!("usage request: {e}"))?;
+        .map_err(|e| ProviderError::network("usage request", &e))?;
     if !resp.status().is_success() {
-        return Err(format!(
-            "usage endpoint: HTTP {}{}",
-            resp.status(),
-            super::retry_hint(&resp)
-        ));
+        let status = resp.status().as_u16();
+        let retry_after = super::retry_after_secs(
+            resp.headers(),
+            chrono::Utc::now().timestamp_millis(),
+        );
+        let message = match retry_after {
+            Some(secs) => format!("usage endpoint: HTTP {} retry_after_s={secs}", resp.status()),
+            None => format!("usage endpoint: HTTP {}", resp.status()),
+        };
+        return Err(ProviderError::http(status, message, retry_after));
     }
-    let doc: Value = resp.json().await.map_err(|e| format!("usage parse: {e}"))?;
-    parse_official(&doc).ok_or_else(|| "no recognizable usage windows in response".into())
+    let doc: Value = resp
+        .json()
+        .await
+        .map_err(|e| ProviderError::parse("usage", e))?;
+    parse_official(&doc).ok_or_else(|| {
+        ProviderError::new(ErrorKind::Parse, "no recognizable usage windows in response")
+    })
 }
 
 /// Live wire shape (verified against the deployed endpoint, which differs

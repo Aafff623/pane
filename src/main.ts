@@ -115,7 +115,7 @@ import {
 } from "./shortcutKernel";
 import { fontOnboardingMode, type FontOnboarding } from "./fontOnboarding";
 import { bindFontPicker, quoteFontFamily } from "./settings/fontPicker";
-import { credentialFailure, credentialFinality, accountFormReady, enabledAccountCount } from "./credentialPolicy";
+import { credentialFailure, credentialFinality, accountFormReady, enabledAccountCount, snapshotFailure, redactForDisplay, ERROR_KINDS, type ErrorInfo } from "./credentialPolicy";
 import { keyAvailabilityCounts, keyAvailabilityRows, keyAvailabilitySummary, overviewFoldCount } from "./keyAvailability";
 import { loadFontPacks, fontPackFamilies, mountFontPackManager } from "./fontPacks";
 import { applyGlass } from "./liquidGlass";
@@ -186,6 +186,9 @@ interface Snapshot {
   plan: string | null;
   status: string;
   error: string | null;
+  /// Structured failure facts from the backend (absent on old cached
+  /// snapshots; the UI then falls back to the legacy regex classifier).
+  error_info?: ErrorInfo | null;
   metrics: Metric[];
   stale: boolean;
   boot_cache?: boolean;
@@ -6559,12 +6562,130 @@ function extractOverviewQuota(s: Snapshot, poolMetrics?: Metric[]): OverviewQuot
   };
 }
 
+/// CLI commands that refresh a sign-in / produce the CLI-backed readings.
+/// Kept as plain maps so error copy can name the exact command.
+const LOGIN_COMMANDS: Record<string, string> = {
+  claude: "claude",
+  codex: "codex login",
+  grok: "grok",
+  copilot: "gh auth login",
+  cursor: "cursor",
+  devin: "devin",
+  opencode: "opencode auth login",
+  kimi: "kimi login",
+};
+const CLI_COMMANDS: Record<string, string> = {
+  bedrock: "aws",
+  amp: "amp",
+};
+
+function errorKindLabel(kind: string | null | undefined): string {
+  const key = kind && (ERROR_KINDS as readonly string[]).includes(kind) ? kind : "unknown";
+  return t(`errorKind.label.${key}`);
+}
+
+/// One executable sentence for a structured error kind, using the redacted
+/// detail and structured fields instead of the raw provider string.
+function errorKindMessage(
+  info: ErrorInfo | null | undefined,
+  family: string,
+  vars: Record<string, string | number>,
+): string {
+  const kind = info?.kind && (ERROR_KINDS as readonly string[]).includes(info.kind) ? info.kind : "unknown";
+  const provider = String(vars.name ?? providerDisplayName(family));
+  const detail = redactForDisplay(info?.detail ?? "");
+  switch (kind) {
+    case "auth_rejected":
+      return t("errorKind.message.auth_rejected", { provider });
+    case "auth_expired": {
+      const cmd = LOGIN_COMMANDS[family];
+      return cmd
+        ? t("errorKind.message.auth_expired", { provider, cmd })
+        : t("errorKind.message.auth_expiredNoCmd", { provider });
+    }
+    case "permission_denied":
+      return t("errorKind.message.permission_denied", { provider });
+    case "subscription_expired":
+      return t("errorKind.message.subscription_expired", { provider });
+    case "cli_missing": {
+      const cmd = CLI_COMMANDS[family] ?? provider;
+      return t("errorKind.message.cli_missing", { cmd });
+    }
+    case "cli_failed": {
+      const cmd = CLI_COMMANDS[family] ?? provider;
+      return t("errorKind.message.cli_failed", {
+        cmd,
+        exitCode: info?.exitCode ?? "?",
+        detail: detail || t("quotaState.none"),
+      });
+    }
+    case "network":
+      return detail
+        ? t("errorKind.message.network", { provider, detail })
+        : t("errorKind.message.networkNoDetail", { provider });
+    case "rate_limited": {
+      const secs = info?.retryAfterSecs;
+      return typeof secs === "number" && secs > 0
+        ? t("errorKind.message.rate_limited", {
+            provider,
+            retryAfter: t("errorKind.retryAfterValue", { n: secs }),
+          })
+        : t("errorKind.message.rate_limitedNoRetry", { provider });
+    }
+    case "server_error":
+      return typeof info?.httpStatus === "number"
+        ? t("errorKind.message.server_error", { provider, httpStatus: info.httpStatus })
+        : t("errorKind.message.server_errorNoStatus", { provider });
+    case "parse":
+      return detail
+        ? t("errorKind.message.parse", { provider, detail })
+        : t("errorKind.message.parseNoDetail", { provider });
+    case "empty":
+      return t("errorKind.message.empty", { provider });
+    case "unsupported":
+      return t("errorKind.message.unsupported", { provider });
+    default:
+      return detail
+        ? t("errorKind.message.unknown", { provider, detail })
+        : t("errorKind.message.unknownNoDetail", { provider });
+  }
+}
+
+/// Structured detail rows for the quota-state details panel: kind plus only
+/// the fields the backend actually reported.
+function structuredErrorRows(
+  info: ErrorInfo | null | undefined,
+  includeKind: boolean,
+): { labelKey: string; value: string }[] {
+  const rows: { labelKey: string; value: string }[] = [];
+  if (includeKind) rows.push({ labelKey: "quotaState.meta.kind", value: errorKindLabel(info?.kind) });
+  if (info) {
+    if (typeof info.httpStatus === "number") {
+      rows.push({ labelKey: "quotaState.meta.httpStatus", value: `HTTP ${info.httpStatus}` });
+    }
+    if (typeof info.exitCode === "number") {
+      rows.push({ labelKey: "quotaState.meta.exitCode", value: String(info.exitCode) });
+    }
+    if (typeof info.retryAfterSecs === "number") {
+      rows.push({
+        labelKey: "quotaState.meta.retryAfter",
+        value: t("errorKind.retryAfterValue", { n: info.retryAfterSecs }),
+      });
+    }
+  }
+  return rows;
+}
+
 function overviewFailureLabel(s: Snapshot): string {
   if (s.status === "no_credentials") return t("overview.needsCredentials");
   // A credential that is present but needs one more step is not a failure —
   // the card is telling the user what to do, so the tile must not contradict
   // it with "query failed" (issue #2 follow-up).
-  const failure = credentialFailure(s.error ?? "", s.status);
+  const info = s.status === "error" ? s.error_info ?? null : null;
+  if (s.status === "error" && info?.kind && info.kind !== "unknown") {
+    return errorKindLabel(info.kind);
+  }
+  const failure = snapshotFailure(s.error ?? "", s.status, info);
   if (s.status === "needs_setup" && failure !== "subscription") return t("overview.needsSetup");
   // One classifier for drawer and tile: an expired session, an expired
   // subscription and a network failure must never read as the same thing.
@@ -6575,6 +6696,8 @@ function overviewFailureLabel(s: Snapshot): string {
       return t(s.id === "xfyun" ? "quotaState.xfyunExpired" : "overview.failure.subscription"); // provider-specific: the Spark grant is a free quota rather than a paid subscription
     case "network":
       return t("overview.failure.network");
+    case "server":
+      return t("overview.failure.server");
     case "rateLimit":
       return t("overview.failure.rateLimit");
     case "permission":
@@ -10657,7 +10780,7 @@ function onboardingSourceStatus(probe: SourceProbe): string {
   if (snaps.some((snap) => snap.status === "ok")) return t("onboarding.sourceReady");
   const failed = snaps.find((snap) => snap.status === "error");
   if (probe.credentialState === "present" && failed) {
-    const kind = credentialFailure(failed.error ?? "", failed.status);
+    const kind = snapshotFailure(failed.error ?? "", failed.status, failed.error_info);
     if (kind === "credential") return t("onboarding.sourceRejected");
     if (kind === "subscription") return t("onboarding.sourceSubscription");
   }
@@ -12052,8 +12175,9 @@ function credentialLabelKey(family: string): string {
   return "customize.acctKeyLabel";
 }
 
-function failureText(message: string, status = "error"): string {
-  return `${t(`credential.error.${credentialFailure(message, status)}`)} · ${displayCardHint(message)}`;
+function failureText(message: string, status = "error", info?: ErrorInfo | null): string {
+  const detail = redactForDisplay(info?.detail ?? message);
+  return `${t(`credential.error.${snapshotFailure(message, status, info)}`)} · ${displayCardHint(detail)}`;
 }
 
 type RepairKind =
@@ -12063,6 +12187,7 @@ type RepairKind =
   | "permission"
   | "empty"
   | "network"
+  | "server"
   | "rateLimit"
   | "unsupported"
   | "unknown"
@@ -12071,7 +12196,7 @@ type RepairKind =
   | "unconfigured";
 
 function repairKind(snapshot: Snapshot, probe: SourceProbe | undefined): RepairKind {
-  const failure = credentialFailure(snapshot.error ?? "", snapshot.status);
+  const failure = snapshotFailure(snapshot.error ?? "", snapshot.status, snapshot.error_info);
   if (snapshot.status === "needs_setup") return failure === "subscription" ? "subscription" : "needs_setup";
   if (snapshot.status === "no_credentials") {
     if (isWebSessionFamily(providerFamily(snapshot.id))) {
@@ -12131,6 +12256,8 @@ function repairView(kind: RepairKind, family: string, hasLink: boolean, canSetup
     case "network":
     case "rateLimit":
       return { tone: "warn", dot: "yellow", statusKey: kind === "network" ? "quotaState.status.network" : "quotaState.status.rateLimit", titleKey: kind === "network" ? "quotaState.title.network" : "quotaState.title.rateLimit", descKey: kind === "network" ? "quotaState.desc.network" : "quotaState.desc.rateLimit", primaryKey: "quotaState.action.retry", primaryAction: "refresh", steps: ["quotaState.step.network.1", "quotaState.step.network.2", "quotaState.step.network.3"] };
+    case "server":
+      return { tone: "warn", dot: "yellow", statusKey: "quotaState.status.server", titleKey: "quotaState.title.server", descKey: "quotaState.desc.server", primaryKey: "quotaState.action.retry", primaryAction: "refresh", steps: ["quotaState.step.server.1", "quotaState.step.server.2", "quotaState.step.server.3"] };
     case "unsupported":
       return { tone: "neutral", dot: "gray", statusKey: "quotaState.status.unsupported", titleKey: "quotaState.title.unsupported", descKey: "quotaState.desc.unsupported", primaryKey: "quotaState.action.help", primaryAction: "help", steps: ["quotaState.step.unsupported.1", "quotaState.step.unsupported.2", "quotaState.step.unsupported.3"] };
     case "not_signed_in":
@@ -12175,15 +12302,27 @@ function repairPanelHtml(shown: Snapshot): string {
       ? t("quotaState.source.env", { name: probe.credentialSource.slice(4) })
       : probe.credentialSource === "local" ? t("quotaState.source.local") : t("quotaState.source.saved");
   const install = probe ? t(`quotaState.install.${probe.installState}`) : t("quotaState.install.unknown");
-  const raw = shown.error ? displayCardHint(shown.error) : t("quotaState.none");
+  const info = shown.status === "error" ? shown.error_info ?? null : null;
+  const structured = shown.status === "error" && info?.kind ? info : null;
+  const rawSource = info?.detail ?? shown.error;
+  const raw = rawSource ? redactForDisplay(displayCardHint(rawSource)) : t("quotaState.none");
+  const statusText = structured ? errorKindLabel(structured.kind) : t(view.statusKey);
+  const title = structured ? errorKindLabel(structured.kind) : t(view.titleKey, vars);
+  const desc = structured ? errorKindMessage(structured, family, vars) : t(view.descKey, vars);
+  const metaRows = [
+    { labelKey: "quotaState.meta.source", value: source },
+    { labelKey: "quotaState.meta.install", value: install },
+    ...structuredErrorRows(shown.status === "error" ? info : null, shown.status === "error"),
+    { labelKey: "quotaState.meta.provider", value: raw },
+  ];
   const open = quotaDetailsOpen.has(shown.id);
   return `<section class="quota-state quota-state--${view.tone}" data-quota-kind="${kind}">
     <div class="quota-state-top">
       <span class="quota-state-label">${escapeHtml(t("quotaState.label"))}</span>
-      <span class="quota-state-chip"><span class="acct-dot ${view.dot}" aria-hidden="true"></span>${escapeHtml(t(view.statusKey))}</span>
+      <span class="quota-state-chip"><span class="acct-dot ${view.dot}" aria-hidden="true"></span>${escapeHtml(statusText)}</span>
     </div>
-    <h4 class="quota-state-title">${escapeHtml(t(view.titleKey, vars))}</h4>
-    <p class="quota-state-desc">${escapeHtml(t(view.descKey, vars))}</p>
+    <h4 class="quota-state-title">${escapeHtml(title)}</h4>
+    <p class="quota-state-desc">${escapeHtml(desc)}</p>
     <div class="quota-state-actions">
       <button class="mini-btn primary quota-primary" type="button" ${action}>${escapeHtml(t(browserLogin ? (kind === "credential" ? "auth.relogin" : "quotaState.webLogin") : view.primaryKey))}</button>
       <button class="mini-btn quota-details-toggle" type="button" data-quota-details="${escapeHtml(shown.id)}" aria-expanded="${open}">${escapeHtml(t(open ? "quotaState.hideDetails" : "quotaState.details"))}</button>
@@ -12191,9 +12330,7 @@ function repairPanelHtml(shown: Snapshot): string {
     <div class="quota-state-details" data-quota-panel="${escapeHtml(shown.id)}"${open ? "" : " hidden"}>
       ${view.steps.length ? `<ol class="quota-state-steps">${view.steps.map((key) => `<li>${escapeHtml(t(key, vars))}</li>`).join("")}</ol>` : ""}
       <dl class="quota-state-meta">
-        <div><dt>${escapeHtml(t("quotaState.meta.source"))}</dt><dd>${escapeHtml(source)}</dd></div>
-        <div><dt>${escapeHtml(t("quotaState.meta.install"))}</dt><dd>${escapeHtml(install)}</dd></div>
-        <div><dt>${escapeHtml(t("quotaState.meta.provider"))}</dt><dd>${escapeHtml(raw)}</dd></div>
+        ${metaRows.map((row) => `<div><dt>${escapeHtml(t(row.labelKey))}</dt><dd>${escapeHtml(row.value)}</dd></div>`).join("")}
       </dl>
       <div class="quota-state-detail-actions">
         <button class="mini-btn" type="button" data-provider-help="${escapeHtml(family)}">${escapeHtml(t("quotaState.help"))}</button>
@@ -12746,7 +12883,7 @@ async function runAccountKeyTest(family: string): Promise<void> {
       show(t("customize.testOk", { n: r.metrics }), true);
       if (addBtn) addBtn.disabled = false;
     } else {
-      show(failureText(r.message, r.snapshot?.status), false);
+      show(failureText(r.message, r.snapshot?.status, r.snapshot?.error_info), false);
     }
   } catch (err) {
     if (!isCurrentTestGeneration("acct", family, generation)) return;

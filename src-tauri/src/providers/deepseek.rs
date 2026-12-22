@@ -1,4 +1,4 @@
-use super::{send_with_direct_fallback, stored_api_key, Metric, Snapshot};
+use super::{send_with_direct_fallback, stored_api_key, ErrorKind, Metric, ProviderError, Snapshot};
 use serde_json::Value;
 
 const ID: &str = "deepseek";
@@ -13,7 +13,7 @@ pub fn local_credential_hint() -> Option<String> {
 pub async fn snapshot() -> Snapshot {
     match fetch().await {
         Ok(s) => s,
-        Err(e) => Snapshot::error(ID, NAME, e),
+        Err(e) => Snapshot::error_from(ID, NAME, e),
     }
 }
 
@@ -27,11 +27,11 @@ pub async fn snapshot_with_key(key: &str) -> Snapshot {
 pub async fn snapshot_with_key_as(key: &str, card_id: &str, card_name: &str) -> Snapshot {
     match fetch_with_key(key, card_id, card_name).await {
         Ok(s) => s,
-        Err(e) => Snapshot::error(card_id, card_name, e),
+        Err(e) => Snapshot::error_from(card_id, card_name, e),
     }
 }
 
-async fn fetch() -> Result<Snapshot, String> {
+async fn fetch() -> Result<Snapshot, ProviderError> {
     let Some(key) = stored_api_key("deepseek", &["DEEPSEEK_API_KEY"]) else {
         return Ok(Snapshot::no_credentials(
             ID,
@@ -42,27 +42,25 @@ async fn fetch() -> Result<Snapshot, String> {
     fetch_with_key(&key, ID, NAME).await
 }
 
-async fn fetch_with_key(key: &str, card_id: &str, card_name: &str) -> Result<Snapshot, String> {
-    let resp = send_with_direct_fallback(|client| {
-        client.get("https://api.deepseek.com/user/balance").bearer_auth(key)
-    })
-    .await
-    .map_err(|e| format!("balance request: {e}"))?;
-    if resp.status().as_u16() == 401 {
-        return Err("key was rejected — paste a fresh key in Settings (gear icon)".into());
+fn status_failure(status: u16, retry_after: Option<u64>) -> Option<ProviderError> {
+    match status {
+        401 => Some(ProviderError::http(
+            401,
+            "key was rejected — paste a fresh key in Settings (gear icon)",
+            retry_after,
+        )),
+        s if !(200..300).contains(&s) => {
+            let message = match retry_after {
+                Some(seconds) => format!("balance endpoint: HTTP {s} retry_after_s={seconds}"),
+                None => format!("balance endpoint: HTTP {s}"),
+            };
+            Some(ProviderError::http(s, message, retry_after))
+        }
+        _ => None,
     }
-    if !resp.status().is_success() {
-        return Err(format!(
-            "balance endpoint: HTTP {}{}",
-            resp.status(),
-            super::retry_hint(&resp)
-        ));
-    }
-    let doc: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("balance parse: {e}"))?;
+}
 
+fn parse_balance(doc: &Value) -> Result<(Option<String>, Vec<Metric>), ProviderError> {
     // balance_infos rows carry stringified decimals per currency (CNY/USD).
     let mut metrics = Vec::new();
     for row in doc
@@ -87,7 +85,10 @@ async fn fetch_with_key(key: &str, card_id: &str, card_name: &str) -> Result<Sna
         ));
     }
     if metrics.is_empty() {
-        return Err("no balance info in response".into());
+        return Err(ProviderError::new(
+            ErrorKind::Empty,
+            "no balance info in response",
+        ));
     }
 
     let available = doc
@@ -102,6 +103,32 @@ async fn fetch_with_key(key: &str, card_id: &str, card_name: &str) -> Result<Sna
         }
         .to_string(),
     );
+    Ok((plan, metrics))
+}
+
+async fn fetch_with_key(
+    key: &str,
+    card_id: &str,
+    card_name: &str,
+) -> Result<Snapshot, ProviderError> {
+    let resp = send_with_direct_fallback(|client| {
+        client.get("https://api.deepseek.com/user/balance").bearer_auth(key)
+    })
+    .await
+    .map_err(|e| ProviderError::network_message("balance request", e))?;
+    let status = resp.status().as_u16();
+    let retry_after = super::retry_after_secs(
+        resp.headers(),
+        chrono::Utc::now().timestamp_millis(),
+    );
+    if let Some(error) = status_failure(status, retry_after) {
+        return Err(error);
+    }
+    let doc: Value = resp
+        .json()
+        .await
+        .map_err(|e| ProviderError::parse("balance", e))?;
+    let (plan, metrics) = parse_balance(&doc)?;
     Ok(Snapshot::ok(card_id, card_name, plan, metrics))
 }
 
@@ -113,11 +140,44 @@ fn snapshot_error_for_card(message: &str, card_id: &str, card_name: &str) -> Sna
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn named_error_keeps_account_identity() {
         let snap = snapshot_error_for_card("network", "deepseek@2", "DeepSeek — Work");
         assert_eq!(snap.id, "deepseek@2");
         assert_eq!(snap.name, "DeepSeek — Work");
+    }
+
+    #[test]
+    fn status_failures_map_401_403_429_and_5xx_to_structured_kinds() {
+        let rejected = status_failure(401, None).unwrap();
+        assert_eq!(rejected.info.kind, ErrorKind::AuthRejected);
+        assert_eq!(rejected.info.http_status, Some(401));
+        let forbidden = status_failure(403, None).unwrap();
+        assert_eq!(forbidden.info.kind, ErrorKind::PermissionDenied);
+        assert_eq!(forbidden.info.http_status, Some(403));
+        let limited = status_failure(429, Some(60)).unwrap();
+        assert_eq!(limited.info.kind, ErrorKind::RateLimited);
+        assert_eq!(limited.info.retry_after_secs, Some(60));
+        assert_eq!(
+            limited.info.detail.as_deref(),
+            Some("balance endpoint: HTTP 429")
+        );
+        let server = status_failure(500, None).unwrap();
+        assert_eq!(server.info.kind, ErrorKind::ServerError);
+        assert_eq!(server.info.http_status, Some(500));
+        assert!(status_failure(200, None).is_none());
+    }
+
+    #[test]
+    fn bad_json_and_empty_balance_are_parse_and_empty() {
+        let parse_error = serde_json::from_str::<Value>("<html>not json</html>").unwrap_err();
+        let err = ProviderError::parse("balance", parse_error);
+        assert_eq!(err.info.kind, ErrorKind::Parse);
+        let empty = parse_balance(&json!({"balance_infos": []}))
+            .err()
+            .expect("empty balance_infos must fail");
+        assert_eq!(empty.info.kind, ErrorKind::Empty);
     }
 }

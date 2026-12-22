@@ -188,7 +188,7 @@
     "adapterRef": "src-tauri/src/providers/opencode.rs",
     "adapterNeedle": "snapshot",
     "testRef": "src-tauri/src/providers/opencode.rs",
-    "contractHash": "c6b913e4086a8a82",
+    "contractHash": "983fff40b6a45915",
     "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
     "apiRef": "docs/provider-api-verification.md",
     "estimatePolicy": "none",

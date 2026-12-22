@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { credentialFailure, accountFormReady, enabledAccountCount } from '../src/credentialPolicy.ts';
+import { credentialFailure, snapshotFailure, accountFormReady, enabledAccountCount } from '../src/credentialPolicy.ts';
 import { providerCatalog } from '../src/providerCatalog.ts';
 import { MECHANISMS } from '../src/providerMechanisms.ts';
 import { RefreshState } from '../src/refreshState.ts';
@@ -58,7 +58,7 @@ test('subscription expiry is not flattened into sign-in or unknown', () => {
 test('diagnostic ids and session field names do not prove credential failure', () => {
   assert.equal(credentialFailure('unexpected response; request id 142903'), 'unknown');
   assert.equal(credentialFailure('cookie field absent from quota response'), 'unknown');
-  assert.equal(credentialFailure('HTTP 503: access token check failed'), 'network');
+  assert.equal(credentialFailure('HTTP 503: access token check failed'), 'server');
   assert.equal(credentialFailure('session expired'), 'credential');
 });
 
@@ -96,16 +96,26 @@ for (const healthy of [true, false]) {
 
 test('overview tiles show a distinct label per failure kind', () => {
   const code = actualFunctions(['overviewFailureLabel']);
-  const context = vm.createContext({ t: (key) => key, credentialFailure });
+  const context = vm.createContext({
+    t: (key) => key,
+    credentialFailure,
+    snapshotFailure,
+    errorKindLabel: (kind) => `errorKind.label.${kind}`,
+  });
   vm.runInContext(code, context);
   assert.equal(context.overviewFailureLabel({ status: 'error', error: 'session expired' }), 'overview.needsLogin');
   assert.equal(context.overviewFailureLabel({ status: 'error', error: 'subscription expired' }), 'overview.failure.subscription');
   assert.equal(context.overviewFailureLabel({ status: 'error', error: 'network timeout' }), 'overview.failure.network');
   assert.equal(context.overviewFailureLabel({ status: 'error', error: 'HTTP 429' }), 'overview.failure.rateLimit');
   assert.equal(context.overviewFailureLabel({ status: 'error', error: 'HTTP 403' }), 'overview.failure.permission');
+  assert.equal(context.overviewFailureLabel({ status: 'error', error: 'HTTP 503' }), 'overview.failure.server');
   assert.equal(context.overviewFailureLabel({ status: 'error', error: 'no quota data' }), 'overview.failure.empty');
   assert.equal(context.overviewFailureLabel({ status: 'no_credentials', error: null }), 'overview.needsCredentials');
   assert.equal(context.overviewFailureLabel({ status: 'needs_setup', error: 'anything' }), 'overview.needsSetup');
+  assert.equal(
+    context.overviewFailureLabel({ status: 'error', error: 'raw text', error_info: { kind: 'server_error' } }),
+    'errorKind.label.server_error',
+  );
 });
 
 test('repair views keep action, status and steps aligned with the failure kind', () => {
@@ -141,7 +151,7 @@ test('repair views keep action, status and steps aligned with the failure kind',
 
 test('repair kind understands installed, missing and failure states', () => {
   const code = actualFunctions(['repairKind']);
-  const context = vm.createContext({ credentialFailure, providerFamily: id => id, isWebSessionFamily: id => id === 'xfyun' });
+  const context = vm.createContext({ credentialFailure, snapshotFailure, providerFamily: id => id, isWebSessionFamily: id => id === 'xfyun' });
   vm.runInContext(code, context);
   assert.equal(context.repairKind({ status: 'needs_setup', error: '' }, undefined), 'needs_setup');
   assert.equal(context.repairKind({ id: 'xfyun', status: 'needs_setup', error: 'Spark free quota plan expired — check the iFlytek console for available plans.' }, undefined), 'subscription');
@@ -150,4 +160,5 @@ test('repair kind understands installed, missing and failure states', () => {
   assert.equal(context.repairKind({ status: 'no_credentials' }, { installState: 'missing' }), 'not_installed');
   assert.equal(context.repairKind({ status: 'error', error: 'Step Plan returned no quota data' }), 'empty');
   assert.equal(context.repairKind({ status: 'error', error: 'HTTP 401' }), 'credential');
+  assert.equal(context.repairKind({ status: 'error', error: 'HTTP 503' }), 'server');
 });
