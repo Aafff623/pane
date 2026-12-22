@@ -8739,7 +8739,7 @@ function managedAccountForCard(family: string, cardId: string, accounts: Account
 /// The bare `codex` row is the official CLI's own local login; the backend
 /// refuses to archive it (`account_archive` in lib.rs).
 function canArchiveAccount(cardId: string | undefined): cardId is string {
-  return !!cardId && cardId !== "codex";
+  return !!cardId && cardId !== "codex"; // provider-specific: bare codex is the official CLI login; backend account_archive refuses it
 }
 
 function archiveTargetFor(shownAccount: AccountEntry | undefined): AccountEntry | undefined {
