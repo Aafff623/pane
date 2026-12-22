@@ -51,8 +51,8 @@ function demoRouting(): RoutingRead {
   };
 }
 
-// The demo mirrors the author's real floating window: same enabled families,
-// groups (🥚鸡蛋 / 🐑羊毛), notes, account pool and regular density.
+// The demo mirrors the floating window layout with sanitized sample families,
+// groups, notes, account pool and regular density.
 const DISABLED = ['devin', 'openrouter', 'elevenlabs', 'ollama', 'codebuff', 'kilo', 'aihubmix', 'qwen', 'hermes', 'opencode', 'deepseek', 'claude', 'moonshot', 'grok', 'cursor', 'siliconflow', 'novita', 'relaybalance', 'clawsgo', 'stepfun', 'onenewapi', 'traecn'];
 const LAYOUT_ORDER = ['codex', 'opencode', 'copilot', 'minimax', 'zai', 'antigravity', 'deepseek', 'stepfun-plan', 'qodercn', 'doubao', 'clawsgo', 'shandianshuo', 'tavily', 'kimi', 'stepfun', 'commandcode@63592739d4022730c40f340504638dfd', 'bocha', 'firecrawl', 'brave', 'clinepass', 'clinepass@67ae0d8e0f651d5c85389d55b439010d', 'clinepass@061fa48ec8ce213347f645f9ba6e85b6', 'clinepass@37364f9058253ce13c44730f4761c3e0', 'clinepass@6dd83003c55ed8d3b87dbe698f82a6e6', 'clinepass@bf604e26e7d5a98163f51d4148e714e8', 'sensenova', 'apigoto', 'claude', 'traecn', 'onenewapi@BjhOUJrUH3GNZO0milB15Q', 'commandcode', 'cursor', 'grok', 'devin', 'openrouter', 'moonshot', 'elevenlabs', 'ollama', 'codebuff', 'kilo', 'aihubmix', 'onenewapi', 'qwen', 'hermes', 'siliconflow', 'novita', 'relaybalance', 'mcode', 'qoder'];
 const NOTES: Record<string, string> = {
@@ -60,11 +60,17 @@ const NOTES: Record<string, string> = {
   copilot: 'Copilot', doubao: 'Doubao', kimi: 'Kimi', minimax: 'MiniMax', qodercn: 'Qoder CN',
   'stepfun-plan': 'stepfun', zai: 'GLM',
 };
-const POOL_NOTES: Record<string, string> = {
-  'clinepass@67ae0d8e0f651d5c85389d55b439010d': 'ls', 'clinepass@061fa48ec8ce213347f645f9ba6e85b6': 'ls',
-  'clinepass@37364f9058253ce13c44730f4761c3e0': 'njf', 'clinepass@6dd83003c55ed8d3b87dbe698f82a6e6': 'lzl',
-  'clinepass@bf604e26e7d5a98163f51d4148e714e8': 'njf2',
-};
+const POOL_NOTES: Record<string, string> = locale === 'en'
+  ? {
+    'clinepass@67ae0d8e0f651d5c85389d55b439010d': 'Account 1', 'clinepass@061fa48ec8ce213347f645f9ba6e85b6': 'Account 2',
+    'clinepass@37364f9058253ce13c44730f4761c3e0': 'Account 3', 'clinepass@6dd83003c55ed8d3b87dbe698f82a6e6': 'Account 4',
+    'clinepass@bf604e26e7d5a98163f51d4148e714e8': 'Account 5',
+  }
+  : {
+    'clinepass@67ae0d8e0f651d5c85389d55b439010d': '账号一', 'clinepass@061fa48ec8ce213347f645f9ba6e85b6': '账号二',
+    'clinepass@37364f9058253ce13c44730f4761c3e0': '账号三', 'clinepass@6dd83003c55ed8d3b87dbe698f82a6e6': '账号四',
+    'clinepass@bf604e26e7d5a98163f51d4148e714e8': '账号五',
+  };
 const GROUPS: Record<string, string> = { antigravity: 'g6', codex: 'g6', commandcode: 'g6', kimi: 'g6', minimax: 'g6', zai: 'g6', copilot: 'g5', doubao: 'g5' };
 
 let config: Record<string, any> = {
@@ -75,7 +81,9 @@ let config: Record<string, any> = {
   categoryOverrides: {}, spendMetric: 'tokens', spendGrouping: 'model', meterMode: params.get('meter') === 'left' ? 'left' : 'used', showTrend: false,
   resetExact: false, timeFormat: 'auto', layout: {
     providerOrder: [...LAYOUT_ORDER],
-    groups: [{ id: 'g5', name: '🥚鸡蛋', collapsed: false }, { id: 'g6', name: '🐑羊毛', collapsed: false }],
+    groups: locale === 'en'
+      ? [{ id: 'g5', name: 'Primary', collapsed: false }, { id: 'g6', name: 'Work', collapsed: false }]
+      : [{ id: 'g5', name: '默认分组', collapsed: false }, { id: 'g6', name: '工作分组', collapsed: false }],
     providers: Object.fromEntries([...families, ...Object.keys(POOL_NOTES)].map(id => [id, {
       metricOrder: [], onDemand: [], hidden: [], starred: [], expanded: false,
       ...(NOTES[id] ? { note: NOTES[id] } : {}), ...(POOL_NOTES[id] ? { note: POOL_NOTES[id] } : {}), ...(GROUPS[id] ? { group: GROUPS[id] } : {}),
@@ -185,11 +193,17 @@ const snapshotDefs: Record<string, () => Record<string, unknown>> = {
 };
 
 const enabledIds = families.filter(id => !DISABLED.includes(id));
-const poolAccounts = [
-  ['clinepass@67ae0d8e0f651d5c85389d55b439010d', 'ls', 0], ['clinepass@061fa48ec8ce213347f645f9ba6e85b6', 'ls', 0],
-  ['clinepass@37364f9058253ce13c44730f4761c3e0', 'njf', 0], ['clinepass@6dd83003c55ed8d3b87dbe698f82a6e6', 'lzl', 0],
-  ['clinepass@bf604e26e7d5a98163f51d4148e714e8', 'njf2', 100],
-] as const;
+const poolAccounts = locale === 'en'
+  ? ([
+    ['clinepass@67ae0d8e0f651d5c85389d55b439010d', 'Account 1', 12], ['clinepass@061fa48ec8ce213347f645f9ba6e85b6', 'Account 2', 28],
+    ['clinepass@37364f9058253ce13c44730f4761c3e0', 'Account 3', 44], ['clinepass@6dd83003c55ed8d3b87dbe698f82a6e6', 'Account 4', 0],
+    ['clinepass@bf604e26e7d5a98163f51d4148e714e8', 'Account 5', 100],
+  ] as const)
+  : ([
+    ['clinepass@67ae0d8e0f651d5c85389d55b439010d', '账号一', 12], ['clinepass@061fa48ec8ce213347f645f9ba6e85b6', '账号二', 28],
+    ['clinepass@37364f9058253ce13c44730f4761c3e0', '账号三', 44], ['clinepass@6dd83003c55ed8d3b87dbe698f82a6e6', '账号四', 0],
+    ['clinepass@bf604e26e7d5a98163f51d4148e714e8', '账号五', 100],
+  ] as const);
 
 const snapshots = [
   // Only providers with sample data: a catalog entry without a snapshotDefs

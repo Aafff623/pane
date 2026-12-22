@@ -22,6 +22,7 @@
 .ctaBand{display:block !important;background:#f7f7f5 !important;color:#17191d !important;text-align:center;padding:112px 56px !important;border-top:1px solid #deded9}
 .ctaBand>div:first-child{max-width:760px;margin:0 auto}
 .ctaBand h2{font-size:clamp(3rem,5vw,4rem) !important;line-height:1;letter-spacing:-.03em;margin-top:12px}
+.ctaBand h2{color:#17191d !important}
 .ctaBand p:last-child{margin:16px auto 0;max-width:560px;color:#646761}
 .ctaBand>div:first-child>p:first-child{color:#72756f}
 .ctaActions{display:flex;justify-content:center;flex-wrap:wrap;gap:10px;margin-top:26px}

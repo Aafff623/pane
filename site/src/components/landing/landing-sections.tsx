@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { CSSProperties } from "react";
 
 import { ArrowUpRightIcon } from "@phosphor-icons/react/ssr";
 
@@ -39,12 +40,13 @@ const COPY = {
     featuresTitle: "Usage is not one number.",
     featuresBody: "Quotas, accounts, model spend and routing all change at different rhythms. Pane keeps them in one calm surface.",
     agentsEyebrow: "03 / Harness",
-    agentsTitle: "Built around your actual agents.",
+    agentsTitleMuted: "No new agent to learn.",
+    agentsTitle: "Built around the ones you use.",
     agentsBody: "See which Harnesses are active, which route they use and which account serves each request.",
-    updatesEyebrow: "07 / Updates",
-    updatesTitle: "A local tool that keeps moving.",
+    updatesEyebrow: "CHANGELOG",
+    updatesTitle: "Recently shipped.",
     ctaTitle: "See every quota before it disappears.",
-    ctaBody: "Install Pane, press Alt + 2 and keep your AI capacity in one quiet place.",
+    ctaBody: "Install Pane, press Alt + 2 — the default shortcut, customizable in Settings — and keep your AI capacity in one quiet place.",
   },
   zh: {
     sourcesEyebrow: "01 / 来源",
@@ -54,12 +56,13 @@ const COPY = {
     featuresTitle: "用量从来不是一个数字。",
     featuresBody: "额度、账号、模型花费和路由各自变化。Pane 把它们收进一个安静、可持续更新的界面。",
     agentsEyebrow: "03 / HARNESS",
-    agentsTitle: "围绕你真正使用的 Agent 构建。",
+    agentsTitleMuted: "无需更换工具。",
+    agentsTitle: "围绕你已经在用的 Agent 构建。",
     agentsBody: "看清哪些 Harness 正在工作、走哪条路由、由哪个账号承接请求。",
-    updatesEyebrow: "07 / 更新",
-    updatesTitle: "一个持续演进的本地工具。",
+    updatesEyebrow: "更新日志",
+    updatesTitle: "近期更新。",
     ctaTitle: "在额度消失前，先看见它。",
-    ctaBody: "安装 Pane，按 Alt + 2，把 AI 容量放进一个安静的地方。",
+    ctaBody: "安装 Pane，按 Alt + 2（默认快捷键，可在设置中自定义），把 AI 容量放进一个安静的地方。",
   },
 } as const;
 
@@ -69,23 +72,23 @@ const FEATURES = {
     { id: "spend", title: "Spend attribution", body: "Read local CLI logs and break usage down by model, provider, tokens and dollars." },
     { id: "accounts", title: "Account pools", body: "See every account behind a provider, which ones are healthy, and when capacity returns." },
     { id: "routing", title: "Routing activity", body: "Follow live Harness requests through models, routes and the account that served them." },
-    { id: "reference", title: "Honest estimates", body: "Keep measured readings, local estimates and third-party ModelDial references visibly separate." },
+    { id: "reference", title: "Local credential vault", body: "Manage provider API keys and local sign-ins in one encrypted store. Keys never leave your machine." },
   ],
   zh: [
     { id: "quota", title: "额度脉搏", body: "5 小时、每周和每月窗口，带重置时间、过期状态和逐 Key 明细。" },
     { id: "spend", title: "花费归因", body: "读取本地 CLI 日志，按模型、服务商、Token 和美元拆分使用量。" },
     { id: "accounts", title: "账号池", body: "看到服务商背后的每个账号、哪些可用，以及何时恢复容量。" },
     { id: "routing", title: "路由活动", body: "追踪 Harness 请求经过模型、路由和实际承接账号的过程。" },
-    { id: "reference", title: "诚实的估算", body: "实测读数、本地估算和 ModelDial 第三方参考始终清晰分开。" },
+    { id: "reference", title: "本地凭据与密钥库", body: "在同一份本地加密存储中管理各家密钥与登录态，凭据始终不出本机。" },
   ],
 } as const;
 
-const VISUALS: Record<string, string> = {
-  quota: "/img/pane-real/quota-overview.png",
-  spend: "/img/pane-real/spend-attribution.png",
-  accounts: "/img/pane-real/account-settings.png",
-  routing: "/img/pane-real/routing-status.png",
-  reference: "/img/pane-real/reference-settings.png",
+const VISUALS: Record<string, { src: string; width: number; height: number }> = {
+  quota: { src: "/img/pane-real/quota-overview.png", width: 1440, height: 840 },
+  spend: { src: "/img/pane-real/spend-attribution.png", width: 1440, height: 1280 },
+  accounts: { src: "/img/pane-real/account-settings.png", width: 1416, height: 858 },
+  routing: { src: "/img/pane-real/routing-status.png", width: 1440, height: 840 },
+  reference: { src: "/img/pane-real/reference-settings.png", width: 1950, height: 1140 },
 };
 
 export function ProviderMarquee({ lang }: { lang: Lang }) {
@@ -106,7 +109,7 @@ export function ProviderMarquee({ lang }: { lang: Lang }) {
           </ul>
         ))}
       </div>
-      <a className={styles.allSources} href="https://github.com/Aafff623/pane/blob/main/docs/providers.md" target="_blank" rel="noopener noreferrer">Browse all 80 sources <ArrowUpRightIcon size={14} /></a>
+      <a className={styles.allSources} href="https://github.com/Aafff623/pane/blob/main/docs/providers.md" target="_blank" rel="noopener noreferrer">{lang === "zh" ? "查看全部 80 个来源" : "Browse all 80 sources"} <ArrowUpRightIcon size={14} /></a>
     </section>
   );
 }
@@ -120,23 +123,69 @@ export function FeatureGrid({ lang }: { lang: Lang }) {
       <div className={styles.featureGrid}>
         {items.map((item, index) => {
           const image = VISUALS[item.id]!;
-          return <article key={item.id} className={`${styles.featureCard} ${index < 2 ? styles.featureLarge : ""}`}><div className={styles.visualWrap}><img src={image} alt={item.title} loading="lazy" /></div><div className={styles.featureCopy}><span>0{index + 1}</span><h3>{item.title}</h3><p>{item.body}</p></div></article>;
+          return (
+            <article key={item.id} className={`${styles.featureCard} ${index < 2 ? styles.featureLarge : ""}`}>
+              <div className={styles.visualWrap}>
+                <figure
+                  className={styles.appWindow}
+                  style={{ "--shot-ratio": `${image.width} / ${image.height}` } as CSSProperties}
+                >
+                  <img
+                    src={image.src}
+                    alt={`${item.title} — Pane`}
+                    width={image.width}
+                    height={image.height}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </figure>
+              </div>
+              <div className={styles.featureCopy}>
+                <span>0{index + 1}</span>
+                <h3>{item.title}</h3>
+                <p>{item.body}</p>
+              </div>
+            </article>
+          );
         })}
       </div>
     </section>
   );
 }
 
-const AGENTS = ["Claude Code", "Codex", "Cursor", "GitHub Copilot", "OpenCode", "Antigravity", "Qwen Code", "Kimi Code"] as const;
-const AGENT_LOGOS = ["claude", "codex", "cursor", "copilot", "opencode", "antigravity", "qwen", "kimi"] as const;
+const AGENTS = [
+  ["Claude Code", "claude", "#D97757"],
+  ["Codex", "codex", "#10A37F"],
+  ["Cursor", "cursor", "#111111"],
+  ["GitHub Copilot", "copilot", "#8957E5"],
+  ["OpenCode", "opencode", "#5A67D8"],
+  ["Antigravity", "antigravity", "#4285F4"],
+  ["Qwen Code", "qwen", "#615CED"],
+  ["Kimi Code", "kimi", "#027AFF"],
+] as const;
 
 export function HarnessGrid({ lang }: { lang: Lang }) {
   const copy = COPY[lang];
   return (
     <section id="harnesses" className={`${styles.harnessSection} ${refinements.marketing}`} aria-labelledby="harness-title">
-      <div className={styles.sectionHead}><p className={styles.eyebrow}>{copy.agentsEyebrow}</p><h2 id="harness-title">{copy.agentsTitle}</h2><p>{copy.agentsBody}</p></div>
+      <div className={styles.sectionHead}>
+        <p className={styles.eyebrow}>{copy.agentsEyebrow}</p>
+        <h2 id="harness-title">
+          <span className="block text-[#7c807c]">{copy.agentsTitleMuted}</span>
+          <span className="block text-[#17191d]">{copy.agentsTitle}</span>
+        </h2>
+        <p>{copy.agentsBody}</p>
+      </div>
       <ul className={`${styles.harnessGrid} ${refinements.harnessGrid}`}>
-        {AGENTS.map((name, index) => <li key={name}><img src={`/logos/providers/${AGENT_LOGOS[index]}.svg`} alt="" width={24} height={24} /><span>{name}</span><small>{index < 4 ? "route aware" : "supported"}</small></li>)}
+        {AGENTS.map(([name, slug, color], index) => (
+          <li key={name} style={{ "--agent-color": color } as CSSProperties}>
+            <span className={styles.agentMark}>
+              <img src={`/logos/providers/${slug}.svg`} alt="" width={24} height={24} />
+            </span>
+            <span>{name}</span>
+            <small>{index < 4 ? "route aware" : "supported"}</small>
+          </li>
+        ))}
       </ul>
     </section>
   );
@@ -144,16 +193,16 @@ export function HarnessGrid({ lang }: { lang: Lang }) {
 
 const UPDATES = {
   en: [
+    ["0.13.8", "Dec 21", "LAN read-only quota sharing, provider evidence audit, opt-in WSL spend and share cards."],
     ["0.13.7", "Dec 7", "Routing view, OpenDesign key binding and Firecrawl key detail."],
     ["0.13.6", "Dec 5", "ModelDial references and remaining-token estimates across more subscriptions."],
     ["0.13.5", "Dec 4", "Palettes, spend overview, update progress and enterprise allowance."],
-    ["0.13.4", "Dec 4", "Custom wallpapers, OpenDesign accounts and a cleaner settings surface."],
   ],
   zh: [
+    ["0.13.8", "12 月 21 日", "局域网只读额度共享、Provider 真实性审计、WSL 默认关闭与分享卡。"],
     ["0.13.7", "12 月 7 日", "路由可视化、OpenDesign Key 关联和 Firecrawl 逐 Key 明细。"],
     ["0.13.6", "12 月 5 日", "ModelDial 参考与更多订阅的剩余 Token 估算。"],
     ["0.13.5", "12 月 4 日", "配色、用量总览、更新进度和企业额度。"],
-    ["0.13.4", "12 月 4 日", "自定义壁纸、OpenDesign 多账号和更干净的设置界面。"],
   ],
 } as const;
 

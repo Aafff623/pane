@@ -274,7 +274,7 @@
   }
   .section-title {
     font-family: var(--font-display);
-    font-weight: 700;
+    font-weight: var(--display-weight);
     font-size: clamp(2rem, 3.6vw, 3.1rem);
     line-height: 1.08;
     letter-spacing: -0.035em;

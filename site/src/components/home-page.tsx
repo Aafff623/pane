@@ -1,8 +1,8 @@
 import { DownloadSection } from "@/components/blocks/download";
 import { FAQ } from "@/components/blocks/faq";
 import { LocalFirst } from "@/components/blocks/local-first";
+import { HeroShowcase } from "@/components/landing/hero-showcase";
 import { LandingContainer, LandingEyebrow, LandingSection } from "@/components/landing/landing-primitives";
-import { LiveQuotaDemo } from "@/components/landing/live-quota-demo";
 import { CtaBand, FeatureGrid, HarnessGrid, ProviderMarquee, UpdatesSection } from "@/components/landing/landing-sections";
 import { messages, type Lang } from "@/components/i18n";
 import { PaneDemoFrame } from "@/components/pane-demo-frame";
@@ -14,22 +14,25 @@ export function HomePage({ lang }: { lang: Lang }) {
   const demoHref = lang === "zh" ? "/zh/demo/" : "/demo/";
   return (
     <>
-      <section className="bg-[#f7f7f5] pb-16 pt-10 sm:pt-14 lg:pb-24 lg:pt-16">
+      <section id="product" className="bg-[#f7f7f5] pb-16 pt-12 sm:pt-16 lg:pb-24 lg:pt-20">
         <LandingContainer>
-          <LandingEyebrow>{copy.hero.meta}</LandingEyebrow>
-          <h1 className="mt-4 max-w-[820px] font-display text-[clamp(2.25rem,3.2vw,2.5rem)] font-normal leading-[1.05] tracking-[-.03em] text-[#17191d]">
-            {copy.hero.lead}{lang === "zh" ? "" : " "}<span className="text-[#69706c]">{copy.hero.finish}</span>
-          </h1>
-          <div className="mt-5 flex max-w-[900px] flex-wrap items-end justify-between gap-7">
-            <p className="max-w-[560px] text-[16px] leading-7 text-[#646761]">{copy.hero.description}</p>
-            <div className="flex flex-wrap gap-2.5">
-              <SmartDownload label={copy.hero.primary} macLabel={copy.hero.macPrimary} className="rounded-full bg-[#17191d] px-5 py-3 text-sm font-normal text-white transition-colors hover:bg-[#353734]" />
-              <Link href={demoHref} className="rounded-full border border-[#c9cac4] px-5 py-3 text-sm font-normal text-[#17191d] transition-colors hover:bg-white">
+          <div className="mx-auto max-w-[760px] text-center">
+            <LandingEyebrow>{copy.hero.meta}</LandingEyebrow>
+            <h1 className="mt-5 font-display text-[clamp(2.35rem,4.4vw,3.5rem)] font-normal leading-[1.08] tracking-[-.035em] text-[#17191d]">
+              <span className="inline-block whitespace-nowrap">{copy.hero.lead}</span>{lang === "zh" ? "" : " "}<span className="inline-block whitespace-nowrap text-[#69706c]">{copy.hero.finish}</span>
+            </h1>
+            <p className="mx-auto mt-5 max-w-[560px] text-[16px] leading-7 text-[#646761]">{copy.hero.description}</p>
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+              <SmartDownload label={copy.hero.primary} macLabel={copy.hero.macPrimary} className="rounded-full bg-[#17191d] px-6 py-3 text-sm font-normal text-white transition-colors hover:bg-[#353734]" />
+              <Link href={demoHref} className="rounded-full border border-[#d2d2cc] bg-white px-6 py-3 text-sm font-normal text-[#17191d] transition-colors hover:border-[#a9aba4]">
                 {copy.hero.secondary}
               </Link>
             </div>
+            <p className="mt-3 font-mono text-[11px] tracking-[0.02em] text-[#7c807c]">
+              {lang === "zh" ? "Windows 正式版 · macOS Beta · MIT 开源" : "Windows release · macOS Beta · MIT licensed"}
+            </p>
           </div>
-          <div className="mt-10"><LiveQuotaDemo lang={lang} /></div>
+          <HeroShowcase lang={lang} />
         </LandingContainer>
       </section>
       <ProviderMarquee lang={lang} />

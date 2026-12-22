@@ -6,7 +6,7 @@
   "main": "worker.js",
   "compatibility_date": "2026-10-01",
   // Windows distribution hold. Set to "0" and redeploy to roll back.
-  "vars": { "WINDOWS_HOLD": "1" },
+  "vars": { "WINDOWS_HOLD": "0" },
   "assets": {
     "directory": "./out",
     "binding": "ASSETS",

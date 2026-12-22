@@ -1,4 +1,6 @@
 .footer {
+  position: relative;
+  overflow: hidden;
   border-top: 1px solid var(--border);
   padding: 64px 0 28px;
   background: var(--background);
@@ -12,6 +14,14 @@
 
 .brandCol {
   max-width: 320px;
+  padding: 14px;
+  margin: -14px;
+  border-radius: 12px;
+  transition: background-color 0.22s ease;
+}
+
+.brandCol:hover {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
 }
 
 .brand {
@@ -46,6 +56,17 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 24px;
+}
+
+.cols > div {
+  padding: 14px;
+  margin: -14px;
+  border-radius: 12px;
+  transition: background-color 0.22s ease;
+}
+
+.cols > div:hover {
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
 }
 
 .colTitle {
@@ -97,6 +118,54 @@
 .bottom p:last-child {
   font-family: var(--font-mono);
   white-space: nowrap;
+}
+
+.burst {
+  position: absolute;
+  z-index: 2;
+  display: block;
+  width: 4px;
+  height: 4px;
+  pointer-events: none;
+}
+
+.burst i {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 4px;
+  height: 4px;
+  background: var(--signal);
+  animation: footerPixel 0.64s cubic-bezier(0.2, 0.72, 0.2, 1) forwards;
+}
+
+.burst i:nth-child(1) { --dx: -18px; --dy: -14px; }
+.burst i:nth-child(2) { --dx: 14px; --dy: -19px; }
+.burst i:nth-child(3) { --dx: 22px; --dy: 5px; }
+.burst i:nth-child(4) { --dx: 7px; --dy: 18px; }
+.burst i:nth-child(5) { --dx: -15px; --dy: 13px; }
+.burst i:nth-child(6) { --dx: -3px; --dy: -23px; }
+
+@keyframes footerPixel {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--dx), var(--dy)) scale(0.35);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brandCol,
+  .cols > div {
+    transition: none;
+  }
+
+  .burst {
+    display: none;
+  }
 }
 
 @media (min-width: 860px) {

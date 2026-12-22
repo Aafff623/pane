@@ -1,1 +1,80 @@
-.interaction{position:relative;display:flex;align-items:center;gap:14px;padding:26px 0 0;border-top:1px solid var(--border);overflow:hidden}.mark{position:relative;display:grid;place-items:center;width:42px;height:42px;border:1px solid var(--border);border-radius:50%;background:var(--card);color:var(--foreground);cursor:pointer;transition:background .2s,color .2s,transform .2s}.mark:hover{background:var(--foreground);color:var(--card);transform:scale(1.04)}.letter{font-family:var(--font-sans);font-size:21px;line-height:1;font-weight:400}.blade{position:absolute;width:29px;height:5px;border-radius:99px;background:currentColor;transform:rotate(42deg);opacity:.85;transition:transform .7s cubic-bezier(.22,1,.36,1)}.spinning .blade{transform:rotate(402deg)}.turns{color:var(--muted-foreground);font:12px ui-monospace,SFMono-Regular,Consolas,monospace}.interaction:hover .turns{color:var(--foreground)}.particles{display:flex;gap:5px;margin-left:auto;opacity:.25;transition:opacity .2s}.interaction:hover .particles{opacity:1}.particles i{display:block;width:4px;height:4px;background:var(--signal);transform:translateY(0);transition:transform .35s ease}.interaction:hover .particles i:nth-child(1){transform:translateY(-8px)}.interaction:hover .particles i:nth-child(2){transform:translateY(5px)}.interaction:hover .particles i:nth-child(3){transform:translateY(-4px)}.interaction:hover .particles i:nth-child(4){transform:translateY(8px)}.interaction:hover .particles i:nth-child(5){transform:translateY(-6px)}@media(prefers-reduced-motion:reduce){.mark,.blade,.particles i{transition:none}.spinning .blade{transform:rotate(42deg)}}
+.stage {
+  position: relative;
+  width: 100%;
+  margin-top: 28px;
+  overflow: hidden;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+.hideCursor {
+  cursor: none;
+}
+
+.canvas {
+  display: block;
+  width: 100%;
+}
+
+.counter {
+  position: absolute;
+  top: 8px;
+  right: 0;
+  z-index: 2;
+  margin: 0;
+  color: #7c807c;
+  font-family: var(--font-sans), Inter, sans-serif;
+  font-size: 12px;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.28s ease, transform 0.28s ease;
+  pointer-events: none;
+}
+
+.counterVisible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.blowerCursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  width: 56px;
+  height: 30px;
+  pointer-events: none;
+  opacity: 0;
+  transform-origin: center;
+  transition: opacity 0.16s ease;
+  will-change: transform, opacity;
+}
+
+.blowerVisible {
+  opacity: 1;
+}
+
+.blowerActive svg {
+  filter: drop-shadow(0 2px 6px rgb(0 0 0 / 0.18));
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .blowerCursor {
+    display: none;
+  }
+
+  .counter {
+    opacity: 0.75;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .counter,
+  .blowerCursor {
+    transition: none;
+  }
+}
