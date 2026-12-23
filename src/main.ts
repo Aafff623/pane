@@ -7646,6 +7646,111 @@ function maybePromptUpdate(version: string, manual = false): void {
 }
 
 // ---------------------------------------------------------------------------
+// DEV-only update card preview. Never reachable in production builds: every
+// entry point is guarded by import.meta.env.DEV (replaced with false at build
+// time). Triggers:
+//   - URL: ?update-preview=1 (default sample), long, empty
+//   - localStorage "pane.update.preview" = {"version":"0.13.9","notes":"..."}
+//   - shortcut: Ctrl+Alt+Shift+U cycles default → long → empty
+// The fixture feeds the real update state and opens the real card/sync path.
+// ---------------------------------------------------------------------------
+const UPDATE_PREVIEW_STORAGE = "pane.update.preview";
+const UPDATE_PREVIEW_ORDER = ["default", "long", "empty"] as const;
+type UpdatePreviewPreset = (typeof UPDATE_PREVIEW_ORDER)[number];
+let updatePreviewCursor = 0;
+
+function updatePreviewFixture(preset: UpdatePreviewPreset): { version: string; notes: string } {
+  const version = "0.13.9";
+  if (preset === "empty") return { version, notes: "" };
+  const bullets = [
+    "- **单卡片更新提示**：打开更新入口即可查看本次更新、下载入口和发布说明。",
+    "- **跳过此版本**：跳过之后不再自动提醒同一个版本，手动入口仍然可用。",
+    "- **更新说明离线降级**：没有附带说明时只保留版本号、下载按钮和备用链接。",
+    "- 下载进度、校验和安装状态都在卡片内实时显示。",
+    "- 更新失败时保留原始原因，可以直接重试。",
+    "- 底部链接在窄浮窗里自动换行，不再挤压按钮。",
+    "- 弹窗打开时只在说明框内部滚动，卡片不越界。",
+    "- 修复长更新说明撑开卡片导致底部按钮越界的问题。",
+    "- 修复暗色主题下图标边缘对比度不足的问题。",
+  ];
+  if (preset === "long") {
+    for (let i = 1; i <= 24; i += 1) {
+      bullets.push(`- **示例条目 ${i}**：用于检查长更新说明只在框内滚动，卡片和底部按钮不被撑出视口。`);
+    }
+  }
+  const notes = `# Pane v${version} — 更新提示预览
+
+| 系统 \\ 架构 | x86_64 |
+| --- | --- |
+| Windows | exe |
+
+## 新增
+${bullets.slice(0, 3).join("\n")}
+
+## 变更
+${bullets.slice(3).join("\n")}
+`;
+  return { version, notes };
+}
+
+function devUpdatePreviewFromQuery(search: string): { version: string; notes: string } | null {
+  if (!import.meta.env.DEV) return null;
+  const preset = new URLSearchParams(search).get("update-preview");
+  if (preset === null) return null;
+  return updatePreviewFixture(preset === "long" || preset === "empty" ? preset : "default");
+}
+
+function devUpdatePreviewFromStorage(): { version: string; notes: string } | null {
+  if (!import.meta.env.DEV) return null;
+  try {
+    const raw = localStorage.getItem(UPDATE_PREVIEW_STORAGE);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const { version, notes } = parsed as { version?: unknown; notes?: unknown };
+    if (typeof version !== "string" || !version.trim()) return null;
+    return {
+      version: version.trim().replace(/^v/i, ""),
+      notes: typeof notes === "string" ? notes : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function openDevUpdatePreview(preview: { version: string; notes: string }): void {
+  if (!import.meta.env.DEV) return;
+  dismissUpdateDialog?.();
+  updateVersion = preview.version;
+  updateNotes = preview.notes.trim() || null;
+  updateNotesFor = preview.version;
+  updateNotesLoading = null;
+  syncPanelNavBadge();
+  aboutUpdateSync?.();
+  renderBuildInfo();
+  requestRender();
+  maybePromptUpdate(preview.version, true);
+}
+
+function startDevUpdatePreview(): void {
+  if (!import.meta.env.DEV) return;
+  const bootPreview = devUpdatePreviewFromQuery(location.search) ?? devUpdatePreviewFromStorage();
+  if (bootPreview) window.setTimeout(() => openDevUpdatePreview(bootPreview), 160);
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (!event.ctrlKey || !event.altKey || !event.shiftKey || event.code !== "KeyU") return;
+      event.preventDefault();
+      event.stopPropagation();
+      const preset = UPDATE_PREVIEW_ORDER[updatePreviewCursor % UPDATE_PREVIEW_ORDER.length];
+      updatePreviewCursor += 1;
+      openDevUpdatePreview(devUpdatePreviewFromStorage() ?? updatePreviewFixture(preset));
+    },
+    true,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Share cards — the live card element rasterized to PNG on the clipboard
 // ---------------------------------------------------------------------------
 
@@ -24449,6 +24554,7 @@ window.addEventListener("DOMContentLoaded", () => {
     buildText = `v${v} · build ${__BUILD_STAMP__}`;
     renderBuildInfo();
     void checkForUpdate();
+    if (import.meta.env.DEV) startDevUpdatePreview();
   });
   document.querySelector("#refresh")!.addEventListener("click", () => void refresh(true, false, true));
 

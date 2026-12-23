@@ -7857,8 +7857,8 @@ body.party .trail-tick.active {
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(calc(100vw - 24px), 500px);
-  max-height: calc(100vh - 24px);
+  width: min(100%, 500px);
+  max-height: 100%;
   box-sizing: border-box;
   padding: 16px 18px 14px;
   background: var(--card);
@@ -7963,7 +7963,11 @@ body.party .trail-tick.active {
 .update-notes-box {
   flex: none;
   box-sizing: border-box;
-  max-height: clamp(110px, 38vh, 280px);
+  max-height: clamp(
+    calc(110px / var(--ui-scale, 1)),
+    calc(38vh / var(--ui-scale, 1)),
+    calc(280px / var(--ui-scale, 1))
+  );
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 12px 14px;
@@ -8128,14 +8132,6 @@ body.party .trail-tick.active {
   margin: 0 5px;
   color: var(--border);
   user-select: none;
-}
-@media (max-width: 340px) {
-  .update-link-sep {
-    display: none;
-  }
-  .update-links {
-    column-gap: 10px;
-  }
 }
 
 /* ---------------------------------------------------------------------------
