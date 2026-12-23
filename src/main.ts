@@ -1464,11 +1464,16 @@ function readModelDialQuota(force = false): Promise<ModelDialQuotaReference | nu
 
 async function refreshModelDialQuota(force = false): Promise<void> {
   if (!force && Date.now() < nextModelDialRead) return;
-  const hasExplicitReference = lastSnapshots.some((snapshot) => {
+  // Load the third-party reference whenever a ModelDial-capable card exists:
+  // exact plan auto-matching (OpenDesign Go, StepFun Plus…) needs the catalog
+  // even before the user has saved any explicit binding.
+  const needsReference = lastSnapshots.some((snapshot) => {
+    if (snapshot.status !== "ok") return false;
     const references = providerLayout(snapshot.id).modelDialReferences;
-    return snapshot.status === "ok" && Boolean(references && Object.keys(references.windows ?? {}).length);
+    if (references && Object.keys(references.windows ?? {}).length) return true;
+    return supportsModelDial(providerFamily(snapshot.id));
   });
-  if (!hasExplicitReference) return;
+  if (!needsReference) return;
   await readModelDialQuota(force);
 }
 let lastRtkSavings: RtkSavings | null = null;
@@ -2880,10 +2885,13 @@ function renderMetric(m: Metric, providerId?: string, plan?: string | null): str
     // left. The full foot text rides on the title for hover.
     const detailText = m.detail ? displayMetricDetail(m.detail) : "";
     const windowEstimate = windowTokenEstimate(m, providerId, plan);
+    // The reference estimate is a separate claim from the vendor's own
+    // credits, so it gets its own unclipped line instead of sharing the
+    // ellipsized foot with the raw reading.
     const estimateHtml = windowEstimate
-      ? `<span class="window-estimate" title="${escapeHtml(windowEstimate.tip)}">${escapeHtml(windowEstimate.text)}</span>`
+      ? `<div class="metric-estimate"><span class="window-estimate" title="${escapeHtml(windowEstimate.tip)}">${escapeHtml(windowEstimate.text)}</span></div>`
       : "";
-    const detailHtml = [resetHtml, detailText ? escapeHtml(detailText) : "", estimateHtml]
+    const detailHtml = [resetHtml, detailText ? escapeHtml(detailText) : ""]
       .filter(Boolean)
       .join(" · ");
     const footTitle = [resetPlain, detailText, windowEstimate?.text].filter(Boolean).join(" · ");
@@ -2943,6 +2951,7 @@ function renderMetric(m: Metric, providerId?: string, plan?: string | null): str
           <span class="left-val clickable" data-flip="usage" title="${escapeHtml(headlineAlt)}">${headline}</span>
           <span class="detail" title="${escapeHtml(footTitle)}">${detailHtml}</span>
         </div>
+        ${estimateHtml}
       </div>`;
   }
   // Action row (reset credits): exact expiry, plus a Use button only when

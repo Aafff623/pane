@@ -314,3 +314,82 @@ test("ModelDial families never render a credits meter trend where a token refere
   const qoder = context.trendSourceFor("qodercn");
   assert.equal(qoder.unit, "credits", "real credit-only cards keep their own ledger");
 });
+
+test("ModelDial reference loads without any explicit binding when a supported card exists", async () => {
+  const main = ts.createSourceFile("main.ts", readFileSync(new URL("../src/main.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+  const source = main.statements
+    .filter((node) => ts.isFunctionDeclaration(node) && node.name?.text === "refreshModelDialQuota")
+    .map((node) => node.getText(main)).join("\n");
+  const run = async (lastSnapshots, providerLayout = () => ({})) => {
+    const calls = [];
+    const context = vm.createContext({
+      Date,
+      nextModelDialRead: 0,
+      lastSnapshots,
+      providerLayout,
+      providerFamily: (id) => id.split("@")[0],
+      supportsModelDial,
+      readModelDialQuota: async (force) => { calls.push(force); return null; },
+    });
+    vm.runInContext(ts.transpile(source), context);
+    await context.refreshModelDialQuota();
+    return calls;
+  };
+  assert.deepEqual(await run([{ id: "opendesign", status: "ok" }]), [false]);
+  assert.deepEqual(await run([{ id: "opendesign@acct", status: "ok" }]), [false]);
+  assert.deepEqual(await run([{ id: "stepfun-plan", status: "ok" }]), [false]);
+  assert.deepEqual(await run([{ id: "openrouter", status: "ok" }]), []);
+  assert.deepEqual(await run([{ id: "opendesign", status: "error" }]), []);
+  assert.deepEqual(
+    await run([{ id: "openrouter", status: "ok" }], () => ({ modelDialReferences: { windows: { "weekly|Weekly": "Plus" } } })),
+    [false],
+    "an explicit binding still triggers a reference load",
+  );
+});
+
+test("empty bindings still load the bundled reference and estimate OpenDesign weekly tokens", async () => {
+  const bundled = JSON.parse(readFileSync(new URL("../src-tauri/src/modeldial_reference.json", import.meta.url), "utf8"));
+  const main = ts.createSourceFile("main.ts", readFileSync(new URL("../src/main.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+  const functions = main.statements
+    .filter((node) => ts.isFunctionDeclaration(node) && ["refreshModelDialQuota", "windowTokenEstimate", "fmtTokens", "fmtMoney"].includes(node.name?.text))
+    .map((node) => node.getText(main)).join("\n");
+  const context = vm.createContext({
+    Date,
+    nextModelDialRead: 0,
+    modelDialQuota: null,
+    modelDialStats: undefined,
+    pendingModelDialRead: undefined,
+    modelDialReferenceFresh: (value, now = Date.parse("2026-12-23T00:00:00Z")) => modelDialReferenceFresh(value, now),
+    modelDialAutoPlan,
+    modelDialRemaining,
+    quotaRange,
+    isModelDialQuotaMetric,
+    modelDialWindowId,
+    supportsModelDial,
+    providerFamily: (id) => id.split("@")[0],
+    providerLayout: () => ({}),
+    lastSnapshots: [{ id: "opendesign", status: "ok", plan: "Go" }],
+    lastSpend: [],
+    readModelDialQuota: async () => {
+      if (!modelDialReferenceFresh(bundled, Date.parse("2026-12-23T00:00:00Z"))) return null;
+      context.modelDialQuota = bundled;
+      return bundled;
+    },
+    requestRender: () => {},
+    t: (key, vars) => `${key} ${vars ? Object.values(vars).join(" ") : ""}`.trim(),
+  });
+  vm.runInContext(ts.transpile(functions), context);
+  await context.refreshModelDialQuota();
+  assert.equal(context.modelDialQuota, bundled);
+  const weekly = { kind: "progress", label: "7 天额度", period_ms: 168 * hour, used_percent: 11.27, detail: "1690 / 15000 · 剩 13310", resets_at: Date.now() + 4 * 86_400_000, quota: { unit: "credits", used: 1690, limit: 15000 } };
+  const estimate = context.windowTokenEstimate(weekly, "opendesign", "Go");
+  assert.equal(estimate.text, "spend.windowEstimate spend.modelDialSource 1.3B");
+  assert.match(estimate.tip, /spend.modelDialBoundTip 2026-12-19 OpenDesign · Go 2/);
+});
+
+test("the ModelDial estimate renders on its own unclipped line, not inside the ellipsized detail", () => {
+  const text = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  assert.match(text, /<div class="metric-estimate"><span class="window-estimate" title="\$\{escapeHtml\(windowEstimate\.tip\)\}">/);
+  assert.match(text, /const detailHtml = \[resetHtml, detailText \? escapeHtml\(detailText\) : ""\]/);
+  assert.doesNotMatch(text, /detailHtml = \[[^\]]*estimateHtml/);
+});
