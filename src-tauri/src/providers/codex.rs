@@ -348,46 +348,495 @@ fn login_token_valid(login: &crate::codex_accounts::CodexLogin) -> bool {
     exp > Utc::now().timestamp() + 60
 }
 
-/// The real token exchange for one stored login. Failures log the credential
-/// fingerprint (#63-02) — never the secret itself. The rotated triple is
-/// written back through the CAS-guarded store helper, which advances the
-/// row's generation for the next lock waiter.
+/// One token-exchange result; fields stay private so no `Debug` ever prints
+/// a token value.
+struct ExchangedTokens {
+    access_token: String,
+    refresh_token: Option<String>,
+    id_token: Option<String>,
+    expires_in: i64,
+}
+
+/// Why a refresh attempt failed. Only an auth rejection triggers the passive
+/// external re-scan; transport errors are reported as-is.
+enum RefreshFailure {
+    AuthRejected(String),
+    Other(String),
+}
+
+impl RefreshFailure {
+    fn message(&self) -> &str {
+        match self {
+            RefreshFailure::AuthRejected(message) | RefreshFailure::Other(message) => message,
+        }
+    }
+}
+
+type ExchangeFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<ExchangedTokens, RefreshFailure>> + Send + 'a>,
+>;
+
+/// Injectable OAuth refresh exchange so the re-sync and 401 recovery paths
+/// are testable without touching the network.
+trait TokenExchange: Send + Sync {
+    fn exchange<'a>(&'a self, refresh_token: &'a str) -> ExchangeFuture<'a>;
+}
+
+struct NetworkExchange;
+
+impl TokenExchange for NetworkExchange {
+    fn exchange<'a>(&'a self, refresh_token: &'a str) -> ExchangeFuture<'a> {
+        Box::pin(async move {
+            let resp = crate::providers::send_with_direct_fallback(|client| client
+                .post("https://auth.openai.com/oauth/token").json(&json!({
+                    "client_id": CLIENT_ID, "grant_type": "refresh_token",
+                    "refresh_token": refresh_token, "scope": "openid profile email",
+                }))).await.map_err(|e| RefreshFailure::Other(format!("token refresh: {e}")))?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let message = format!(
+                    "token refresh failed: HTTP {}{}",
+                    status,
+                    super::retry_hint(&resp)
+                );
+                return Err(if status == 401 || status == 400 {
+                    RefreshFailure::AuthRejected(message)
+                } else {
+                    RefreshFailure::Other(message)
+                });
+            }
+            parse_exchange_body(resp).await
+        })
+    }
+}
+
+async fn parse_exchange_body(resp: reqwest::Response) -> Result<ExchangedTokens, RefreshFailure> {
+    let tok: Value = resp
+        .json()
+        .await
+        .map_err(|e| RefreshFailure::Other(format!("token refresh parse: {e}")))?;
+    let access_token = tok
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| RefreshFailure::Other("refresh response missing access_token".into()))?
+        .to_string();
+    Ok(ExchangedTokens {
+        access_token,
+        refresh_token: tok
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        id_token: tok
+            .get("id_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        expires_in: tok
+            .get("expires_in")
+            .and_then(Value::as_i64)
+            .unwrap_or(3600)
+            .max(1),
+    })
+}
+
+fn apply_exchange(current: &crate::codex_accounts::CodexLogin, tok: &ExchangedTokens) -> crate::codex_accounts::CodexLogin {
+    let mut ready = current.clone();
+    ready.access_token = tok.access_token.clone();
+    if let Some(value) = &tok.refresh_token {
+        ready.refresh_token = value.clone();
+    }
+    if let Some(value) = &tok.id_token {
+        ready.id_token = value.clone();
+    }
+    ready.expires_at =
+        (Utc::now() + chrono::Duration::seconds(tok.expires_in)).to_rfc3339();
+    ready
+}
+
+/// Match stored Pane identity against an external credential: the immutable
+/// ChatGPT account id decides whenever both sides name one; when the external
+/// copy has no account id (incomplete/absent id_token) the email is the
+/// fallback.
+pub(crate) fn external_matches(
+    stored: &crate::credential_resync::StoredIdentity<'_>,
+    ext: &crate::credential_resync::ExternalCredential,
+) -> bool {
+    let stored_account = stored.account_id.trim();
+    let ext_account = ext.account_id.as_deref().unwrap_or("").trim();
+    if !stored_account.is_empty() && !ext_account.is_empty() {
+        return stored_account == ext_account;
+    }
+    let stored_email = stored.email.trim().to_ascii_lowercase();
+    let ext_email = ext.email.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+    !stored_email.is_empty() && !ext_email.is_empty() && stored_email == ext_email
+}
+
+fn stored_freshness(login: &crate::codex_accounts::CodexLogin) -> crate::credential_resync::StoredFreshness {
+    let claims = jwt_claims(&login.access_token);
+    let expires_at = claims
+        .as_ref()
+        .and_then(|c| c.get("exp").and_then(Value::as_i64))
+        .or_else(|| crate::credential_resync::parse_rfc3339_secs(&login.expires_at));
+    let issued_at = claims
+        .as_ref()
+        .and_then(|c| c.get("iat").and_then(Value::as_i64))
+        .or_else(|| expires_at.map(|time| time - 3600));
+    crate::credential_resync::StoredFreshness { expires_at, issued_at }
+}
+
+fn credential_from_auth_doc(
+    doc: &Value,
+    source: &'static str,
+    user_email: Option<String>,
+    fallback_refreshed: Option<i64>,
+) -> Option<crate::credential_resync::ExternalCredential> {
+    let tokens = doc.get("tokens")?;
+    let text = |key: &str| {
+        tokens
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let access_token = text("access_token");
+    if access_token.is_empty() {
+        return None;
+    }
+    let refresh_token = text("refresh_token");
+    let id_token = text("id_token");
+    let claims = jwt_claims(&id_token);
+    let direct_account = text("account_id");
+    let account_id = if !direct_account.is_empty() {
+        Some(direct_account)
+    } else {
+        claims
+            .as_ref()
+            .and_then(|c| c.pointer("/https:~1~1api.openai.com~1auth/chatgpt_account_id"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let email = claims
+        .as_ref()
+        .and_then(|c| c.get("email"))
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+        .or_else(|| user_email.map(|value| value.to_ascii_lowercase()))
+        .or_else(|| {
+            doc.get("email")
+                .and_then(Value::as_str)
+                .map(|value| value.trim().to_ascii_lowercase())
+                .filter(|value| !value.is_empty())
+        });
+    let access_claims = jwt_claims(&access_token);
+    let expires_at = access_claims
+        .as_ref()
+        .and_then(|c| c.get("exp").and_then(Value::as_i64))
+        .or_else(|| crate::credential_resync::parse_timestamp(doc.get("expires_at")));
+    let refreshed_at = crate::credential_resync::parse_timestamp(doc.get("last_refresh"))
+        .or(fallback_refreshed)
+        .or_else(|| {
+            access_claims
+                .as_ref()
+                .and_then(|c| c.get("iat").and_then(Value::as_i64))
+        });
+    Some(crate::credential_resync::ExternalCredential {
+        source,
+        account_id,
+        email,
+        access_token,
+        refresh_token,
+        id_token,
+        expires_at,
+        refreshed_at,
+    })
+}
+
+fn collect_cc_switch_codex(
+    value: &Value,
+    out: &mut Vec<crate::credential_resync::ExternalCredential>,
+    depth: usize,
+) {
+    if depth > 8 {
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            if map.get("tokens").is_some_and(Value::is_object) {
+                if let Some(credential) = credential_from_auth_doc(value, "cc-switch", None, None) {
+                    out.push(credential);
+                }
+                return;
+            }
+            for child in map.values() {
+                collect_cc_switch_codex(child, out, depth + 1);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_cc_switch_codex(item, out, depth + 1);
+            }
+        }
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.starts_with('{') && trimmed.len() <= 256 * 1024 {
+                if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                    collect_cc_switch_codex(&parsed, out, depth + 1);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Read-only enumeration of local tools that may hold a Codex account's
+/// tokens: the Codex CLI home, Magpie's `logins.json`, and CC Switch's
+/// embedded Codex profiles.
+pub(crate) fn external_credentials(
+    paths: &crate::credential_resync::SourcePaths,
+) -> Vec<crate::credential_resync::ExternalCredential> {
+    let mut out = Vec::new();
+    if let Some(doc) = crate::credential_resync::read_json_source(
+        &paths.codex_home.join("auth.json"),
+        "codex-cli",
+    ) {
+        if let Some(credential) = credential_from_auth_doc(&doc, "codex-cli", None, None) {
+            out.push(credential);
+        }
+    }
+    if let Some(Value::Array(items)) = crate::credential_resync::read_json_source(
+        &paths.magpie_logins,
+        "magpie",
+    ) {
+        for item in items {
+            let is_codex = item
+                .get("agent")
+                .and_then(Value::as_str)
+                .map_or(true, |agent| agent.eq_ignore_ascii_case("codex"));
+            if !is_codex {
+                continue;
+            }
+            let Some(auth) = item.get("auth") else { continue };
+            let user_email = item
+                .get("user")
+                .and_then(Value::as_str)
+                .and_then(crate::credential_resync::email_from_user_field);
+            let renewed = crate::credential_resync::parse_timestamp(item.get("renewed"));
+            if let Some(credential) =
+                credential_from_auth_doc(auth, "magpie", user_email, renewed)
+            {
+                out.push(credential);
+            }
+        }
+    }
+    if let Some(doc) = crate::credential_resync::read_json_source(
+        &paths.cc_switch_config,
+        "cc-switch",
+    ) {
+        if let Some(codex) = doc.get("codex") {
+            collect_cc_switch_codex(codex, &mut out, 0);
+        }
+    }
+    out
+}
+
+fn find_newer_external(
+    paths: &crate::credential_resync::SourcePaths,
+    current: &crate::codex_accounts::CodexLogin,
+    now: i64,
+) -> Option<crate::credential_resync::ExternalCredential> {
+    let identity = crate::credential_resync::StoredIdentity {
+        account_id: &current.account_id,
+        email: &current.email,
+    };
+    let freshness = stored_freshness(current);
+    crate::credential_resync::find_newer(
+        "codex",
+        paths,
+        &identity,
+        &freshness,
+        &current.access_token,
+        &current.refresh_token,
+        now,
+    )
+}
+
+fn adopt_external(
+    current: &crate::codex_accounts::CodexLogin,
+    ext: &crate::credential_resync::ExternalCredential,
+) -> crate::codex_accounts::CodexLogin {
+    let mut ready = current.clone();
+    ready.access_token = ext.access_token.clone();
+    if !ext.refresh_token.is_empty() {
+        ready.refresh_token = ext.refresh_token.clone();
+    }
+    if !ext.id_token.is_empty() {
+        ready.id_token = ext.id_token.clone();
+    }
+    if let Some(expires) = ext.expires_at {
+        if let Some(time) = chrono::DateTime::from_timestamp(expires, 0) {
+            ready.expires_at = time.to_rfc3339();
+        }
+    }
+    if ready.email.trim().is_empty() {
+        if let Some(email) = &ext.email {
+            ready.email = email.clone();
+        }
+    }
+    ready
+}
+
+fn log_resync(action: &str, source: &str, login: &crate::codex_accounts::CodexLogin) {
+    eprintln!(
+        "[pane] credential resync: {action} {source} credential for {} (credential {})",
+        crate::codex_accounts::card_id_for_account(login),
+        crate::identity_guard::credential_fingerprint(
+            &login.access_token,
+            Some(&login.expires_at)
+        ),
+    );
+}
+
+fn expired_hint(message: String) -> String {
+    format!(
+        "{message} · 若其他工具（Codex CLI / Magpie / CC Switch）同步过此账号，请在认证中心重新导入或登录"
+    )
+}
+
+/// The real token exchange for one stored login, with external re-sync:
+/// before spending Pane's refresh token it adopts a strictly newer credential
+/// from another local tool (writing only into Pane's store), and after an
+/// auth rejection it re-scans once and retries when another tool refreshed
+/// the account in the meantime. Failures log only the credential
+/// fingerprint — never the secret itself.
 async fn refresh_login_token(
     base: &std::path::Path,
     current: crate::codex_accounts::CodexLogin,
 ) -> Result<crate::codex_accounts::CodexLogin, String> {
+    let paths = crate::credential_resync::SourcePaths::system();
+    refresh_login_token_at(base, &paths, current, &NetworkExchange).await
+}
+
+async fn refresh_login_token_at(
+    base: &std::path::Path,
+    paths: &crate::credential_resync::SourcePaths,
+    current: crate::codex_accounts::CodexLogin,
+    exchange: &(dyn TokenExchange + Send + Sync),
+) -> Result<crate::codex_accounts::CodexLogin, String> {
+    let mut tried_refresh = Vec::new();
+    if !current.refresh_token.trim().is_empty() {
+        tried_refresh.push(current.refresh_token.clone());
+    }
+
+    // Proactive: another tool refreshed this account more recently. Adopt
+    // its pair instead of burning Pane's stale refresh token.
+    let now = Utc::now().timestamp();
+    if let Some(ext) = find_newer_external(paths, &current, now) {
+        let adopted = adopt_external(&current, &ext);
+        if ext.access_usable(now) {
+            log_resync("adopted newer", ext.source, &adopted);
+            return crate::codex_accounts::save_refreshed_from(base, &current, &adopted);
+        }
+        if !ext.refresh_token.is_empty()
+            && !tried_refresh.iter().any(|token| token == &ext.refresh_token)
+        {
+            tried_refresh.push(ext.refresh_token.clone());
+            match exchange.exchange(&ext.refresh_token).await {
+                Ok(tokens) => {
+                    let ready = apply_exchange(&adopted, &tokens);
+                    log_resync("refreshed with", ext.source, &ready);
+                    return crate::codex_accounts::save_refreshed_from(base, &current, &ready);
+                }
+                Err(RefreshFailure::AuthRejected(message)) => {
+                    eprintln!(
+                        "[pane] codex refresh with {0} credential rejected for {1} (credential {2}): {3}",
+                        ext.source,
+                        crate::codex_accounts::card_id_for_account(&current),
+                        crate::identity_guard::credential_fingerprint(
+                            &current.access_token,
+                            Some(&current.expires_at)
+                        ),
+                        message,
+                    );
+                }
+                Err(RefreshFailure::Other(message)) => return Err(message),
+            }
+        }
+    }
+
     if current.refresh_token.trim().is_empty() {
         return Err("Codex login expired and has no refresh token — sign in again from the auth center".into());
     }
-    let resp = crate::providers::send_with_direct_fallback(|client| client
-        .post("https://auth.openai.com/oauth/token").json(&json!({
-            "client_id": CLIENT_ID, "grant_type": "refresh_token",
-            "refresh_token": current.refresh_token, "scope": "openid profile email",
-        }))).await.map_err(|e| format!("token refresh: {e}"))?;
-    if !resp.status().is_success() {
-        eprintln!(
-            "[pane] codex token refresh failed for {}: HTTP {}, credential {}",
-            crate::codex_accounts::card_id_for_account(&current),
-            resp.status(),
-            crate::identity_guard::credential_fingerprint(
-                &current.access_token,
-                Some(&current.expires_at)
-            ),
-        );
-        return Err(format!(
-            "token refresh failed: HTTP {}{}",
-            resp.status(),
-            super::retry_hint(&resp)
-        ));
+
+    match exchange.exchange(&current.refresh_token).await {
+        Ok(tokens) => {
+            let ready = apply_exchange(&current, &tokens);
+            crate::codex_accounts::save_refreshed_from(base, &current, &ready)
+        }
+        Err(RefreshFailure::Other(message)) => {
+            eprintln!(
+                "[pane] codex token refresh failed for {} (credential {}): {message}",
+                crate::codex_accounts::card_id_for_account(&current),
+                crate::identity_guard::credential_fingerprint(
+                    &current.access_token,
+                    Some(&current.expires_at)
+                ),
+            );
+            Err(message)
+        }
+        Err(RefreshFailure::AuthRejected(message)) => {
+            eprintln!(
+                "[pane] codex token refresh rejected for {} (credential {}): {message}",
+                crate::codex_accounts::card_id_for_account(&current),
+                crate::identity_guard::credential_fingerprint(
+                    &current.access_token,
+                    Some(&current.expires_at)
+                ),
+            );
+            // Passive recovery: re-scan once — another tool may have rotated
+            // the pair while this refresh was in flight (or the earlier scan
+            // ran before it landed).
+            let now = Utc::now().timestamp();
+            if let Some(ext) = find_newer_external(paths, &current, now) {
+                let adopted = adopt_external(&current, &ext);
+                if ext.access_usable(now) {
+                    log_resync("recovered from", ext.source, &adopted);
+                    return crate::codex_accounts::save_refreshed_from(base, &current, &adopted);
+                }
+                if !ext.refresh_token.is_empty()
+                    && !tried_refresh.iter().any(|token| token == &ext.refresh_token)
+                {
+                    match exchange.exchange(&ext.refresh_token).await {
+                        Ok(tokens) => {
+                            let ready = apply_exchange(&adopted, &tokens);
+                            log_resync("recovered and refreshed from", ext.source, &ready);
+                            return crate::codex_accounts::save_refreshed_from(
+                                base,
+                                &current,
+                                &ready,
+                            );
+                        }
+                        Err(RefreshFailure::AuthRejected(retry_message))
+                        | Err(RefreshFailure::Other(retry_message)) => {
+                            eprintln!(
+                                "[pane] codex recovery refresh via {} failed for {} (credential {}): {retry_message}",
+                                ext.source,
+                                crate::codex_accounts::card_id_for_account(&current),
+                                crate::identity_guard::credential_fingerprint(
+                                    &current.access_token,
+                                    Some(&current.expires_at)
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            Err(expired_hint(message))
+        }
     }
-    let tok: Value = resp.json().await.map_err(|e| format!("token refresh parse: {e}"))?;
-    let mut ready = current.clone();
-    ready.access_token = tok.get("access_token").and_then(Value::as_str).filter(|s| !s.is_empty())
-        .ok_or("refresh response missing access_token")?.to_string();
-    if let Some(value) = tok.get("refresh_token").and_then(Value::as_str).filter(|s| !s.is_empty()) { ready.refresh_token = value.into(); }
-    if let Some(value) = tok.get("id_token").and_then(Value::as_str).filter(|s| !s.is_empty()) { ready.id_token = value.into(); }
-    ready.expires_at = (Utc::now() + chrono::Duration::seconds(tok.get("expires_in").and_then(Value::as_i64).unwrap_or(3600).max(1))).to_rfc3339();
-    crate::codex_accounts::save_refreshed_from(base, &current, &ready)
 }
 
 /// Codex identity guard (#63-02): the credential's own claims must name the
@@ -1067,6 +1516,376 @@ mod tests {
         assert_eq!(row.access_token, "refreshed-token");
         crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    struct FakeExchange {
+        calls: std::sync::Mutex<Vec<String>>,
+        handler: Box<
+            dyn Fn(&str) -> Result<super::ExchangedTokens, super::RefreshFailure>
+                + Send
+                + Sync,
+        >,
+    }
+
+    impl FakeExchange {
+        fn new<F>(handler: F) -> Self
+        where
+            F: Fn(&str) -> Result<super::ExchangedTokens, super::RefreshFailure>
+                + Send
+                + Sync
+                + 'static,
+        {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                handler: Box::new(handler),
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl super::TokenExchange for FakeExchange {
+        fn exchange<'a>(&'a self, refresh_token: &'a str) -> super::ExchangeFuture<'a> {
+            self.calls.lock().unwrap().push(refresh_token.to_string());
+            let result = (self.handler)(refresh_token);
+            Box::pin(async move { result })
+        }
+    }
+
+    fn rfc3339(epoch: i64) -> String {
+        chrono::DateTime::from_timestamp(epoch, 0)
+            .unwrap()
+            .to_rfc3339()
+    }
+
+    fn access_jwt(exp: i64, iat: i64) -> String {
+        fake_id_token(json!({"exp": exp, "iat": iat}))
+    }
+
+    fn resync_paths(tag: &str) -> (std::path::PathBuf, crate::credential_resync::SourcePaths) {
+        let root = std::env::temp_dir().join(format!("pane-resync-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".codex")).unwrap();
+        std::fs::create_dir_all(root.join(".config").join("magpie")).unwrap();
+        let paths = crate::credential_resync::SourcePaths {
+            codex_home: root.join(".codex"),
+            magpie_logins: root.join(".config").join("magpie").join("logins.json"),
+            cc_switch_config: root.join(".cc-switch").join("config.json"),
+        };
+        (root, paths)
+    }
+
+    fn stored_old_login(tag: &str, now: i64) -> crate::codex_accounts::CodexLogin {
+        crate::codex_accounts::CodexLogin {
+            account_id: format!("resync-{tag}-acct"),
+            email: "resync@example.com".into(),
+            label: "Resync".into(),
+            access_token: access_jwt(now - 120, now - 3720),
+            refresh_token: "old-pane-refresh".into(),
+            id_token: fake_id_token(json!({
+                "email": "resync@example.com",
+                "https://api.openai.com/auth": {"chatgpt_account_id": format!("resync-{tag}-acct")}
+            })),
+            expires_at: rfc3339(now - 120),
+            added_at: 0,
+            imported_from_backup: false,
+            generation: 0,
+        }
+    }
+
+    fn seed_base(tag: &str, login: &crate::codex_accounts::CodexLogin) -> std::path::PathBuf {
+        let base = std::env::temp_dir().join(format!("pane-resync-base-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        crate::codex_accounts::save_accounts_to(&base, &[login.clone()]).unwrap();
+        base
+    }
+
+    #[tokio::test]
+    async fn proactive_resync_adopts_newer_magpie_credential_without_network() {
+        let now = chrono::Utc::now().timestamp();
+        let login = stored_old_login("proactive", now);
+        let base = seed_base("proactive", &login);
+        let (root, paths) = resync_paths("proactive");
+        let fresh_access = access_jwt(now + 3500, now);
+        let fresh_id = fake_id_token(json!({
+            "email": "resync@example.com",
+            "https://api.openai.com/auth": {"chatgpt_account_id": login.account_id.clone()}
+        }));
+        let magpie = json!([{
+            "agent": "codex",
+            "user": "Resync@Example.com · Team · abc123",
+            "auth": {
+                "last_refresh": rfc3339(now),
+                "tokens": {
+                    "access_token": fresh_access.clone(),
+                    "refresh_token": "magpie-refresh",
+                    "id_token": fresh_id
+                }
+            }
+        }]);
+        std::fs::write(&paths.magpie_logins, serde_json::to_string(&magpie).unwrap()).unwrap();
+        let exchange = FakeExchange::new(|_| panic!("no network refresh expected"));
+        let ready = super::refresh_login_token_at(&base, &paths, login.clone(), &exchange)
+            .await
+            .unwrap();
+        assert_eq!(ready.access_token, fresh_access);
+        assert_eq!(ready.refresh_token, "magpie-refresh");
+        assert!(exchange.calls().is_empty(), "should adopt without hitting OAuth");
+        let stored = crate::codex_accounts::load_accounts_from(&base);
+        assert_eq!(stored[0].access_token, fresh_access);
+        assert_eq!(stored[0].refresh_token, "magpie-refresh");
+        assert_eq!(stored[0].generation, login.generation + 1);
+        crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn proactive_resync_uses_newer_expired_external_refresh_token() {
+        let now = chrono::Utc::now().timestamp();
+        let login = stored_old_login("expired-ext", now);
+        let base = seed_base("expired-ext", &login);
+        let (root, paths) = resync_paths("expired-ext");
+        // Codex CLI auth.json fixture: refreshed later, but its access token
+        // has already expired — Pane must borrow its newer refresh token.
+        let auth = json!({
+            "last_refresh": rfc3339(now - 5),
+            "tokens": {
+                "access_token": access_jwt(now - 30, now - 3630),
+                "refresh_token": "cli-new-refresh",
+                "id_token": fake_id_token(json!({
+                    "email": "resync@example.com",
+                    "https://api.openai.com/auth": {"chatgpt_account_id": login.account_id.clone()}
+                })),
+                "account_id": login.account_id.clone()
+            }
+        });
+        std::fs::write(paths.codex_home.join("auth.json"), serde_json::to_string(&auth).unwrap()).unwrap();
+        let exchange = FakeExchange::new(|token| {
+            assert_eq!(token, "cli-new-refresh");
+            Ok(super::ExchangedTokens {
+                access_token: "server-access".into(),
+                refresh_token: Some("server-rotated-refresh".into()),
+                id_token: None,
+                expires_in: 3600,
+            })
+        });
+        let ready = super::refresh_login_token_at(&base, &paths, login.clone(), &exchange)
+            .await
+            .unwrap();
+        assert_eq!(exchange.calls(), vec!["cli-new-refresh".to_string()]);
+        assert_eq!(ready.access_token, "server-access");
+        assert_eq!(ready.refresh_token, "server-rotated-refresh");
+        let stored = crate::codex_accounts::load_accounts_from(&base);
+        assert_eq!(stored[0].access_token, "server-access");
+        assert_eq!(stored[0].refresh_token, "server-rotated-refresh");
+        // The external file is read-only: untouched.
+        let raw = std::fs::read_to_string(paths.codex_home.join("auth.json")).unwrap();
+        assert!(raw.contains("cli-new-refresh"));
+        crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn passive_401_resync_adopts_credential_that_landed_during_refresh() {
+        let now = chrono::Utc::now().timestamp();
+        let login = stored_old_login("passive", now);
+        let base = seed_base("passive", &login);
+        let (root, paths) = resync_paths("passive");
+        let magpie_path = paths.magpie_logins.clone();
+        let account_id = login.account_id.clone();
+        let fresh_access = access_jwt(now + 3500, now);
+        let fresh_id = fake_id_token(json!({
+            "email": "resync@example.com",
+            "https://api.openai.com/auth": {"chatgpt_account_id": account_id}
+        }));
+        let fixture_access = fresh_access.clone();
+        let fixture_id = fresh_id.clone();
+        let exchange = FakeExchange::new(move |token| {
+            assert_eq!(token, "old-pane-refresh");
+            // Another tool refreshed the same account while Pane's exchange
+            // was in flight; Pane's token is rejected (401).
+            let magpie = json!([{
+                "agent": "codex",
+                "user": "resync@example.com · Team",
+                "auth": {
+                    "last_refresh": rfc3339(now + 1),
+                    "tokens": {
+                        "access_token": fixture_access.clone(),
+                        "refresh_token": "concurrent-magpie-refresh",
+                        "id_token": fixture_id.clone()
+                    }
+                }
+            }]);
+            std::fs::write(&magpie_path, serde_json::to_string(&magpie).unwrap()).unwrap();
+            Err(super::RefreshFailure::AuthRejected(
+                "token refresh failed: HTTP 401".into(),
+            ))
+        });
+        let ready = super::refresh_login_token_at(&base, &paths, login.clone(), &exchange)
+            .await
+            .unwrap();
+        assert_eq!(exchange.calls(), vec!["old-pane-refresh".to_string()]);
+        assert_eq!(ready.access_token, fresh_access);
+        assert_eq!(ready.refresh_token, "concurrent-magpie-refresh");
+        let stored = crate::codex_accounts::load_accounts_from(&base);
+        assert_eq!(stored[0].access_token, fresh_access);
+        assert_eq!(stored[0].refresh_token, "concurrent-magpie-refresh");
+        assert_eq!(stored[0].generation, login.generation + 1);
+        crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn older_external_credential_is_not_adopted_and_original_error_stands() {
+        let now = chrono::Utc::now().timestamp();
+        let login = stored_old_login("older", now);
+        let base = seed_base("older", &login);
+        let (root, paths) = resync_paths("older");
+        let magpie = json!([{
+            "agent": "codex",
+            "user": "resync@example.com · Team",
+            "auth": {
+                "last_refresh": rfc3339(now - 7200),
+                "tokens": {
+                    "access_token": access_jwt(now - 3600, now - 7200),
+                    "refresh_token": "older-external-refresh",
+                    "id_token": fake_id_token(json!({
+                        "email": "resync@example.com",
+                        "https://api.openai.com/auth": {"chatgpt_account_id": login.account_id.clone()}
+                    }))
+                }
+            }
+        }]);
+        std::fs::write(&paths.magpie_logins, serde_json::to_string(&magpie).unwrap()).unwrap();
+        let exchange = FakeExchange::new(|_| {
+            Err(super::RefreshFailure::AuthRejected(
+                "token refresh failed: HTTP 401".into(),
+            ))
+        });
+        let err = super::refresh_login_token_at(&base, &paths, login.clone(), &exchange)
+            .await
+            .err()
+            .expect("expected refresh failure");
+        assert_eq!(exchange.calls(), vec!["old-pane-refresh".to_string()]);
+        assert!(err.contains("HTTP 401"));
+        for secret in ["old-pane-refresh", "older-external-refresh"] {
+            assert!(!err.contains(secret), "secret leaked into error");
+        }
+        let stored = crate::codex_accounts::load_accounts_from(&base);
+        assert_eq!(stored[0].access_token, login.access_token);
+        assert_eq!(stored[0].refresh_token, "old-pane-refresh");
+        assert_eq!(stored[0].generation, login.generation);
+        crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn external_missing_the_account_keeps_the_original_error() {
+        let now = chrono::Utc::now().timestamp();
+        let login = stored_old_login("missing", now);
+        let base = seed_base("missing", &login);
+        let (root, paths) = resync_paths("missing");
+        let magpie = json!([{
+            "agent": "codex",
+            "user": "someone-else@example.com · Team",
+            "auth": {
+                "last_refresh": rfc3339(now),
+                "tokens": {
+                    "access_token": access_jwt(now + 3500, now),
+                    "refresh_token": "other-account-refresh",
+                    "id_token": fake_id_token(json!({
+                        "email": "someone-else@example.com",
+                        "https://api.openai.com/auth": {"chatgpt_account_id": "another-account-id"}
+                    }))
+                }
+            }
+        }]);
+        std::fs::write(&paths.magpie_logins, serde_json::to_string(&magpie).unwrap()).unwrap();
+        let exchange = FakeExchange::new(|_| {
+            Err(super::RefreshFailure::AuthRejected(
+                "token refresh failed: HTTP 401".into(),
+            ))
+        });
+        let err = super::refresh_login_token_at(&base, &paths, login.clone(), &exchange)
+            .await
+            .err()
+            .expect("expected refresh failure");
+        assert_eq!(exchange.calls(), vec!["old-pane-refresh".to_string()]);
+        assert!(err.contains("HTTP 401"));
+        assert!(!err.contains("other-account-refresh"));
+        let stored = crate::codex_accounts::load_accounts_from(&base);
+        assert_eq!(stored[0].refresh_token, "old-pane-refresh");
+        crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn incomplete_id_token_falls_back_to_email_matching() {
+        let now = chrono::Utc::now().timestamp();
+        let login = stored_old_login("email", now);
+        let base = seed_base("email", &login);
+        let (root, paths) = resync_paths("email");
+        let magpie = json!([{
+            "agent": "codex",
+            "user": "RESYNC@Example.com · Team · aabbccdd",
+            "auth": {
+                "last_refresh": rfc3339(now + 5),
+                "tokens": {
+                    "access_token": "opaque-new-access",
+                    "refresh_token": "email-matched-refresh",
+                    "id_token": "incomplete-not-a-jwt"
+                }
+            }
+        }]);
+        std::fs::write(&paths.magpie_logins, serde_json::to_string(&magpie).unwrap()).unwrap();
+        let exchange = FakeExchange::new(|_| panic!("should adopt by email match"));
+        let ready = super::refresh_login_token_at(&base, &paths, login.clone(), &exchange)
+            .await
+            .unwrap();
+        assert_eq!(ready.access_token, "opaque-new-access");
+        assert_eq!(ready.refresh_token, "email-matched-refresh");
+        assert!(exchange.calls().is_empty());
+        crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn cc_switch_embedded_codex_auth_is_a_supported_source() {
+        let now = chrono::Utc::now().timestamp();
+        let login = stored_old_login("ccswitch", now);
+        let base = seed_base("ccswitch", &login);
+        let (root, paths) = resync_paths("ccswitch");
+        std::fs::create_dir_all(paths.cc_switch_config.parent().unwrap()).unwrap();
+        let embedded = json!({
+            "tokens": {
+                "access_token": access_jwt(now + 3500, now),
+                "refresh_token": "cc-switch-refresh",
+                "id_token": fake_id_token(json!({
+                    "email": "resync@example.com",
+                    "https://api.openai.com/auth": {"chatgpt_account_id": login.account_id.clone()}
+                }))
+            }
+        });
+        let config = json!({
+            "codex": {"providers": {"p1": {"settingsConfig": embedded.to_string()}}}
+        });
+        std::fs::write(&paths.cc_switch_config, serde_json::to_string(&config).unwrap()).unwrap();
+        let exchange = FakeExchange::new(|_| panic!("should adopt cc-switch credential"));
+        let ready = super::refresh_login_token_at(&base, &paths, login.clone(), &exchange)
+            .await
+            .unwrap();
+        assert_eq!(ready.refresh_token, "cc-switch-refresh");
+        crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

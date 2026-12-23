@@ -23,6 +23,7 @@ mod secretstore;
 mod antigravity_accounts;
 mod auth_center;
 mod codex_accounts;
+mod credential_resync;
 mod codebuddy_login;
 mod codex_login;
 mod cursor_accounts;
