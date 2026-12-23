@@ -622,6 +622,23 @@
       },
       "monthly": null
     },
+    "OpenDesign · Go": {
+      "five_hour": null,
+      "weekly": {
+        "low": 1467962500.0,
+        "high": 1467962500.0,
+        "standard": 1467962500.0,
+        "high_known": false,
+        "samples": 2
+      },
+      "monthly": {
+        "low": 5871850000.0,
+        "high": 5871850000.0,
+        "standard": 5871850000.0,
+        "high_known": false,
+        "samples": 2
+      }
+    },
     "Plus": {
       "five_hour": {
         "low": 7115135.834411384,

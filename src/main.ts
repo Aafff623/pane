@@ -16,7 +16,7 @@ import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding }
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
 import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
-import { isModelDialQuotaMetric, modelDialOptions, modelDialReferenceFresh, modelDialRemaining, modelDialWindowId, quotaRange, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
+import { isModelDialQuotaMetric, modelDialAutoPlan, modelDialOptions, modelDialReferenceFresh, modelDialRemaining, modelDialWindowId, quotaRange, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
 import { modelDialDiagnostics, mountModelDialStats } from "./settings/modeldial";
 import { mountLanShare, refreshLanShare } from "./settings/lanShare";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
@@ -1583,12 +1583,16 @@ function trendSourceFor(id: string): TrendSource | undefined {
   if (local) return { id, trend: metricCost ? local.trend_cost : local.trend, fmt: metricCost ? fmtMoney : fmtTokens };
   const meter = primaryMeterTrend(id, lastMeterTrend);
   if (meter) {
-    return {
-      ...meter,
-      credits: meter.unit === "credits",
-      unit: meter.unit,
-      fmt: value => formatUsageQuantity(value, meter.unit),
-    };
+    // ModelDial families publish token estimates instead of credit meters;
+    // never surface a points/credits trend where a token reference exists.
+    if (!(supportsModelDial(providerFamily(id)) && meter.unit === "credits")) {
+      return {
+        ...meter,
+        credits: meter.unit === "credits",
+        unit: meter.unit,
+        fmt: value => formatUsageQuantity(value, meter.unit),
+      };
+    }
   }
   const credits = lastCreditTrend[id];
   if (credits?.some((v) => v != null && v > 0)) {
@@ -2746,10 +2750,14 @@ function windowTokenEstimate(
   const family = providerId ? providerFamily(providerId) : "";
   const windowId = modelDialWindowId(m.label, m.period_ms);
   const bindings = providerId ? providerLayout(providerId).modelDialReferences : undefined;
-  const selected = windowId && bindings && bindings.reportedPlan === (plan ?? null) ? bindings.windows?.[windowId] : undefined;
+  let selected = windowId && bindings && bindings.reportedPlan === (plan ?? null) ? bindings.windows?.[windowId] : undefined;
+  const freshReference = modelDialQuota && modelDialReferenceFresh(modelDialQuota) ? modelDialQuota : null;
+  if (!selected && freshReference && providerId && supportsModelDial(family) && isModelDialQuotaMetric(family, m)) {
+    selected = modelDialAutoPlan(freshReference, family, m.period_ms, plan);
+  }
   const reference = providerId && supportsModelDial(family) && isModelDialQuotaMetric(family, m)
-    && modelDialQuota && modelDialReferenceFresh(modelDialQuota)
-    ? modelDialRemaining(modelDialQuota, family, m.period_ms, m.used_percent, selected)
+    && freshReference
+    ? modelDialRemaining(freshReference, family, m.period_ms, m.used_percent, selected)
     : null;
   if (reference) {
     const amount = reference.standard !== undefined
@@ -3057,9 +3065,11 @@ function renderTrend(source: TrendSource): string {
   // available, tokens from the measured local ledger. WorkBuddy can have
   // both; a card with neither keeps the chart-only row.
   const snapshot = trendSnapshotFor(source.id);
-  const snapshotCredit = snapshot?.metrics.find(
-    (m) => m.usage?.unit === "credits" && (m.usage.used ?? 0) > 0,
-  )?.usage?.used;
+  const snapshotCredit = supportsModelDial(providerFamily(source.id))
+    ? undefined
+    : snapshot?.metrics.find(
+        (m) => m.usage?.unit === "credits" && (m.usage.used ?? 0) > 0,
+      )?.usage?.used;
   const creditUsed =
     snapshotCredit ??
     (source.unit === "credits"

@@ -6,7 +6,7 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("../src/modeldialQuota.ts", import.meta.url), "utf8");
 const compiled = ts.transpile(source, { module: ts.ModuleKind.ESNext });
-const { isModelDialQuotaMetric, modelDialQuotaOutcome, modelDialReferenceFresh, modelDialRemaining, modelDialOptions, modelDialWindowId, quotaRange, supportsModelDial } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { isModelDialQuotaMetric, modelDialAutoPlan, modelDialQuotaOutcome, modelDialReferenceFresh, modelDialRemaining, modelDialOptions, modelDialWindowId, quotaRange, supportsModelDial } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const hour = 3_600_000;
 const reference = {
   published: "2026-11-25",
@@ -26,6 +26,7 @@ test("ModelDial remains a third-party reference and never becomes an implicit pl
   assert.equal(supportsModelDial("claude"), true);
   assert.equal(supportsModelDial("openrouter"), false);
   assert.equal(supportsModelDial("stepfun-plan"), true);
+  assert.equal(supportsModelDial("opendesign"), true);
   assert.equal(modelDialRemaining(reference, "codex", 5 * hour, 25), null);
   assert.equal(modelDialRemaining(reference, "codex", 168 * hour, 50), null);
   assert.deepEqual(modelDialRemaining(reference, "codex", 5 * hour, 25, "Plus"), {
@@ -94,6 +95,7 @@ test("options expose only exact provider windows for an explicit binding", () =>
       "GLM · Pro · China": { weekly: { low: 40, high: 40, samples: 1 } },
       "GLM · Pro · International": { weekly: { low: 20, high: 30, samples: 1 } },
       "StepFun · Plus": { five_hour: null, weekly: null, monthly: { low: 1_677_000_000, high: 1_677_000_000, standard: 1_677_000_000, high_known: false, samples: 1 } },
+      "OpenDesign · Go": { five_hour: null, weekly: { low: 1_467_962_500, high: 1_467_962_500, standard: 1_467_962_500, high_known: false, samples: 2 }, monthly: { low: 5_871_850_000, high: 5_871_850_000, standard: 5_871_850_000, high_known: false, samples: 2 } },
     },
   };
   assert.deepEqual(modelDialOptions(catalog, "codex", 5 * hour), ["Plus"]);
@@ -107,6 +109,14 @@ test("options expose only exact provider windows for an explicit binding", () =>
   assert.equal(stepfun.standard, 1_257_750_000);
   assert.equal(stepfun.low, 1_257_750_000);
   assert.equal(stepfun.highKnown, false);
+  assert.deepEqual(modelDialOptions(catalog, "opendesign", 168 * hour), ["OpenDesign · Go"]);
+  assert.deepEqual(modelDialOptions(catalog, "opendesign", 5 * hour), []);
+  assert.equal(modelDialAutoPlan(catalog, "opendesign", 168 * hour, "Go"), "OpenDesign · Go");
+  assert.equal(modelDialAutoPlan(catalog, "opendesign", 168 * hour, "Pro"), undefined);
+  assert.equal(modelDialAutoPlan(catalog, "opendesign", 168 * hour, null), undefined);
+  const design = modelDialRemaining(catalog, "opendesign", 168 * hour, 50, "OpenDesign · Go");
+  assert.equal(design.standard, 733_981_250);
+  assert.equal(design.highKnown, false);
 });
 
 test("the card keeps exact, third-party and local readings visibly separate", () => {
@@ -116,6 +126,7 @@ test("the card keeps exact, third-party and local readings visibly separate", ()
     .map((node) => node.getText(main)).join("\n");
   const context = vm.createContext({
     modelDialReferenceFresh: (value, now = Date.parse("2026-12-05T12:00:00Z")) => modelDialReferenceFresh(value, now),
+    modelDialAutoPlan,
     modelDialRemaining,
     quotaRange,
     isModelDialQuotaMetric,
@@ -182,6 +193,11 @@ test("bundled ModelDial reference includes StepFun Step Plan monthly token pools
     assert.ok(entry.monthly.standard > 0);
     assert.equal(entry.monthly.high_known, false);
   }
+  const go = bundled.plans["OpenDesign · Go"];
+  assert.ok(go, "OpenDesign · Go missing from bundled reference");
+  assert.equal(go.monthly.standard, 5_871_850_000);
+  assert.equal(go.weekly.standard, 1_467_962_500);
+  assert.equal(go.five_hour, null);
 });
 
 test("StepFun monthly Credit window uses the ModelDial token baseline", () => {
@@ -203,6 +219,7 @@ test("StepFun monthly Credit window uses the ModelDial token baseline", () => {
   };
   const context = vm.createContext({
     modelDialReferenceFresh: (value, now = Date.parse("2026-12-23T00:00:00Z")) => modelDialReferenceFresh(value, now),
+    modelDialAutoPlan,
     modelDialRemaining,
     quotaRange,
     isModelDialQuotaMetric,
@@ -221,4 +238,79 @@ test("StepFun monthly Credit window uses the ModelDial token baseline", () => {
   assert.match(estimate.text, /spend\.windowEstimate spend\.modelDialSource 1\.3B$/);
   assert.match(estimate.tip, /spend\.modelDialBoundTip 2026-12-19 StepFun · Plus 1/);
   assert.doesNotMatch(estimate.text, /credit|积分|point/i);
+});
+
+test("OpenDesign Go auto-resolves its unique ModelDial plan to token estimates", () => {
+  const main = ts.createSourceFile("main.ts", readFileSync(new URL("../src/main.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+  const functions = main.statements
+    .filter((node) => ts.isFunctionDeclaration(node) && ["windowTokenEstimate", "fmtTokens", "fmtMoney"].includes(node.name?.text))
+    .map((node) => node.getText(main)).join("\n");
+  const catalog = {
+    published: "2026-12-19",
+    source: "ModelDial",
+    source_url: "https://modeldial.com/subscriptions",
+    plans: {
+      "OpenDesign · Go": {
+        five_hour: null,
+        weekly: { low: 1_467_962_500, high: 1_467_962_500, standard: 1_467_962_500, high_known: false, samples: 2 },
+        monthly: { low: 5_871_850_000, high: 5_871_850_000, standard: 5_871_850_000, high_known: false, samples: 2 },
+      },
+    },
+  };
+  const context = vm.createContext({
+    modelDialReferenceFresh: (value, now = Date.parse("2026-12-23T00:00:00Z")) => modelDialReferenceFresh(value, now),
+    modelDialAutoPlan,
+    modelDialRemaining,
+    quotaRange,
+    isModelDialQuotaMetric,
+    modelDialWindowId,
+    supportsModelDial,
+    providerFamily: () => "opendesign",
+    providerLayout: () => ({}),
+    lastSnapshots: [{ id: "opendesign", status: "ok" }],
+    modelDialQuota: catalog,
+    lastSpend: [],
+    t: (key, vars) => `${key} ${vars ? Object.values(vars).join(" ") : ""}`.trim(),
+  });
+  vm.runInContext(ts.transpile(functions), context);
+  const weekly = { kind: "progress", label: "7 天额度", period_ms: 168 * hour, used_percent: 50, resets_at: Date.now() + 4 * 86_400_000 };
+  const estimate = context.windowTokenEstimate(weekly, "opendesign", "Go");
+  assert.match(estimate.text, /spend\.windowEstimate spend\.modelDialSource 734\.0M$/);
+  assert.match(estimate.tip, /spend\.modelDialBoundTip 2026-12-19 OpenDesign · Go 2/);
+  assert.equal(context.windowTokenEstimate({ ...weekly, label: "5 小时额度", period_ms: 5 * hour }, "opendesign", "Go"), null);
+  assert.equal(context.windowTokenEstimate({ ...weekly, label: "7 天额度" }, "opendesign", "Pro"), null);
+});
+
+test("ModelDial families never render a credits meter trend where a token reference exists", async () => {
+  const main = ts.createSourceFile("main.ts", readFileSync(new URL("../src/main.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+  const functions = main.statements
+    .filter((node) => ts.isFunctionDeclaration(node) && ["familyFallbackAllowed", "localSpendFor", "trendSnapshotFor", "trendSourceFor"].includes(node.name?.text))
+    .map((node) => node.getText(main)).join("\n");
+  const { primaryMeterTrend } = await import("../src/usageUnits.ts");
+  const context = vm.createContext({
+    primaryMeterTrend,
+    supportsModelDial,
+    providerFamily: (id) => id.split("@")[0],
+    providerLayout: () => ({}),
+    lastSnapshots: [],
+    lastSpend: [],
+    config: { spendMetric: "tokens" },
+    lastMeterTrend: [
+      { id: "opendesign", unit: "credits", trend: [12, 34] },
+      { id: "opendesign@acct", unit: "credits", trend: [5, 6] },
+      { id: "qodercn", unit: "credits", trend: [7, 8] },
+    ],
+    lastCreditTrend: { qodercn: [7, 8] },
+    fmtTokens: (value) => `${value}`,
+    fmtCredits: (value) => `${value}`,
+    fmtMoney: (value) => `${value}`,
+    formatUsageQuantity: (value, unit) => `${value} ${unit}`,
+    localeTag: () => "en",
+    t: (key) => key,
+  });
+  vm.runInContext(ts.transpile(functions), context);
+  assert.equal(context.trendSourceFor("opendesign"), undefined);
+  assert.equal(context.trendSourceFor("opendesign@acct"), undefined);
+  const qoder = context.trendSourceFor("qodercn");
+  assert.equal(qoder.unit, "credits", "real credit-only cards keep their own ledger");
 });

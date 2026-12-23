@@ -33,10 +33,18 @@ Ground rules that apply to every provider:
   endpoint and written back to the CLI's credential file, keeping the CLI
   signed in — identical to what the CLI does itself.
 - ModelDial and similar catalogs are third-party references, not vendor
-  quota APIs. Pane shows them only when explicitly bound to one account
-  window, labels them with their publication date/sample count, and falls
-  back to unknown or a labelled local projection when the source is stale,
-  changed or unreadable.
+  quota APIs. Pane shows them when explicitly bound to one account window,
+  or when the vendor-reported plan name matches exactly one ModelDial
+  option for that window (OpenDesign Go); ambiguous or unknown plans still
+  need an explicit binding. Every reference carries its publication
+  date/sample count and falls back to unknown when stale or unreadable.
+- **OpenDesign · Go** exists only on ModelDial's plan-level budget list:
+  5,871,850,000 tokens/month (median of two published samples). ModelDial
+  derives that monthly figure as four weekly periods, so Pane stores the
+  weekly window as monthly/4 (1,467,962,500) and scales the `7 天额度`
+  remaining percentage; there is no five-hour reference, and OpenDesign's
+  credit meter is never rendered as a trend/estimate while that token
+  reference is available.
 
 ---
 

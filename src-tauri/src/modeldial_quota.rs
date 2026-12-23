@@ -17,7 +17,7 @@ const CACHE_FILE: &str = "modeldial-reference.json";
 /// Bump when catalog_keys() or the parsed record set changes, so a cached
 /// copy from the same publication date is re-parsed instead of hiding new
 /// plans (e.g. StepFun Step Plan monthly pools).
-const CATALOG_VERSION: u32 = 2;
+const CATALOG_VERSION: u32 = 3;
 const CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const BUNDLED_REFERENCE: &str = include_str!("modeldial_reference.json");
@@ -171,6 +171,65 @@ fn catalog_keys(record: &QuotaRecord) -> Vec<String> {
     }
 }
 
+/// ModelDial's subscription page also carries plan-level monthly token
+/// estimates for products whose quota is sold as a credit/spend cap
+/// (OpenDesign Go). Its dataset array does not include them, so read the
+/// rendered plan list too. Values are literal medians of published samples:
+/// resolve a number literal or the page's `Y([a,b])` median helper, never
+/// arbitrary JavaScript.
+fn plan_budget_references(script: &str) -> BTreeMap<String, PlanQuota> {
+    static PLAN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"id:"opendesign-([a-z0-9-]+)",platform:"opendesign".{0,500}?monthlyTokens:([A-Za-z0-9_$.]+)"#).unwrap()
+    });
+    let mut out = BTreeMap::new();
+    for capture in PLAN.captures_iter(script) {
+        let tier = &capture[1];
+        let expr = &capture[2];
+        let Some(tokens) = plan_token_value(script, expr) else { continue };
+        let mut name = tier.to_owned();
+        if let Some(first) = name.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        let key = format!("OpenDesign · {name}");
+        // ModelDial's own OpenDesign note derives the monthly figure as a
+        // four-week multiple of the weekly progress projection. Use that
+        // same ratio for the weekly window so Pane's existing
+        // remaining-percent scaling stays honest.
+        let week = tokens / 4.0;
+        let bounds = |value: f64| Bounds {
+            low: value, high: value, standard: value, high_known: false, samples: 2,
+        };
+        out.insert(key, PlanQuota {
+            five_hour: None,
+            weekly: Some(bounds(week)),
+            monthly: Some(bounds(tokens)),
+        });
+    }
+    out
+}
+
+fn plan_token_value(script: &str, expr: &str) -> Option<f64> {
+    if let Ok(value) = expr.parse::<f64>() {
+        return (value.is_finite() && value > 0.0).then_some(value);
+    }
+    let median = Regex::new(&format!(r#"\b{}=Y\(\[([^\]]+)\]\)"#, regex::escape(expr))).ok()?;
+    let values: Vec<f64> = median.captures(script)?.get(1)?.as_str()
+        .split(',')
+        .map(|item| item.trim().parse::<f64>())
+        .collect::<Result<_, _>>().ok()?;
+    if values.is_empty() || values.iter().any(|value| !value.is_finite() || *value <= 0.0) {
+        return None;
+    }
+    let mut sorted = values;
+    sorted.sort_by(f64::total_cmp);
+    let middle = sorted.len() / 2;
+    Some(if sorted.len() % 2 == 1 {
+        sorted[middle]
+    } else {
+        (sorted[middle - 1] + sorted[middle]) / 2.0
+    })
+}
+
 fn parse_reference(script: &str, published: &str, retrieved_at: &str) -> Option<QuotaReference> {
     for data in DATASETS.captures_iter(script).filter_map(|capture| capture.get(1)) {
         let raw = data.as_str();
@@ -209,6 +268,9 @@ fn parse_reference(script: &str, published: &str, retrieved_at: &str) -> Option<
         }
         plans.retain(|_, quota| quota.five_hour.is_some() || quota.weekly.is_some() || quota.monthly.is_some());
         if plans.get("Plus").is_some_and(|quota| quota.weekly.is_some()) {
+            for (key, quota) in plan_budget_references(script) {
+                plans.entry(key).or_insert(quota);
+            }
             return Some(QuotaReference {
                 source: "ModelDial".to_owned(),
                 source_url: SOURCE_URL.to_owned(),
@@ -648,6 +710,8 @@ mod tests {
         assert!(reference.plans["MiMo · Pro"].weekly.is_none());
         assert!(reference.plans["StepFun · Plus"].monthly.is_some());
         assert!(reference.plans["StepFun · Plus"].five_hour.is_none());
+        assert_eq!(reference.plans["OpenDesign · Go"].monthly.expect("opendesign").standard, 5_871_850_000.0);
+        assert_eq!(reference.plans["OpenDesign · Go"].weekly.expect("opendesign week").standard, 1_467_962_500.0);
         assert_eq!(reference.source_url, SOURCE_URL);
         assert!(!reference.retrieved_at.is_empty());
         println!("{} · {} plan and pool references", reference.published, reference.plans.len());
@@ -672,6 +736,26 @@ mod tests {
         assert!(reference.plans["StepFun · Plus"].five_hour.is_none());
         assert!(reference.plans["StepFun · Plus"].weekly.is_none());
         assert_eq!(reference.plans["StepFun · Max"].monthly.expect("monthly").standard, 20964360587.002094);
+    }
+
+    #[test]
+    fn reads_opendesign_plan_budget_tokens_from_the_subscription_script() {
+        let script = r#"var Y=function(v){return v[0]},e5=1;et=Y([57437e5,6e9]);JSON.parse('[{"provider":"openai","plan":"Plus","model_en":"GPT-6 Sol","kind":"estimate","token_basis":"scenario","record_status":"current","archive":false,"conflict":false,"weekly_tokens":60}]');var plans=[{id:"opendesign-go",platform:"opendesign",name:{zh:"Go",en:"Go"},price:10,currency:"USD",monthlyTokens:et,basis:{zh:"2 位作者 · 周进度与月自报"}},{id:"ollama-pro",platform:"ollama",name:{zh:"Pro",en:"Pro"},monthlyTokens:1364e5/1.52*60}];"#;
+        let reference = parse_reference(script, "2026-12-19", "2026-12-19T00:00:00Z").expect("dataset");
+        let go = &reference.plans["OpenDesign · Go"];
+        assert_eq!(go.monthly.expect("monthly").standard, 5_871_850_000.0);
+        assert_eq!(go.weekly.expect("weekly").standard, 1_467_962_500.0);
+        assert!(!go.monthly.expect("monthly").high_known);
+        assert!(go.five_hour.is_none());
+        // Arithmetic expressions for other platforms are ignored, not guessed.
+        assert!(!reference.plans.contains_key("Ollama · Pro"));
+    }
+
+    #[test]
+    fn ignores_malformed_opendesign_plan_expressions() {
+        let script = r#"et=Y([0,6e9]);JSON.parse('[{"provider":"openai","plan":"Plus","model_en":"GPT-6 Sol","kind":"estimate","token_basis":"scenario","record_status":"current","archive":false,"conflict":false,"weekly_tokens":60}]');var plans=[{id:"opendesign-go",platform:"opendesign",name:{zh:"Go",en:"Go"},monthlyTokens:et}];"#;
+        let reference = parse_reference(script, "2026-12-19", "2026-12-19T00:00:00Z").expect("dataset");
+        assert!(!reference.plans.contains_key("OpenDesign · Go"));
     }
 
     #[test]
