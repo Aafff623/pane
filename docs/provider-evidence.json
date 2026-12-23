@@ -42,13 +42,13 @@
     "adapterRef": "src-tauri/src/providers/codex.rs",
     "adapterNeedle": "snapshot",
     "testRef": "src-tauri/src/providers/codex.rs",
-    "contractHash": "be7d84f99b93e3ad",
+    "contractHash": "01c800394627d887",
     "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
     "apiRef": "docs/provider-api-verification.md",
     "estimatePolicy": "third_party_manual_binding",
     "modelDialSourceUrl": "https://modeldial.com/subscriptions",
     "updatedAt": "2026-12-23",
-    "notes": "Codex 登录态 → usage / reset-credit 端点；刷新失败时只读再同步本机 Codex CLI / Magpie / CC Switch 凭据"
+    "notes": "Codex 登录态 → usage / reset-credit 端点；刷新失败时只读再同步本机 Codex CLI / Magpie / CC Switch / Orca managed homes 凭据"
   },
   {
     "family": "codebuddy",
