@@ -140,6 +140,21 @@ The probe is advisory. A missing hint is `unknown`, never a failure. See
   appear as one card without double-counting; a backup whose token is
   dead shows an error row instead of disappearing. Reset-credit
   redemption always uses the account whose card offered the credit.
+  **External credential re-sync** (`credential_resync.rs`, family registry):
+  before refreshing a Pane-managed Codex login, and once more after an
+  OAuth refresh is rejected with 401/400, Pane re-scans read-only local
+  sources — `~/.codex/auth.json` (honors `CODEX_HOME`),
+  `~/.config/magpie/logins.json` (`agent: "codex"` entries, email taken
+  from the `user` field before ` · `), and CC Switch's embedded Codex
+  profiles (`~/.cc-switch/config.json`) — and adopts a strictly newer
+  credential for the same account into Pane's own vault (`codex-accounts.json`
+  + secretstore, CAS-guarded) then retries once. Matching uses the ChatGPT
+  account id (tokens field or id_token claim) first and the email only when
+  the external `id_token` is absent/incomplete; a differing account id never
+  matches. Newer means later access-token expiry (`exp`/`expires_at`), then
+  later `last_refresh`/token `iat`. External files are never written; a
+  malformed or unreadable source is skipped with a non-secret log, and
+  token values never enter logs, `Debug`, or errors.
 - **Calls:** `chatgpt.com/backend-api/wham/usage` (limits, Spark windows,
   credits); `.../wham/rate-limit-reset-credits` (reset credits, and
   `/consume` only when you click Use on a credit); OpenAI token refresh.

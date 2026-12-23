@@ -1283,6 +1283,20 @@ changes.
   auto-dismisses success after 1.6 s, aggregates status into the row title and
   has a local-only identity mask. A discovery banner surfaces a changed local
   account identity from a folded baseline; it never imports credentials.
+- **External credential re-sync** (2026-12-23, #54) — `credential_resync.rs`
+  is a family registry (currently Codex) for OAuth refresh-token rotation
+  across tools. Read-only sources: `~/.codex/auth.json` (honors
+  `CODEX_HOME`), `~/.config/magpie/logins.json` (`agent: "codex"`, email
+  from the `user` field before ` · `), and `~/.cc-switch/config.json`'s
+  embedded Codex auth. Matching prefers the ChatGPT account id (field or
+  id_token claim) and falls back to email only when the external id_token is
+  missing/incomplete; expiry (`exp`/`expires_at`) decides newer first, then
+  `last_refresh`/`iat`. A strictly newer credential is adopted into Pane's
+  own vault via `save_refreshed_from` before Pane refreshes (if its access
+  token is stale, Pane refreshes with the external refresh token) and once
+  more after a 401/400 refresh rejection. External files are never written;
+  malformed/unknown sources are skipped; token values never enter logs,
+  `Debug`, or errors.
 - **Cockpit runtime notes** — all provider HTTP status errors append
   `retry_after_s=` when the vendor sends the header. Quota responses in the
   field expose no account id; the identity guard's Missing branch is therefore
