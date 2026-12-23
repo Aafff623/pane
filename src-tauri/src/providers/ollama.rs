@@ -262,6 +262,7 @@ async fn fetch_local() -> Result<Snapshot, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::drain_request_head;
     use serde_json::json;
 
     #[test]
@@ -326,9 +327,12 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             if let Ok((mut stream, _)) = listener.accept().await {
+                drain_request_head(&mut stream).await;
                 let _ = stream
                     .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
                     .await;
+                let _ = stream.flush().await;
+                let _ = stream.shutdown().await;
             }
         });
         let snap = fetch_cloud_at(&format!("http://{addr}/api/balance"), "test-key").await;

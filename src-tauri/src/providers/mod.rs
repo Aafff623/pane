@@ -1656,6 +1656,23 @@ mod plan_label_tests {
 }
 
 #[cfg(test)]
+pub(crate) async fn drain_request_head(stream: &mut tokio::net::TcpStream) {
+    use tokio::io::AsyncReadExt;
+
+    // Drain request headers before replying: closing a socket with unread
+    // request bytes sends a reset that can discard the unread response
+    // (seen on the CI runner as os error 10053).
+    let mut request = Vec::new();
+    let mut chunk = [0u8; 512];
+    while !request.windows(4).any(|w| w == b"\r\n\r\n") && request.len() < 8192 {
+        match stream.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => request.extend_from_slice(&chunk[..n]),
+        }
+    }
+}
+
+#[cfg(test)]
 mod identity_tests {
     use super::*;
     use std::fs;
@@ -1732,17 +1749,19 @@ mod identity_tests {
 
     #[tokio::test]
     async fn send_for_json_distinguishes_transport_truncation_from_invalid_json() {
-        use tokio::io::AsyncWriteExt;
         use tokio::net::TcpListener;
 
         async fn serve_once(raw_http: &'static [u8]) -> String {
+            use tokio::io::AsyncWriteExt;
+
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             tokio::spawn(async move {
                 if let Ok((mut stream, _)) = listener.accept().await {
+                    drain_request_head(&mut stream).await;
                     let _ = stream.write_all(raw_http).await;
                     let _ = stream.flush().await;
-                    drop(stream);
+                    let _ = stream.shutdown().await;
                 }
             });
             format!("http://{addr}/test")
