@@ -592,9 +592,48 @@ fn collect_cc_switch_codex(
     }
 }
 
+/// Orca's managed Codex accounts each live in a private home under
+/// `<userData>/codex-accounts/<accountId>/home`, holding a plaintext Codex
+/// `auth.json`. Orca marks each home with `.orca-managed-home` containing the
+/// account id; only marked homes are read.
+fn collect_orca_managed_codex(
+    root: &std::path::Path,
+    out: &mut Vec<crate::credential_resync::ExternalCredential>,
+) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut dirs: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+        .collect();
+    dirs.sort_by_key(|entry| entry.file_name());
+    for entry in dirs {
+        let Some(account_dir) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let home = entry.path().join("home");
+        let Ok(marker) = std::fs::read_to_string(home.join(".orca-managed-home")) else {
+            continue;
+        };
+        if marker.trim() != account_dir {
+            continue;
+        }
+        let Some(doc) = crate::credential_resync::read_json_source(
+            &home.join("auth.json"),
+            "orca-managed",
+        ) else {
+            continue;
+        };
+        if let Some(credential) = credential_from_auth_doc(&doc, "orca-managed", None, None) {
+            out.push(credential);
+        }
+    }
+}
+
 /// Read-only enumeration of local tools that may hold a Codex account's
-/// tokens: the Codex CLI home, Magpie's `logins.json`, and CC Switch's
-/// embedded Codex profiles.
+/// tokens: the Codex CLI home, Magpie's `logins.json`, CC Switch's embedded
+/// Codex profiles, and Orca's managed account homes.
 pub(crate) fn external_credentials(
     paths: &crate::credential_resync::SourcePaths,
 ) -> Vec<crate::credential_resync::ExternalCredential> {
@@ -607,6 +646,7 @@ pub(crate) fn external_credentials(
             out.push(credential);
         }
     }
+    collect_orca_managed_codex(&paths.orca_codex_accounts, &mut out);
     if let Some(Value::Array(items)) = crate::credential_resync::read_json_source(
         &paths.magpie_logins,
         "magpie",
@@ -1573,8 +1613,25 @@ mod tests {
             codex_home: root.join(".codex"),
             magpie_logins: root.join(".config").join("magpie").join("logins.json"),
             cc_switch_config: root.join(".cc-switch").join("config.json"),
+            orca_codex_accounts: root.join("orca").join("codex-accounts"),
         };
         (root, paths)
+    }
+
+    fn write_orca_managed_auth(
+        paths: &crate::credential_resync::SourcePaths,
+        dir_name: &str,
+        marker: Option<&str>,
+        auth: &serde_json::Value,
+    ) -> std::path::PathBuf {
+        let home = paths.orca_codex_accounts.join(dir_name).join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        if let Some(marker) = marker {
+            std::fs::write(home.join(".orca-managed-home"), format!("{marker}\n")).unwrap();
+        }
+        let file = home.join("auth.json");
+        std::fs::write(&file, serde_json::to_string(auth).unwrap()).unwrap();
+        file
     }
 
     fn stored_old_login(tag: &str, now: i64) -> crate::codex_accounts::CodexLogin {
@@ -1883,6 +1940,130 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ready.refresh_token, "cc-switch-refresh");
+        crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn orca_auth(now: i64, account_id: &str, refresh: &str, fresh: bool) -> serde_json::Value {
+        let (access, exp, iat) = if fresh {
+            (access_jwt(now + 3500, now), now + 3500, now)
+        } else {
+            (access_jwt(now - 3600, now - 7200), now - 3600, now - 7200)
+        };
+        json!({
+            "last_refresh": rfc3339(if fresh { now } else { now - 7200 }),
+            "tokens": {
+                "access_token": access,
+                "refresh_token": refresh,
+                "id_token": fake_id_token(json!({
+                    "email": "resync@example.com",
+                    "https://api.openai.com/auth": {"chatgpt_account_id": account_id}
+                })),
+                "account_id": account_id
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn orca_managed_account_newer_credential_is_adopted() {
+        let now = chrono::Utc::now().timestamp();
+        let login = stored_old_login("orca-newer", now);
+        let base = seed_base("orca-newer", &login);
+        let (root, paths) = resync_paths("orca-newer");
+        let orca_dir = "11111111-1111-1111-1111-111111111111";
+        let auth = orca_auth(now, &login.account_id, "orca-managed-refresh", true);
+        let file = write_orca_managed_auth(&paths, orca_dir, Some(orca_dir), &auth);
+        let exchange = FakeExchange::new(|_| panic!("should adopt Orca managed credential"));
+        let ready = super::refresh_login_token_at(&base, &paths, login.clone(), &exchange)
+            .await
+            .unwrap();
+        assert_eq!(ready.refresh_token, "orca-managed-refresh");
+        assert!(exchange.calls().is_empty());
+        let stored = crate::codex_accounts::load_accounts_from(&base);
+        assert_eq!(stored[0].refresh_token, "orca-managed-refresh");
+        assert_eq!(stored[0].generation, login.generation + 1);
+        // Orca's file stays untouched.
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            serde_json::to_string(&auth).unwrap()
+        );
+        crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn orca_managed_older_credential_is_ignored() {
+        let now = chrono::Utc::now().timestamp();
+        let login = stored_old_login("orca-older", now);
+        let base = seed_base("orca-older", &login);
+        let (root, paths) = resync_paths("orca-older");
+        let orca_dir = "22222222-2222-2222-2222-222222222222";
+        let auth = orca_auth(now, &login.account_id, "orca-older-refresh", false);
+        write_orca_managed_auth(&paths, orca_dir, Some(orca_dir), &auth);
+        let exchange = FakeExchange::new(|_| {
+            Err(super::RefreshFailure::AuthRejected(
+                "token refresh failed: HTTP 401".into(),
+            ))
+        });
+        let err = super::refresh_login_token_at(&base, &paths, login.clone(), &exchange)
+            .await
+            .err()
+            .expect("expected refresh failure");
+        assert!(!err.contains("orca-older-refresh"));
+        assert_eq!(exchange.calls(), vec!["old-pane-refresh".to_string()]);
+        let stored = crate::codex_accounts::load_accounts_from(&base);
+        assert_eq!(stored[0].refresh_token, "old-pane-refresh");
+        assert_eq!(stored[0].generation, login.generation);
+        crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn orca_managed_malformed_or_unmarked_homes_are_skipped() {
+        let now = chrono::Utc::now().timestamp();
+        let login = stored_old_login("orca-skip", now);
+        let base = seed_base("orca-skip", &login);
+        let (root, paths) = resync_paths("orca-skip");
+        let generic_dir = "33333333-3333-3333-3333-333333333333";
+        let malformed_home = paths.orca_codex_accounts.join(generic_dir).join("home");
+        std::fs::create_dir_all(&malformed_home).unwrap();
+        std::fs::write(malformed_home.join(".orca-managed-home"), format!("{generic_dir}\n"))
+            .unwrap();
+        std::fs::write(malformed_home.join("auth.json"), "{ not json").unwrap();
+        // Missing token fields: structurally valid JSON but not a credential.
+        let no_tokens = "44444444-4444-4444-4444-444444444444";
+        write_orca_managed_auth(&paths, no_tokens, Some(no_tokens), &json!({"last_refresh": rfc3339(now)}));
+        // Newer auth.json without Orca's ownership marker.
+        let unmarked = "55555555-5555-5555-5555-555555555555";
+        let auth = orca_auth(now, &login.account_id, "unmarked-refresh", true);
+        write_orca_managed_auth(&paths, unmarked, None, &auth);
+        // Marker names a different account id.
+        let mismatched = "66666666-6666-6666-6666-666666666666";
+        let auth = orca_auth(now, &login.account_id, "mismatched-refresh", true);
+        write_orca_managed_auth(&paths, mismatched, Some(unmarked), &auth);
+
+        let found = super::external_credentials(&paths);
+        assert!(
+            found.is_empty(),
+            "malformed/unmarked homes must not yield credentials"
+        );
+        let exchange = FakeExchange::new(|_| {
+            Err(super::RefreshFailure::AuthRejected(
+                "token refresh failed: HTTP 401".into(),
+            ))
+        });
+        let err = super::refresh_login_token_at(&base, &paths, login.clone(), &exchange)
+            .await
+            .err()
+            .expect("expected refresh failure");
+        for secret in ["unmarked-refresh", "mismatched-refresh"] {
+            assert!(!err.contains(secret));
+        }
+        let stored = crate::codex_accounts::load_accounts_from(&base);
+        assert_eq!(stored[0].refresh_token, "old-pane-refresh");
         crate::codex_accounts::save_accounts_to(&base, &[]).unwrap();
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&root);
