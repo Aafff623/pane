@@ -628,7 +628,8 @@ interface PanelIntent {
 // Bumped when a config.json migration needs to run exactly once. The field is
 // a marker, not a behavior switch: startup writes the current number so the
 // next migration can tell an old file from a new one without guessing.
-const CONFIG_VERSION = 1;
+// v2: Rust merges later-added default-disabled catalog families into `disabled`.
+const CONFIG_VERSION = 2;
 
 interface ProxyStatus {
   manual: string | null;
