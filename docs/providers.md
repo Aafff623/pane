@@ -513,14 +513,13 @@ The probe is advisory. A missing hint is `unknown`, never a failure. See
   stores the key instead and marks the snapshot `limited:
   "api_key_estimate"`.
   - No balance or progress/quota row is drawn.
-  - Pane monitors local token usage only and shows the usage trend.
-  - A Credits figure is estimated from the official StepFun CNY prices
-    (1M Credits = ¥1; Step 5 Preview 7/0.7/20, Step 3.7 Flash
-    1.35/0.27/8.1, Step 3.5 Flash 0.7/0.14/2.1 per 1M input/cache/output
-    tokens). Because local rows lack the input/output/cache split, the
-    estimate assumes 70% input / 30% output and charges input at the
-    cache-miss rate; cache hits and Step 5 peak hours (2×) are not
-    itemised. The row is always badged **estimated**.
+  - Pane monitors local token usage only and shows the usage trend,
+    badged **estimated** because it covers local logs, not the whole
+    account. It never converts that usage into a Credits/points estimate.
+  - Full mode's monthly Credit window can bind a **ModelDial** StepFun
+    reference (`StepFun · Plus/Pro/Max`, monthly token pool) to show an
+    estimated remaining token figure; without a fresh ModelDial reference
+    or explicit binding no token estimate is shown.
   - A question-mark next to the plan explains why the balance is missing
     and that web login is required for exact quota/reset.
   - The two channels coexist in one credential file. Saving an API key

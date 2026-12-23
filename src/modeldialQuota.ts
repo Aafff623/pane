@@ -63,6 +63,7 @@ export function modelDialQuotaOutcome(
 const catalogPrefixes = new Map([
   ["claude", "Claude · "], ["antigravity", "Antigravity · "], ["zai", "GLM · "],
   ["kimi", "Kimi CN · "], ["minimax", "MiniMax · "], ["mimo", "MiMo · "],
+  ["stepfun-plan", "StepFun · "],
 ]);
 
 export function supportsModelDial(family: string): boolean {

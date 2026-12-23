@@ -128,7 +128,6 @@ import {
   type SettingsSearchEntry,
 } from "./settings/search";
 import { mountSettingsControls } from "./settings/controls";
-import { estimateStepfunCredits } from "./stepfunEstimate";
 import {
   aggregateModelDayTokens,
   aggregateModelTotals,
@@ -1545,7 +1544,6 @@ type TrendSource = {
   /// A local-only estimate, never a vendor reading. The row carries the
   /// "estimated" badge and the help popover explains the assumptions.
   estimated?: boolean;
-  estimateCredits?: number;
 };
 
 /// Credit counts are small whole numbers (38 of 2000), so no k/M suffix.
@@ -1599,16 +1597,12 @@ function trendSourceFor(id: string): TrendSource | undefined {
 }
 
 /// A fallback-mode card has no vendor quota; its trend comes from local
-/// token facts. StepFun additionally gets an estimated Credits figure from
-/// the official rates; the badge says "estimated" so it can never be read as
-/// a vendor balance.
+/// measured quantities only. It never fabricates a credit/point estimate —
+/// the badge says "estimated" so local-only coverage is never read as a
+/// vendor reading.
 function limitedTrendSource(shown: Snapshot): TrendSource | undefined {
   const base = trendSourceFor(shown.id);
-  if (!base) return undefined;
-  if (providerFamily(shown.id) !== "stepfun-plan") return { ...base, estimated: true };
-  const spend = localSpendFor(shown.id);
-  const estimate = spend ? estimateStepfunCredits(spend.last30.models) : null;
-  return { ...base, estimated: true, estimateCredits: estimate?.credits ?? 0 };
+  return base ? { ...base, estimated: true } : undefined;
 }
 
 function formatUsageQuantity(value: number, unit: UsageUnit): string {
@@ -3075,9 +3069,6 @@ function renderTrend(source: TrendSource): string {
     ? localSpend.trend.reduce<number>((sum, v) => sum + (v ?? 0), 0)
     : 0;
   const spendBits: string[] = [];
-  if (source.estimated && (source.estimateCredits ?? 0) > 0) {
-    spendBits.push(t("card.estimatedCredits", { n: fmtTokens(source.estimateCredits!) }));
-  }
   if (source.unit === "percent") {
     spendBits.push(t("card.quotaPeak", { n: formatUsageQuantity(
       Math.max(...source.trend.map((value) => value ?? 0)),

@@ -671,6 +671,39 @@
         "samples": 1
       },
       "monthly": null
+    },
+    "StepFun · Max": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 20964360587.002094,
+        "high": 20964360587.002094,
+        "standard": 20964360587.002094,
+        "high_known": false,
+        "samples": 1
+      }
+    },
+    "StepFun · Plus": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 1677148846.9601676,
+        "high": 1677148846.9601676,
+        "standard": 1677148846.9601676,
+        "high_known": false,
+        "samples": 1
+      }
+    },
+    "StepFun · Pro": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 8385744234.800839,
+        "high": 8385744234.800839,
+        "standard": 8385744234.800839,
+        "high_known": false,
+        "samples": 1
+      }
     }
   }
 }

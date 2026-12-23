@@ -25,6 +25,7 @@ test("ModelDial remains a third-party reference and never becomes an implicit pl
   assert.equal(supportsModelDial("codex"), true);
   assert.equal(supportsModelDial("claude"), true);
   assert.equal(supportsModelDial("openrouter"), false);
+  assert.equal(supportsModelDial("stepfun-plan"), true);
   assert.equal(modelDialRemaining(reference, "codex", 5 * hour, 25), null);
   assert.equal(modelDialRemaining(reference, "codex", 168 * hour, 50), null);
   assert.deepEqual(modelDialRemaining(reference, "codex", 5 * hour, 25, "Plus"), {
@@ -92,6 +93,7 @@ test("options expose only exact provider windows for an explicit binding", () =>
       "Claude · Max 5x · Sonnet": { weekly: { low: 80, high: 120, samples: 2 } },
       "GLM · Pro · China": { weekly: { low: 40, high: 40, samples: 1 } },
       "GLM · Pro · International": { weekly: { low: 20, high: 30, samples: 1 } },
+      "StepFun · Plus": { five_hour: null, weekly: null, monthly: { low: 1_677_000_000, high: 1_677_000_000, standard: 1_677_000_000, high_known: false, samples: 1 } },
     },
   };
   assert.deepEqual(modelDialOptions(catalog, "codex", 5 * hour), ["Plus"]);
@@ -99,6 +101,12 @@ test("options expose only exact provider windows for an explicit binding", () =>
   assert.deepEqual(modelDialOptions(catalog, "claude", 168 * hour), ["Claude · Max 5x", "Claude · Max 5x · Sonnet"]);
   assert.deepEqual(modelDialOptions(catalog, "zai", 168 * hour), ["GLM · Pro · China", "GLM · Pro · International"]);
   assert.deepEqual(modelDialOptions(catalog, "codex", 30 * 24 * hour), []);
+  assert.deepEqual(modelDialOptions(catalog, "stepfun-plan", 30 * 24 * hour), ["StepFun · Plus"]);
+  assert.deepEqual(modelDialOptions(catalog, "stepfun-plan", 5 * hour), []);
+  const stepfun = modelDialRemaining(catalog, "stepfun-plan", 30 * 24 * hour, 25, "StepFun · Plus");
+  assert.equal(stepfun.standard, 1_257_750_000);
+  assert.equal(stepfun.low, 1_257_750_000);
+  assert.equal(stepfun.highKnown, false);
 });
 
 test("the card keeps exact, third-party and local readings visibly separate", () => {
@@ -161,4 +169,56 @@ test("stale references clear every display path and bindings stay removable offl
   assert.match(main, /data-modeldial-clear/);
   assert.match(main, /modeldial\.crossPlanSelected/);
   assert.doesNotMatch(main, /spend\.windowLocalSource|spend\.windowEstimateTip/);
+});
+
+test("bundled ModelDial reference includes StepFun Step Plan monthly token pools", async () => {
+  const { readFileSync } = await import("node:fs");
+  const bundled = JSON.parse(readFileSync(new URL("../src-tauri/src/modeldial_reference.json", import.meta.url), "utf8"));
+  for (const plan of ["StepFun · Plus", "StepFun · Pro", "StepFun · Max"]) {
+    const entry = bundled.plans[plan];
+    assert.ok(entry, `${plan} missing from bundled reference`);
+    assert.equal(entry.five_hour, null);
+    assert.equal(entry.weekly, null);
+    assert.ok(entry.monthly.standard > 0);
+    assert.equal(entry.monthly.high_known, false);
+  }
+});
+
+test("StepFun monthly Credit window uses the ModelDial token baseline", () => {
+  const main = ts.createSourceFile("main.ts", readFileSync(new URL("../src/main.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+  const functions = main.statements
+    .filter((node) => ts.isFunctionDeclaration(node) && ["windowTokenEstimate", "fmtTokens", "fmtMoney"].includes(node.name?.text))
+    .map((node) => node.getText(main)).join("\n");
+  const catalog = {
+    published: "2026-12-19",
+    source: "ModelDial",
+    source_url: "https://modeldial.com/subscriptions",
+    plans: {
+      "StepFun · Plus": {
+        five_hour: null,
+        weekly: null,
+        monthly: { low: 1_677_148_846.9601676, high: 1_677_148_846.9601676, standard: 1_677_148_846.9601676, high_known: false, samples: 1 },
+      },
+    },
+  };
+  const context = vm.createContext({
+    modelDialReferenceFresh: (value, now = Date.parse("2026-12-23T00:00:00Z")) => modelDialReferenceFresh(value, now),
+    modelDialRemaining,
+    quotaRange,
+    isModelDialQuotaMetric,
+    modelDialWindowId,
+    supportsModelDial,
+    providerFamily: () => "stepfun-plan",
+    providerLayout: () => ({ modelDialReferences: { reportedPlan: "Plus", windows: { "monthly|Credit": "StepFun · Plus" } } }),
+    lastSnapshots: [{ id: "stepfun-plan", status: "ok" }],
+    modelDialQuota: catalog,
+    lastSpend: [],
+    t: (key, vars) => `${key} ${vars ? Object.values(vars).join(" ") : ""}`.trim(),
+  });
+  vm.runInContext(ts.transpile(functions), context);
+  const metric = { kind: "progress", label: "Credit", period_ms: 30 * 86_400_000, used_percent: 25, resets_at: Date.now() + 20 * 86_400_000 };
+  const estimate = context.windowTokenEstimate(metric, "stepfun-plan", "Plus");
+  assert.match(estimate.text, /spend\.windowEstimate spend\.modelDialSource 1\.3B$/);
+  assert.match(estimate.tip, /spend\.modelDialBoundTip 2026-12-19 StepFun · Plus 1/);
+  assert.doesNotMatch(estimate.text, /credit|积分|point/i);
 });
