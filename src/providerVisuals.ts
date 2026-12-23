@@ -77,6 +77,9 @@ import sub2apiIcon from "./assets/providers/sub2api.svg?raw";
 import mistralIcon from "./assets/providers/mistral.svg?raw";
 import perplexityIcon from "./assets/providers/perplexity.svg?raw";
 import volcengineIcon from "./assets/providers/volcengine.svg?raw";
+import openkodoIcon from "./assets/providers/openkodo.svg?raw";
+import api88Icon from "./assets/providers/api88.svg?raw";
+import zenmuxIcon from "./assets/providers/zenmux.svg?raw";
 import geminiIcon from "./assets/providers/gemini.svg?raw";
 import piIcon from "./assets/providers/pi.svg?raw";
 import ompIcon from "./assets/providers/omp.svg?raw";
@@ -178,6 +181,9 @@ const VISUALS: Readonly<Record<string, ProviderVisual>> = {
   mistral: { iconKey: "mistral", iconSvg: mistralIcon },
   perplexity: { iconKey: "perplexity", iconSvg: perplexityIcon },
   volcengine: { iconKey: "volcengine", iconSvg: volcengineIcon },
+  openkodo: { iconKey: "openkodo", iconSvg: openkodoIcon },
+  api88: { iconKey: "api88", iconSvg: api88Icon },
+  zenmux: { iconKey: "zenmux", iconSvg: zenmuxIcon },
   gemini: { iconKey: "gemini", iconSvg: geminiIcon },
   pi: { iconKey: "pi", iconSvg: piIcon },
   omp: { iconKey: "omp", iconSvg: ompIcon },

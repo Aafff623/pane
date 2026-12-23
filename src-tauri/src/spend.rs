@@ -725,7 +725,7 @@ fn observe_scheduled_price_change(scope: &str, model: &str, tier: &str, ts_ms: i
 /// event in this refresh shares one price instant.
 pub(crate) fn probe_price(scope: &str, model: &str, tier: &str, ts_ms: i64) -> Priced {
     observe_scheduled_price_change(scope, model, tier, ts_ms);
-    let priced = match pricing_timeline::resolve(scope, model, tier, ts_ms) {
+    let mut priced = match pricing_timeline::resolve(scope, model, tier, ts_ms) {
         Some(resolved) => Priced { price: resolved.pin, estimated: resolved.estimated },
         None => {
             let live = effective_price(scope, model, tier);
@@ -752,6 +752,9 @@ pub(crate) fn probe_price(scope: &str, model: &str, tier: &str, ts_ms: i64) -> P
             ts_ms,
             pin: priced.price,
         });
+    }
+    if tier == "std" {
+        crate::peak_pricing::adjust_for_scope(scope, model, ts_ms, &mut priced.price);
     }
     priced
 }
@@ -2433,6 +2436,114 @@ fn minimax(extra: FileData) -> ProviderSpend {
 fn minimax_agent_v2_data() -> FileData {
     let mut data = FileData::default();
     merge_agent_events(&mut data, providers::minimax::collect_v2_usage_events());
+    data
+}
+
+/// One-shot cursor prefetch inspired by CC Switch's `load_sync_cursors`:
+/// snapshots `(mtime_ms, size)` for every cached file under a single mutex
+/// acquisition so scanning large session directories avoids per-file locking.
+#[allow(dead_code)]
+fn prefetch_file_cursors() -> HashMap<PathBuf, (SystemTime, u64)> {
+    let map = cache().lock().unwrap_or_else(|e| e.into_inner());
+    map.iter()
+        .map(|(path, entry)| (path.clone(), (entry.mtime, entry.size)))
+        .collect()
+}
+
+/// Oh My Pi (`omp`) session JSONL reader (schema mirrors CC Switch's
+/// `session_usage_omp.rs` synthetic fixture; marked `needs_probe` in
+/// `spend/sources/mod.rs` until calibrated against a real local log).
+/// When sharing a root with Pi, only files whose first line is a `title`
+/// slot belong to Oh My Pi so turns are never double-counted.
+#[allow(dead_code)]
+fn omp_opens_with_title_slot(path: &Path) -> bool {
+    use std::io::{BufRead, BufReader, Read};
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let mut line = String::new();
+    if BufReader::new(file.take(4096)).read_line(&mut line).is_err() {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(line.trim())
+        .is_ok_and(|v| v.get("type").and_then(|t| t.as_str()) == Some("title"))
+}
+
+#[allow(dead_code)]
+fn omp_files_data(files: &[PathBuf]) -> FileData {
+    let mut data = FileData::default();
+    let mut seen_ids = std::collections::HashSet::<String>::new();
+    for path in files {
+        let Ok(raw) = std::fs::read_to_string(path) else { continue };
+        for line in raw.lines() {
+            let Ok(ev) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            let ev_type = ev.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let (carrier, model_owner) = match ev_type {
+                "message" => {
+                    let Some(msg) = ev.get("message") else { continue };
+                    if msg.get("role").and_then(|v| v.as_str()) != Some("assistant") {
+                        continue;
+                    }
+                    (msg, msg)
+                }
+                "model_usage" => (&ev, &ev),
+                _ => continue,
+            };
+            if let Some(id) = ev.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                if !seen_ids.insert(id.to_string()) {
+                    continue;
+                }
+            }
+            let Some(usage) = carrier.get("usage") else { continue };
+            let num = |k: &str| usage.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let input = num("input");
+            let output = num("output");
+            let cache_read = num("cacheRead");
+            let cache_write = num("cacheWrite");
+            let tokens = input + output + cache_read + cache_write;
+            if tokens <= 0.0 {
+                continue;
+            }
+            let ts = ev
+                .get("timestamp")
+                .and_then(|v| v.as_str())
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Utc));
+            let Some(ts) = ts else { continue };
+            let model = model_owner
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("omp")
+                .to_string();
+            let reported_cost = usage
+                .pointer("/cost/total")
+                .and_then(|v| v.as_f64())
+                .filter(|c| c.is_finite() && *c > 0.0);
+            if let Some(cost) = reported_cost {
+                add_stored_event(&mut data, ts, &model, cost, tokens);
+            } else {
+                let priced = probe_lookup("omp", &model, ts.timestamp_millis());
+                match priced.price {
+                    Some(p) => {
+                        let u = pricing::Usage {
+                            input,
+                            output,
+                            cache_read,
+                            cache_write_5m: cache_write,
+                            cache_write_1h: 0.0,
+                        };
+                        add_event_est(
+                            &mut data,
+                            ts,
+                            &model,
+                            pricing::request_cost(&p, &u, true),
+                            tokens,
+                            priced.estimated,
+                        );
+                    }
+                    None => note_unpriced(&mut data, ts, &model, tokens),
+                }
+            }
+        }
+    }
     data
 }
 
@@ -4975,9 +5086,17 @@ mod tests {
             "unexpected gemini state {}",
             gemini.state
         );
-        assert!(
-            registry.iter().all(|spec| !spec.needs_probe),
-            "no source should still be parked at needs_probe"
+        let parked: Vec<&str> = registry
+            .iter()
+            .filter(|spec| spec.needs_probe)
+            .map(|spec| spec.id)
+            .collect();
+        // Truth gate (#140): omp-jsonl has a synthetic fixture test but no real
+        // local sample on this machine yet; every other source stays resolved.
+        assert_eq!(
+            parked,
+            vec!["omp-jsonl"],
+            "only explicitly unverified sources may stay parked at needs_probe"
         );
         let copilot = statuses.iter().find(|s| s.id == "copilot-local").expect("copilot row");
         assert_eq!(copilot.collector, "spend::sources::copilot");
@@ -7171,6 +7290,84 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_discovers_orca_t3_dedups_conv_id_and_tracks_wal_changes() {
+        let root = std::env::temp_dir().join(format!("pane-ag-orca-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let cfg = root.join("appdata");
+        let slot_name = "d20ab500d67ffde367157a0b8c4bf956";
+        let orca_conv = cfg.join("orca").join("agy-sessions").join(slot_name).join("conversations");
+        let bad_slot = cfg.join("orca").join("agy-sessions").join("not-hex").join("conversations");
+        let desktop_conv = home.join(".gemini").join("antigravity").join("conversations");
+        let t3_conv = home
+            .join(".t3")
+            .join("userdata")
+            .join("providers")
+            .join("antigravity")
+            .join("inst-1")
+            .join("antigravity-acp")
+            .join("conversations");
+        fs::create_dir_all(&orca_conv).unwrap();
+        fs::create_dir_all(&bad_slot).unwrap();
+        fs::create_dir_all(&desktop_conv).unwrap();
+        fs::create_dir_all(&t3_conv).unwrap();
+
+        let shared_id = "1b2cd1e8-b3f0-4e00-b53d-002fb657ea04.db";
+        let orca_db = orca_conv.join(shared_id);
+        let desktop_db = desktop_conv.join(shared_id);
+        let desktop_only = desktop_conv.join("8a14cce8-0574-4786-b8ca-857c7e36701c.db");
+        let t3_only = t3_conv.join("t3-only.db");
+        fs::write(&orca_db, b"orca").unwrap();
+        fs::write(&desktop_db, b"desk").unwrap();
+        fs::write(&desktop_only, b"only").unwrap();
+        fs::write(&t3_only, b"t3db").unwrap();
+
+        let bases = antigravity_base_dirs_for(&home, Some(&cfg), None);
+        assert!(bases[0].ends_with(slot_name), "Orca slot must come first");
+        assert!(!bases.iter().any(|p| p.ends_with("not-hex")));
+        assert!(bases.iter().any(|p| p.ends_with("antigravity-acp")));
+
+        let dbs = antigravity_db_files(&bases);
+        assert_eq!(dbs.len(), 3, "shared conv_id must be deduped");
+        assert_eq!(dbs[0], orca_db, "Orca copy must supersede desktop copy");
+        assert!(dbs.contains(&desktop_only));
+        assert!(dbs.contains(&t3_only));
+
+        // WAL sidecar growth must invalidate db_and_wal_stamp without touching main .db.
+        let before = db_and_wal_stamp(&orca_db).expect("stamp before");
+        fs::write(orca_conv.join(format!("{shared_id}-wal")), vec![1u8; 64]).unwrap();
+        let after = db_and_wal_stamp(&orca_db).expect("stamp after");
+        assert_eq!(after.1, before.1 + 64);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn omp_reads_title_slot_carriers_and_deduplicates_ids() {
+        let dir = std::env::temp_dir().join(format!("pane-omp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("omp-session.jsonl");
+        let lines = [
+            r#"{"type":"title","v":1,"title":"Fix parser"}"#,
+            r#"{"type":"message","id":"call-1","timestamp":"2026-10-29T13:17:42Z","message":{"role":"assistant","model":"deepseek-v4.1-flash","usage":{"input":200,"output":100,"cacheRead":500,"cacheWrite":0,"cost":{"total":0.001}}}}"#,
+            r#"{"type":"message","id":"call-1","timestamp":"2026-10-29T13:17:42Z","message":{"role":"assistant","model":"deepseek-v4.1-flash","usage":{"input":200,"output":100,"cacheRead":500,"cacheWrite":0,"cost":{"total":0.001}}}}"#,
+            r#"{"type":"model_usage","id":"judge-1","timestamp":"2026-10-29T13:26:53Z","model":"deepseek-v4.1-flash","usage":{"input":300,"output":100,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.002}}}"#,
+            r#"{"type":"message","id":"abort-1","timestamp":"2026-10-29T13:28:00Z","message":{"role":"assistant","model":"deepseek-v4.1-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"cost":{"total":0}}}}"#,
+        ];
+        std::fs::write(&file, lines.join("\n")).unwrap();
+        assert!(omp_opens_with_title_slot(&file));
+        let data = omp_files_data(&[file]);
+        let (cost, tokens): (f64, f64) = data
+            .days
+            .values()
+            .fold((0.0, 0.0), |(c, t), v| (c + v.0, t + v.1));
+        assert!((tokens - 1200.0).abs() < 0.01);
+        assert!((cost - 0.003).abs() < 0.0001);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn dsh_decodes_all_frames_and_counts_only_assistant_messages() {
         let dir = std::env::temp_dir().join(format!("pane-dsh-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -7853,10 +8050,31 @@ fn antigravity_summary_days(conv_dir: &Path) -> HashMap<String, DateTime<Utc>> {
 /// contract as `file_days`. `parse` returning None means "could not read
 /// this pass" (locked db, antivirus) — nothing is cached, matching the
 /// unreadable-file rule of `file_days`.
+/// Combined `(mtime, size)` including SQLite `-wal` sidecar changes when
+/// `path` ends with `.db`. Active Antigravity/Orca sessions write turns to
+/// `*.db-wal` before checkpointing `*.db`, so keying only on the main file
+/// serves stale token counts until a checkpoint happens.
+fn db_and_wal_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mut mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut size = meta.len();
+    if path.extension().is_some_and(|e| e == "db") {
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        if let Ok(wal_meta) = fs::metadata(PathBuf::from(wal)) {
+            let wal_mtime = wal_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            mtime = mtime.max(wal_mtime);
+            size = size.saturating_add(wal_meta.len());
+        }
+    }
+    Some((mtime, size))
+}
+
 fn cached_parse(path: &Path, source: &str, parse: impl FnOnce() -> Option<FileData>) -> FileData {
-    let Ok(meta) = fs::metadata(path) else { return FileData::default() };
-    let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let size = meta.len();
+    let Some((mtime, size)) = db_and_wal_stamp(path) else {
+        return FileData::default();
+    };
+    let db_len = fs::metadata(path).map(|m| m.len()).unwrap_or(size);
     if let Ok(mut t) = touched().lock() {
         t.insert(path.to_path_buf());
     }
@@ -7866,7 +8084,7 @@ fn cached_parse(path: &Path, source: &str, parse: impl FnOnce() -> Option<FileDa
             let unchanged = entry.mtime == mtime
                 && entry.size == size
                 && entry.file_fingerprint.is_some()
-                && sample_fingerprint(path, size) == entry.file_fingerprint;
+                && sample_fingerprint(path, db_len) == entry.file_fingerprint;
             if unchanged {
                 if entry.gen == gen {
                     note_seen(source, path, !entry.data.days.is_empty());
@@ -7903,7 +8121,7 @@ fn cached_parse(path: &Path, source: &str, parse: impl FnOnce() -> Option<FileDa
                 probes,
                 data: data.clone(),
                 checkpoint: None,
-                file_fingerprint: sample_fingerprint(path, size),
+                file_fingerprint: sample_fingerprint(path, db_len),
             },
         );
     }
@@ -7911,86 +8129,164 @@ fn cached_parse(path: &Path, source: &str, parse: impl FnOnce() -> Option<FileDa
     data
 }
 
-/// Antigravity (Google's agentic IDE + its CLI) token usage, read from the
-/// per-conversation SQLite stores under `~/.gemini/antigravity*/
-/// conversations/`. Each `gen_metadata` row is one model call; its day
-/// comes from the correlated `steps.metadata` timestamp (verified: 100% of
-/// local rows carry it there while the embedded timestamp is empty),
-/// falling back to the summaries day, the db mtime and finally now — a
-/// coarse anchor beats dropping a whole store. Its subscription models are
-/// usually absent from the pricing catalog: tokens always count, dollars
-/// stay 0 with the ⚠ marker.
-fn antigravity_data() -> FileData {
-    let mut data = FileData::default();
-    let Some(home) = dirs::home_dir() else {
-        return data;
+fn is_orca_slot_dir(path: &Path) -> bool {
+    path.is_dir()
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn push_orca_slot_roots(slot_parent: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(slot_parent) else {
+        return;
     };
-    let cutoff = SystemTime::now() - std::time::Duration::from_secs(31 * 86_400);
-    // Directory discovery follows the vendor prefix so future editions
-    // (`antigravity-cli`, …) are picked up without a code change.
-    let gemini = home.join(".gemini");
-    let Ok(editions) = fs::read_dir(&gemini) else {
-        return data;
-    };
-    let mut base_dirs: Vec<PathBuf> = editions
+    let mut slots: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("antigravity"))
-        })
+        .filter(|p| is_orca_slot_dir(p))
         .collect();
-    base_dirs.sort();
-    // Symlinked editions would scan the same store twice; canonical
-    // paths collapse them.
-    {
-        let mut seen: HashSet<PathBuf> = HashSet::new();
-        base_dirs.retain(|p| {
-            p.canonicalize().map(|c| seen.insert(c)).unwrap_or(true)
-        });
+    slots.sort();
+    out.extend(slots);
+}
+
+/// Discovers every Antigravity session root, mirroring CC Switch's
+/// `session_manager/providers/agy.rs`. Orca slots come FIRST so a conversation
+/// resumed inside Orca wins over a stale copy left in `~/.gemini/antigravity`.
+pub(crate) fn antigravity_base_dirs_for(
+    home: &Path,
+    config_home: Option<&Path>,
+    t3_home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut base_dirs: Vec<PathBuf> = Vec::new();
+    // 1) Orca per-chat slots (<config_home>/orca/agy-sessions/<32-hex> and ~/.gemini/sessions/<32-hex>)
+    if let Some(cfg) = config_home {
+        push_orca_slot_roots(&cfg.join("orca").join("agy-sessions"), &mut base_dirs);
     }
+    push_orca_slot_roots(&home.join(".gemini").join("sessions"), &mut base_dirs);
+
+    // 2) Standard vendor editions (~/.gemini/antigravity, -cli, -ide, -acp, ...)
+    if let Ok(editions) = fs::read_dir(home.join(".gemini")) {
+        let mut std_dirs: Vec<PathBuf> = editions
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_dir()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("antigravity")) // provider-specific: match Antigravity edition dirs under ~/.gemini
+            })
+            .collect();
+        std_dirs.sort();
+        base_dirs.extend(std_dirs);
+    }
+
+    // 3) T3 Code isolated Antigravity instances (~/.t3/{userdata,dev}/providers/antigravity/<inst>/antigravity-acp)
+    let mut t3_roots = Vec::new();
+    if let Some(env_t3) = t3_home {
+        t3_roots.push(env_t3.to_path_buf());
+    }
+    t3_roots.push(home.join(".t3"));
+    for t3 in t3_roots {
+        for state_dir in ["userdata", "dev"] {
+            let inst_root = t3.join(state_dir).join("providers").join("antigravity");
+            if let Ok(entries) = fs::read_dir(inst_root) {
+                let mut insts: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path().join("antigravity-acp"))
+                    .filter(|p| p.is_dir())
+                    .collect();
+                insts.sort();
+                base_dirs.extend(insts);
+            }
+        }
+    }
+
+    // Collapse symlinked/duplicate directories while preserving priority order.
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    base_dirs.retain(|p| p.canonicalize().map(|c| seen.insert(c)).unwrap_or(true));
+    base_dirs
+}
+
+pub(crate) fn antigravity_base_dirs() -> Vec<PathBuf> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let t3_home = env_path("T3CODE_HOME");
+    antigravity_base_dirs_for(
+        &home,
+        crate::platform::config_home().as_deref(),
+        t3_home.as_deref(),
+    )
+}
+
+/// Collects `<base>/conversations/*.db` across `base_dirs`, deduplicating by
+/// conversation ID so an Orca-hosted copy supersedes a stale desktop copy.
+fn antigravity_db_files(base_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
     for base_dir in base_dirs {
         let conv_dir = base_dir.join("conversations");
         let Ok(entries) = fs::read_dir(&conv_dir) else { continue };
-        let days = antigravity_summary_days(&conv_dir);
         let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         files.sort();
         for db in files {
             let name = db.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if !name.ends_with(".db") {
-                continue; // skips the -wal/-shm sidecars (they end .db-wal/.db-shm)
+                continue; // skips -wal/-shm sidecars
             }
-            let Ok(meta) = fs::metadata(&db) else { continue };
-            // The WAL can hold the newest writes; its mtime participates in
-            // the freshness prefilter (the reference scanner's
-            // latestModification does the same).
-            let db_mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            let wal_path = {
-                let mut p = db.clone().into_os_string();
-                p.push("-wal");
-                PathBuf::from(p)
-            };
-            let freshest = fs::metadata(&wal_path)
-                .and_then(|m| m.modified())
-                .map(|t| t.max(db_mtime))
-                .unwrap_or(db_mtime);
-            if freshest < cutoff {
+            let conv_id = db
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            if !seen_ids.insert(conv_id) {
                 continue;
             }
-            let conv_id = db.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            // Fallback when a row has no event time of its own.
-            let fallback_anchor = days
-                .get(&conv_id)
-                .copied()
-                .or_else(|| {
-                    db_mtime
-                        .duration_since(SystemTime::UNIX_EPOCH)
-                        .ok()
-                        .and_then(|d| DateTime::from_timestamp_millis(d.as_millis() as i64))
-                })
-                .unwrap_or_else(Utc::now);
-            let file_data = cached_parse(&db, "antigravity", || {
+            out.push(db);
+        }
+    }
+    out
+}
+
+/// Antigravity (Google's agentic IDE + its CLI + Orca slots) token usage, read
+/// from the per-conversation SQLite stores under `antigravity_base_dirs()`.
+/// Each `gen_metadata` row is one model call; its day comes from the
+/// correlated `steps.metadata` timestamp (verified: 100% of local rows carry
+/// it there while the embedded timestamp is empty), falling back to the
+/// summaries day, the db mtime and finally now — a coarse anchor beats
+/// dropping a whole store. Its subscription models are usually absent from
+/// the pricing catalog: tokens always count, dollars stay 0 with the ⚠ marker.
+fn antigravity_data() -> FileData {
+    let mut data = FileData::default();
+    let cutoff = SystemTime::now() - std::time::Duration::from_secs(31 * 86_400);
+    let base_dirs = antigravity_base_dirs();
+    let mut summary_cache: HashMap<PathBuf, HashMap<String, DateTime<Utc>>> = HashMap::new();
+    for db in antigravity_db_files(&base_dirs) {
+        let conv_dir = db.parent().unwrap_or_else(|| Path::new(""));
+        let days = summary_cache
+            .entry(conv_dir.to_path_buf())
+            .or_insert_with(|| antigravity_summary_days(conv_dir));
+        let Some((freshest, _)) = db_and_wal_stamp(&db) else { continue };
+        let db_mtime = fs::metadata(&db)
+            .and_then(|m| m.modified())
+            .unwrap_or(freshest);
+        if freshest < cutoff {
+            continue;
+        }
+        let conv_id = db.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        // Fallback when a row has no event time of its own.
+        let fallback_anchor = days
+            .get(&conv_id)
+            .copied()
+            .or_else(|| {
+                db_mtime
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|d| DateTime::from_timestamp_millis(d.as_millis() as i64))
+            })
+            .unwrap_or_else(Utc::now);
+        let file_data = cached_parse(&db, "antigravity", || {
                 let conn = rusqlite::Connection::open_with_flags(
                     &db,
                     rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -8072,7 +8368,6 @@ fn antigravity_data() -> FileData {
                 Some(d)
             });
             merge_data(&mut data, file_data);
-        }
     }
     data
 }

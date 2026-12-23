@@ -18,7 +18,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::{Emitter, Manager};
 
@@ -442,6 +442,7 @@ pub(crate) fn popover_ui_ready(window: tauri::WebviewWindow) -> Result<(), Strin
     if window.label() != "main" {
         return Ok(());
     }
+    crate::startup_log::record("popover_ui_ready", Some("main"));
     let popover = window.clone();
     window
         .run_on_main_thread(move || {
@@ -455,6 +456,103 @@ pub(crate) fn popover_ui_ready(window: tauri::WebviewWindow) -> Result<(), Strin
             }
         })
         .map_err(|err| err.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Update restart handoff
+// ---------------------------------------------------------------------------
+
+static UPDATE_RELEASE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+/// True while the updater is tearing the webview down before the installer
+/// relaunches Pane. Destroying the last window normally exits the Tauri event
+/// loop; the run handler keeps it alive until the WebView2 children are gone.
+pub(crate) fn update_release_in_progress() -> bool {
+    UPDATE_RELEASE_IN_PROGRESS.load(Ordering::SeqCst)
+}
+
+/// Number of `msedgewebview2` processes whose command line belongs to this
+/// app's WebView2 data directory / exe (`--user-data-dir=...<identifier>...`
+/// or `--webview-exe-name=...`).
+pub(crate) fn webview_processes_for_identifier(
+    processes: &[crate::platform::ProcessInfo],
+    identifier: &str,
+) -> usize {
+    let needle = identifier.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return 0;
+    }
+    processes
+        .iter()
+        .filter(|process| process.command_line.to_ascii_lowercase().contains(&needle))
+        .count()
+}
+
+/// Poll until no matching WebView2 process remains, or `timeout` elapses.
+/// Returns the number still alive (0 when released).
+pub(crate) fn wait_for_webview_processes(
+    identifier: &str,
+    timeout: std::time::Duration,
+    interval: std::time::Duration,
+    mut processes: impl FnMut() -> Vec<crate::platform::ProcessInfo>,
+) -> usize {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let remaining = webview_processes_for_identifier(&processes(), identifier);
+        if remaining == 0 {
+            return 0;
+        }
+        if std::time::Instant::now() >= deadline {
+            return remaining;
+        }
+        std::thread::sleep(interval);
+    }
+}
+
+/// Release this process's WebView2 environment before the Windows updater
+/// launches the NSIS installer and exits. Destroying the windows closes the
+/// WebView2 controllers; waiting for their `msedgewebview2` children to exit
+/// keeps the relaunched app from racing the old process over `EBWebView`.
+pub(crate) fn release_webview_for_update(app: &tauri::AppHandle) {
+    UPDATE_RELEASE_IN_PROGRESS.store(true, Ordering::SeqCst);
+    if let Some(tray) = app.tray_by_id("tray") {
+        let _ = tray.set_visible(false);
+    }
+    let windows: Vec<(String, tauri::WebviewWindow)> = app.webview_windows().into_iter().collect();
+    for (label, window) in windows {
+        let _ = window.hide();
+        if let Err(error) = window.destroy() {
+            eprintln!("[pane] update: destroy window {label}: {error}");
+            crate::startup_log::record(
+                "update_window_destroy_failed",
+                Some(&format!("{label}: {error}")),
+            );
+        }
+    }
+    // Give the controller teardown a beat to start before polling.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let identifier = app.config().identifier.clone();
+    let started = std::time::Instant::now();
+    let remaining = wait_for_webview_processes(
+        &identifier,
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_millis(250),
+        || crate::platform::list_processes(&["msedgewebview2"]),
+    );
+    let waited_ms = started.elapsed().as_millis();
+    if remaining == 0 {
+        crate::startup_log::record(
+            "update_webview_released",
+            Some(&format!("waited {waited_ms}ms")),
+        );
+    } else {
+        crate::startup_log::record(
+            "update_webview_release_timeout",
+            Some(&format!(
+                "{remaining} WebView2 process(es) still alive after {waited_ms}ms"
+            )),
+        );
+    }
 }
 
 pub(crate) fn toggle_popover(app: &tauri::AppHandle, _click: tauri::PhysicalPosition<f64>) {
@@ -550,5 +648,64 @@ pub(crate) fn hide_popover(app: tauri::AppHandle) {
     POPOVER_READINESS.lock().unwrap().pending = None;
     if window.is_visible().unwrap_or(false) {
         dismiss_popover(&window);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::ProcessInfo;
+    use std::time::Duration;
+
+    fn proc_with(command_line: &str) -> ProcessInfo {
+        ProcessInfo {
+            pid: 1,
+            command_line: command_line.to_string(),
+            executable: None,
+        }
+    }
+
+    #[test]
+    fn webview_process_count_matches_the_app_identifier() {
+        let processes = vec![
+            proc_with(r#""msedgewebview2.exe" --user-data-dir="C:\Users\me\AppData\Local\com.aafff623.pane\EBWebView""#),
+            proc_with(r#""msedgewebview2.exe" --user-data-dir="C:\Users\me\AppData\Local\com.aafff623.pane.dev\EBWebView""#),
+            proc_with(r#""msedgewebview2.exe" --user-data-dir="C:\Users\me\AppData\Local\other.app\EBWebView""#),
+        ];
+        assert_eq!(
+            webview_processes_for_identifier(&processes, "com.aafff623.pane"),
+            2
+        );
+        assert_eq!(
+            webview_processes_for_identifier(&processes, "com.aafff623.pane.dev"),
+            1
+        );
+        assert_eq!(webview_processes_for_identifier(&processes, "other.app"), 1);
+        assert_eq!(webview_processes_for_identifier(&processes, ""), 0);
+    }
+
+    #[test]
+    fn wait_polls_until_processes_exit_or_times_out() {
+        let mut remaining = vec![2usize, 1, 0].into_iter();
+        let count = wait_for_webview_processes(
+            "com.aafff623.pane",
+            Duration::from_secs(5),
+            Duration::from_millis(0),
+            || {
+                remaining
+                    .next()
+                    .map(|n| (0..n).map(|_| proc_with("com.aafff623.pane")).collect())
+                    .unwrap_or_default()
+            },
+        );
+        assert_eq!(count, 0);
+
+        let stuck = wait_for_webview_processes(
+            "com.aafff623.pane",
+            Duration::from_millis(0),
+            Duration::from_millis(0),
+            || vec![proc_with("com.aafff623.pane")],
+        );
+        assert_eq!(stuck, 1, "timeout reports the remaining processes");
     }
 }

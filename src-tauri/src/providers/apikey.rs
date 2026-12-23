@@ -5,7 +5,7 @@
 //! following, no script/JSONPath, and no secret in errors. `providers/mod.rs`
 //! owns the request/body guards; this module only shapes the result.
 
-use super::{json_body, stored_api_key, Metric, Snapshot};
+use super::{json_body, stored_api_key, ErrorInfo, ErrorKind, Metric, ProviderError, Snapshot};
 use crate::usage_units::UsageUnit;
 use serde_json::Value;
 use std::time::Duration;
@@ -201,7 +201,12 @@ fn metrics_from(spec: &ApiKeySpec, doc: &Value) -> Result<Vec<Metric>, String> {
 
 pub async fn snapshot(family: &str) -> Snapshot {
     let Some(spec) = spec(family) else {
-        return Snapshot::error(family, family, "unknown API-key adapter".into());
+        return Snapshot::error_with(
+            family,
+            family,
+            "unknown API-key adapter",
+            ErrorInfo::new(ErrorKind::Unsupported),
+        );
     };
     let Some(key) = stored_api_key(family, &[]) else {
         return Snapshot::no_credentials(
@@ -215,7 +220,12 @@ pub async fn snapshot(family: &str) -> Snapshot {
 
 pub async fn snapshot_with_key(family: &str, key: &str) -> Snapshot {
     let Some(spec) = spec(family) else {
-        return Snapshot::error(family, family, "unknown API-key adapter".into());
+        return Snapshot::error_with(
+            family,
+            family,
+            "unknown API-key adapter",
+            ErrorInfo::new(ErrorKind::Unsupported),
+        );
     };
     snapshot_with_key_as(family, key, family, spec.display).await
 }
@@ -227,7 +237,12 @@ pub async fn snapshot_with_key_as(
     card_name: &str,
 ) -> Snapshot {
     let Some(spec) = spec(family) else {
-        return Snapshot::error(card_id, card_name, "unknown API-key adapter".into());
+        return Snapshot::error_with(
+            card_id,
+            card_name,
+            "unknown API-key adapter",
+            ErrorInfo::new(ErrorKind::Unsupported),
+        );
     };
     let mut request = super::http_no_redirect()
         .get(format!("{}{}", spec.host, spec.path))
@@ -240,28 +255,50 @@ pub async fn snapshot_with_key_as(
     };
     let response = match request.send().await {
         Ok(response) => response,
-        Err(error) => return Snapshot::error(card_id, card_name, format!("{} request failed: {error}", spec.display)),
+        Err(error) => {
+            let what = format!("{} request failed", spec.display);
+            return Snapshot::error_from(
+                card_id,
+                card_name,
+                ProviderError::network(&what, &error),
+            );
+        }
     };
     let status = response.status().as_u16();
     let retry_after = super::retry_after_secs(
         response.headers(),
         chrono::Utc::now().timestamp_millis(),
     );
-    if let Some(error) = status_error(spec, status) {
-        let error = match retry_after {
-            Some(seconds) => format!("{error} retry_after_s={seconds}"),
-            None => error,
-        };
-        return Snapshot::error(card_id, card_name, error);
+    if let Some(error) = status_failure(spec, status, retry_after) {
+        return Snapshot::error_from(card_id, card_name, error);
     }
     let doc = match json_body(response, MAX_BODY_BYTES, "quota").await {
         Ok(doc) => doc,
-        Err(error) => return Snapshot::error(card_id, card_name, error),
+        Err(error) => {
+            return Snapshot::error_from(
+                card_id,
+                card_name,
+                ProviderError::new(ErrorKind::Parse, error),
+            );
+        }
     };
     match metrics_from(spec, &doc) {
         Ok(metrics) => Snapshot::ok(card_id, card_name, None, metrics),
-        Err(error) => Snapshot::error(card_id, card_name, error),
+        Err(error) => Snapshot::error_from(
+            card_id,
+            card_name,
+            ProviderError::new(ErrorKind::Parse, error),
+        ),
     }
+}
+
+fn status_failure(spec: &ApiKeySpec, status: u16, retry_after: Option<u64>) -> Option<ProviderError> {
+    let error = status_error(spec, status)?;
+    let message = match retry_after {
+        Some(seconds) => format!("{error} retry_after_s={seconds}"),
+        None => error,
+    };
+    Some(ProviderError::http(status, message, retry_after))
 }
 
 fn status_error(spec: &ApiKeySpec, status: u16) -> Option<String> {
@@ -352,6 +389,51 @@ mod tests {
         assert_eq!(status_error(deepl, 503).as_deref(), Some("DeepL quota endpoint: HTTP 503"));
         assert!(status_error(deepl, 200).is_none());
         assert!(status_error(deepl, 204).is_none());
+    }
+
+    #[test]
+    fn status_failures_carry_structured_kinds_and_retry_after() {
+        let deepl = spec("deepl").unwrap();
+        let rejected = status_failure(deepl, 401, None).unwrap();
+        assert_eq!(rejected.info.kind, ErrorKind::AuthRejected);
+        assert_eq!(rejected.info.http_status, Some(401));
+        let forbidden = status_failure(deepl, 403, None).unwrap();
+        assert_eq!(forbidden.info.kind, ErrorKind::PermissionDenied);
+        assert_eq!(forbidden.info.http_status, Some(403));
+        let limited = status_failure(deepl, 429, Some(45)).unwrap();
+        assert_eq!(limited.info.kind, ErrorKind::RateLimited);
+        assert_eq!(limited.info.http_status, Some(429));
+        assert_eq!(limited.info.retry_after_secs, Some(45));
+        assert_eq!(
+            limited.info.detail.as_deref(),
+            Some("DeepL rate-limited the quota check")
+        );
+        assert!(limited.message.contains("retry_after_s=45"));
+        let server = status_failure(deepl, 503, None).unwrap();
+        assert_eq!(server.info.kind, ErrorKind::ServerError);
+        assert_eq!(server.info.http_status, Some(503));
+        assert_eq!(
+            server.info.detail.as_deref(),
+            Some("DeepL quota endpoint: HTTP 503")
+        );
+        assert!(status_failure(deepl, 200, None).is_none());
+    }
+
+    #[test]
+    fn malformed_response_shape_is_classified_as_parse() {
+        let error = metrics_from(spec("deepl").unwrap(), &json!({}))
+            .err()
+            .expect("empty response must fail");
+        let snapshot = Snapshot::error_from(
+            "deepl",
+            "DeepL",
+            ProviderError::new(ErrorKind::Parse, error),
+        );
+        assert_eq!(snapshot.status, "error");
+        assert_eq!(
+            snapshot.error_info.as_ref().map(|info| info.kind),
+            Some(ErrorKind::Parse)
+        );
     }
 
     #[test]

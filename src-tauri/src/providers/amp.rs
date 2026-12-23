@@ -1,4 +1,4 @@
-use super::{http, stored_api_key, Metric, Snapshot};
+use super::{http, stored_api_key, ErrorKind, Metric, ProviderError, Snapshot};
 use serde_json::Value;
 
 const ID: &str = "amp";
@@ -7,7 +7,7 @@ const NAME: &str = "Amp";
 pub async fn snapshot() -> Snapshot {
     match fetch().await {
         Ok(s) => s,
-        Err(e) => Snapshot::error(ID, NAME, e),
+        Err(e) => Snapshot::error_from(ID, NAME, e),
     }
 }
 
@@ -61,7 +61,7 @@ fn parse_display_text(text: &str) -> (Vec<Metric>, Option<String>) {
     (metrics, plan)
 }
 
-async fn cli_usage() -> Option<String> {
+async fn cli_usage() -> Result<Option<String>, ProviderError> {
     // The amp CLI on PATH (npm installs amp.cmd on Windows). Spawned through
     // the platform seam so the console child cannot flash a window (issue #2).
     let out = tokio::time::timeout(
@@ -72,10 +72,14 @@ async fn cli_usage() -> Option<String> {
             .output(),
     )
     .await
-    .ok()?
-    .ok()?;
+    .map_err(|_| ProviderError::new(ErrorKind::CliFailed, "amp CLI timed out"))?
+    .map_err(|e| ProviderError::cli_missing("amp", super::error_chain(&e)))?;
     if !out.status.success() {
-        return None;
+        return Err(ProviderError::cli_failed(
+            "amp",
+            out.status.code().unwrap_or(-1),
+            &String::from_utf8_lossy(&out.stderr),
+        ));
     }
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let text = if text.trim().is_empty() {
@@ -83,7 +87,7 @@ async fn cli_usage() -> Option<String> {
     } else {
         text
     };
-    (!text.trim().is_empty()).then_some(text)
+    Ok((!text.trim().is_empty()).then_some(text))
 }
 
 pub fn local_credential_hint() -> Option<String> {
@@ -94,21 +98,29 @@ pub fn local_credential_hint() -> Option<String> {
 pub async fn snapshot_with_key(key: &str) -> Snapshot {
     match fetch_with_key(key).await {
         Ok(s) => s,
-        Err(e) => Snapshot::error(ID, NAME, e),
+        Err(e) => Snapshot::error_from(ID, NAME, e),
     }
 }
 
-async fn fetch() -> Result<Snapshot, String> {
+async fn fetch() -> Result<Snapshot, ProviderError> {
     // 1) The CLI already holds a session — cheapest and freshest.
-    if let Some(text) = cli_usage().await {
-        let (metrics, plan) = parse_display_text(&text);
-        if !metrics.is_empty() {
-            return Ok(Snapshot::ok(ID, NAME, plan, metrics));
+    let cli_failure = match cli_usage().await {
+        Ok(Some(text)) => {
+            let (metrics, plan) = parse_display_text(&text);
+            if !metrics.is_empty() {
+                return Ok(Snapshot::ok(ID, NAME, plan, metrics));
+            }
+            None
         }
-    }
+        Ok(None) => None,
+        Err(error) => Some(error),
+    };
 
     // 2) API token (sgamp_…) from Settings or env.
     let Some(key) = stored_api_key("amp", &["AMP_API_KEY"]) else {
+        if let Some(error) = cli_failure {
+            return Err(error);
+        }
         return Ok(Snapshot::no_credentials(
             ID,
             NAME,
@@ -118,35 +130,54 @@ async fn fetch() -> Result<Snapshot, String> {
     fetch_with_key(&key).await
 }
 
-async fn fetch_with_key(key: &str) -> Result<Snapshot, String> {
+async fn fetch_with_key(key: &str) -> Result<Snapshot, ProviderError> {
     let resp = http()
         .post("https://ampcode.com/api/internal?userDisplayBalanceInfo")
         .bearer_auth(&key)
         .json(&serde_json::json!({ "method": "userDisplayBalanceInfo", "params": {} }))
         .send()
         .await
-        .map_err(|e| format!("balance request: {e}"))?;
-    if matches!(resp.status().as_u16(), 401 | 403) {
-        return Err("token was rejected — paste a fresh key in Settings (gear icon)".into());
-    }
-    if !resp.status().is_success() {
-        return Err(format!(
-            "balance endpoint: HTTP {}{}",
-            resp.status(),
-            super::retry_hint(&resp)
+        .map_err(|e| ProviderError::network("balance request", &e))?;
+    let status = resp.status().as_u16();
+    if matches!(status, 401 | 403) {
+        return Err(ProviderError::http(
+            status,
+            "token was rejected — paste a fresh key in Settings (gear icon)",
+            None,
         ));
     }
-    let doc: Value = resp.json().await.map_err(|e| format!("balance parse: {e}"))?;
+    if !(200..300).contains(&status) {
+        let retry_after = super::retry_after_secs(
+            resp.headers(),
+            chrono::Utc::now().timestamp_millis(),
+        );
+        let message = match retry_after {
+            Some(secs) => format!("balance endpoint: HTTP {} retry_after_s={secs}", resp.status()),
+            None => format!("balance endpoint: HTTP {}", resp.status()),
+        };
+        return Err(ProviderError::http(status, message, retry_after));
+    }
+    let doc: Value = resp
+        .json()
+        .await
+        .map_err(|e| ProviderError::parse("balance", e))?;
     if doc.pointer("/error/code").and_then(Value::as_str) == Some("auth-required") {
-        return Err("token was rejected — paste a fresh key in Settings (gear icon)".into());
+        return Err(ProviderError::http(
+            401,
+            "token was rejected — paste a fresh key in Settings (gear icon)",
+            None,
+        ));
     }
     let text = doc
         .pointer("/result/displayText")
         .and_then(Value::as_str)
-        .ok_or("no displayText in response")?;
+        .ok_or_else(|| ProviderError::parse("balance", "no displayText in response"))?;
     let (metrics, plan) = parse_display_text(text);
     if metrics.is_empty() {
-        return Err("could not parse balance text".into());
+        return Err(ProviderError::new(
+            ErrorKind::Parse,
+            "could not parse balance text",
+        ));
     }
     Ok(Snapshot::ok(ID, NAME, plan, metrics))
 }

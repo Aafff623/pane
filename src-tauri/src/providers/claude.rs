@@ -666,7 +666,7 @@ async fn refresh_cli_credential(cred: &mut CliCredential, now_ms: i64) -> Result
         }))
         .send()
         .await
-        .map_err(|e| format!("token refresh: {e}"))?;
+        .map_err(|e| format!("token refresh: {}", super::error_chain(&e)))?;
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
@@ -737,7 +737,7 @@ async fn refresh_desktop_credential(cred: &mut DesktopCredential, now_ms: i64) -
         }))
         .send()
         .await
-        .map_err(|e| format!("Claude Desktop token refresh: {e}"))?;
+        .map_err(|e| format!("Claude Desktop token refresh: {}", super::error_chain(&e)))?;
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
@@ -840,7 +840,7 @@ async fn fetch_usage(
         .header("anthropic-beta", "oauth-2025-04-20")
         .send()
         .await
-        .map_err(|e| format!("usage request: {e}"))?;
+        .map_err(|e| format!("usage request: {}", super::error_chain(&e)))?;
     if !resp.status().is_success() {
         // Anthropic's 429s state how long the cooldown runs (a plan change
         // can trigger a ~25-minute one); carry it so the fetch guard can

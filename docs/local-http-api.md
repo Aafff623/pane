@@ -36,6 +36,17 @@ GET http://127.0.0.1:6736/v2/limits/:id # exact card id, or every card in a fami
   agent can tell "no data" from "disabled / no credentials / auth failed /
   network". Provider-supplied error text has URLs stripped to `<endpoint>`:
   reqwest embeds the request URL, which can carry a private relay host.
+- Each `/v1/providers` row also carries an additive `errorInfo` object when
+  the card is failed: `kind` (`auth_rejected`, `auth_expired`,
+  `permission_denied`, `subscription_expired`, `cli_missing`, `cli_failed`,
+  `network`, `rate_limited`, `server_error`, `parse`, `empty`, `unsupported`,
+  `unknown`), plus optional `httpStatus`, `exitCode`, `retryAfterSecs` and
+  `detail`. `detail` is redacted where the error originates (tokens, keys,
+  e-mails, userinfo and sensitive query values become placeholders) and then
+  run through the same `<endpoint>` sanitizer at the HTTP boundary, so private
+  relay origins still never leave loopback/LAN. Old cached snapshots without
+  `errorInfo` are classified on read; `status`, `statusCode`, `error` and
+  `warning` keep their existing shapes and meanings.
 - Each `/v1/providers` row also carries additive source-detection fields:
   `installState` (`installed` / `missing` / `unknown`), `installEvidence`
   (local executable/directory paths), `credentialState`, `credentialSource`
@@ -93,9 +104,13 @@ quota. The envelope has exactly four top-level fields:
       }
     }
   },
-  "errors": [{ "providerId": "devin", "code": "error", "message": "…" }]
+  "errors": [{ "providerId": "devin", "code": "error", "kind": "auth_rejected", "message": "…", "detail": "…" }]
 }
 ```
+
+- `errors[]` entries keep `providerId`, `code` and `message`; `kind` and
+  `detail` are additive optional fields. `detail` passes the same
+  `<endpoint>` sanitizer as `message`.
 
 - A value that is not known is **omitted**, never zeroed; `estimated` is
   reserved and currently never emitted.
@@ -165,6 +180,10 @@ forwarded to the network.
   (observed data that is not marked stale).
 - `stale` stays `true` for a last-good or boot-cache snapshot; it is a
   separate flag and does not override `unknown` in `cacheState`.
+- `errors[]` keep `providerId` (opaque), `providerFamily` and `code` (the
+  snapshot status, unchanged); an optional `kind` mirrors the structured
+  `ErrorInfo.kind`. No `detail` or raw message is added to v2, keeping the
+  native payload minimal and privacy-safe.
 - `accountKey` and `providerId` are stable opaque hashes. Raw card ids,
   credential fragments, URLs and error text are absent.
 - `accountLabel` is the local user-facing card name. LAN projection must

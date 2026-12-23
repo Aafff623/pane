@@ -1,7 +1,7 @@
 //! Antigravity credential slots — captured snapshots of the IDE's Google
 //! OAuth token bundle, one per Google account the user wants to monitor.
 //! The IDE itself keeps exactly one token (Windows Credential Manager,
-//! `gemini:antigravity`), so "multiple accounts" means capturing that
+//! `gemini:antigravity-unified` / `gemini:antigravity`), so "multiple accounts" means capturing that
 //! bundle into a slot per account and refreshing each independently with
 //! its own refresh token. Storage mirrors accounts.rs conventions and is
 //! kept free of Tauri types.

@@ -188,7 +188,7 @@
     "adapterRef": "src-tauri/src/providers/opencode.rs",
     "adapterNeedle": "snapshot",
     "testRef": "src-tauri/src/providers/opencode.rs",
-    "contractHash": "c6b913e4086a8a82",
+    "contractHash": "983fff40b6a45915",
     "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
     "apiRef": "docs/provider-api-verification.md",
     "estimatePolicy": "none",
@@ -333,13 +333,13 @@
     "adapterRef": "src-tauri/src/providers/zai.rs",
     "adapterNeedle": "snapshot",
     "testRef": "src-tauri/src/providers/zai.rs",
-    "contractHash": "cbfe0ac3bf8df680",
+    "contractHash": "c1fb8a129eaeb6f4",
     "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
     "apiRef": "docs/provider-api-verification.md",
     "estimatePolicy": "third_party_manual_binding",
     "modelDialSourceUrl": "https://modeldial.com/subscriptions",
-    "updatedAt": "2026-12-06",
-    "notes": "官方 quota limit 插件接口"
+    "updatedAt": "2026-12-22",
+    "notes": "Coding Plan（api.z.ai Bearer / open.bigmodel.cn 原始 Key）+ 无套餐时回落按量余额 GET /api/biz/account/query-customer-account-report（无 Bearer）；手动组织/项目支持 Team Plan ?type=2。CC Switch 注释声明国内站按量余额 2026-10-18 实测，国际站 api.z.ai 字段与币种待实测。"
   },
   {
     "family": "antigravity",
@@ -359,13 +359,13 @@
     "adapterRef": "src-tauri/src/providers/antigravity.rs",
     "adapterNeedle": "snapshot",
     "testRef": "src-tauri/src/providers/antigravity.rs",
-    "contractHash": "0f2f68e7d5907e63",
+    "contractHash": "0b19c708d694fff4",
     "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
     "apiRef": "docs/provider-api-verification.md",
     "estimatePolicy": "third_party_manual_binding",
     "modelDialSourceUrl": "https://modeldial.com/subscriptions",
-    "updatedAt": "2026-12-06",
-    "notes": "Antigravity 登录态/本地 IDE 数据"
+    "updatedAt": "2026-12-22",
+    "notes": "本地语言服务（hub_*.json + Orca/CLI cli_*.json 按 PID 匹配）+ Cloud Code OAuth（gemini:antigravity-unified / gemini:antigravity）；精确识别 UNSUPPORTED_CLIENT 与 403 SUBSCRIPTION_REQUIRED；消费扫描覆盖 ~/.gemini/antigravity*、Orca agy-sessions、~/.gemini/sessions 与 T3 Code，并纳入 -wal 缓存新鲜度。"
   },
   {
     "family": "deepseek",
@@ -442,26 +442,27 @@
   {
     "family": "ollama",
     "displayName": "Ollama",
-    "queryKind": "localOnly",
+    "queryKind": "composite",
     "unit": "tokens",
     "access": [
+      "api_key",
       "local"
     ],
-    "sourceClass": "local_only",
-    "provenance": "local_observed",
-    "evidenceLevel": "D",
-    "verification": "code_only",
+    "sourceClass": "vendor_coding_plan",
+    "provenance": "vendor_documented",
+    "evidenceLevel": "C",
+    "verification": "synthetic_test",
     "docsVerified": false,
-    "windowSource": "local_log",
+    "windowSource": "vendor_response",
     "adapterRef": "src-tauri/src/providers/ollama.rs",
     "adapterNeedle": "snapshot",
-    "testRef": "unverified",
-    "contractHash": "3a6e286df8ca08d8",
+    "testRef": "src-tauri/src/providers/ollama.rs",
+    "contractHash": "bab072157166a75a",
     "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
     "apiRef": "docs/provider-api-verification.md",
     "estimatePolicy": "none",
-    "updatedAt": "2026-12-06",
-    "notes": "本机 Ollama 服务"
+    "updatedAt": "2026-12-22",
+    "notes": "无 Key 时保持本机 127.0.0.1:11434 探测；有 Key 时查询 GET https://ollama.com/api/balance（Bearer，兼容 included 月度美元与旧 session/weekly，不混入 purchased.balance_usd；403 标账户暂停/权限拒绝）。仅合成单测，待真实 Key 实测。"
   },
   {
     "family": "codebuff",
@@ -1638,13 +1639,13 @@
     "adapterRef": "src-tauri/src/providers/mimo.rs",
     "adapterNeedle": "snapshot",
     "testRef": "src-tauri/src/providers/mimo.rs",
-    "contractHash": "4381a83cb258c5df",
+    "contractHash": "fb2458b533df9569",
     "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
     "apiRef": "docs/provider-api-verification.md",
     "estimatePolicy": "third_party_manual_binding",
     "modelDialSourceUrl": "https://modeldial.com/subscriptions",
-    "updatedAt": "2026-12-06",
-    "notes": "Token Plan 客户端/接口"
+    "updatedAt": "2026-12-22",
+    "notes": "Cookie Token Plan + Bearer 链补齐官方按量余额 GET https://api.xiaomimimo.com/v1/platform/balance（total_available - frozen_balance，is_available:false 不判 Key 失效）。"
   },
   {
     "family": "trae",
@@ -1932,7 +1933,79 @@
     "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
     "apiRef": "docs/provider-api-verification.md",
     "estimatePolicy": "none",
-    "updatedAt": "2026-12-06",
-    "notes": "官方 Coding Plan RPC"
+    "updatedAt": "2026-12-22",
+    "notes": "V4 签名 OpenAPI（Region=cn-beijing）：优先 GetAFPUsage / 兼容 GetAgentPlanAFPUsage，回落 GetCodingPlanUsage，解析 PlanType；bytes() 先行防截断误判。"
+  },
+  {
+    "family": "openkodo",
+    "displayName": "OpenKodo",
+    "queryKind": "nativeCodingPlan",
+    "unit": "tokens",
+    "access": [
+      "api_key"
+    ],
+    "sourceClass": "vendor_coding_plan",
+    "provenance": "vendor_documented",
+    "evidenceLevel": "C",
+    "verification": "synthetic_test",
+    "docsVerified": false,
+    "windowSource": "vendor_response",
+    "adapterRef": "src-tauri/src/providers/openkodo.rs",
+    "adapterNeedle": "snapshot",
+    "testRef": "src-tauri/src/providers/openkodo.rs",
+    "contractHash": "9f37ea3e54ee8d88",
+    "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
+    "apiRef": "docs/provider-api-verification.md",
+    "estimatePolicy": "none",
+    "updatedAt": "2026-12-22",
+    "notes": "GET https://api.openkodo.ai/api/plugin/usage（Bearer）；仅显示 5h/7d/月百分比，过滤 Go 零值时间 0001-，*_micros 不当美元余额。仅合成单测，待真实 Key 实测。"
+  },
+  {
+    "family": "api88",
+    "displayName": "88API",
+    "queryKind": "nativeBalance",
+    "unit": "tokens",
+    "access": [
+      "api_key"
+    ],
+    "sourceClass": "vendor_api_key",
+    "provenance": "vendor_documented",
+    "evidenceLevel": "C",
+    "verification": "synthetic_test",
+    "docsVerified": false,
+    "windowSource": "vendor_balance",
+    "adapterRef": "src-tauri/src/providers/api88.rs",
+    "adapterNeedle": "snapshot",
+    "testRef": "src-tauri/src/providers/api88.rs",
+    "contractHash": "122455f9a113a7a3",
+    "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
+    "apiRef": "docs/provider-api-verification.md",
+    "estimatePolicy": "none",
+    "updatedAt": "2026-12-22",
+    "notes": "GET {origin}/api/usage/token/（Bearer），严格白名单 HTTPS 88api.ai / 88api.net（含子域），单位 500000 = ¥1 CNY。仅合成单测，待真实 Key 实测。"
+  },
+  {
+    "family": "zenmux",
+    "displayName": "ZenMux",
+    "queryKind": "nativeCodingPlan",
+    "unit": "tokens",
+    "access": [
+      "api_key"
+    ],
+    "sourceClass": "vendor_coding_plan",
+    "provenance": "vendor_documented",
+    "evidenceLevel": "C",
+    "verification": "synthetic_test",
+    "docsVerified": false,
+    "windowSource": "vendor_response",
+    "adapterRef": "src-tauri/src/providers/zenmux.rs",
+    "adapterNeedle": "snapshot",
+    "testRef": "src-tauri/src/providers/zenmux.rs",
+    "contractHash": "c491fe8b6bb53148",
+    "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
+    "apiRef": "docs/provider-api-verification.md",
+    "estimatePolicy": "none",
+    "updatedAt": "2026-12-22",
+    "notes": "Bearer 查询 5h/周窗口与 USD 上限，严格白名单校验 HTTPS zenmux.ai（含子域）防 SSRF 与 Key 外泄。仅合成单测，端点路径与真实响应待实测。"
   }
 ]

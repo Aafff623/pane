@@ -26,6 +26,10 @@ const NAME: &str = "Z.ai";
 
 const QUOTA_PATH: &str = "/api/monitor/usage/quota/limit";
 const PLAN_PATH: &str = "/api/biz/subscription/list";
+const BALANCE_PATH: &str = "/api/biz/account/query-customer-account-report";
+const MAX_BODY_BYTES: usize = 128 * 1024;
+const ZHIPU_CN_BASE: &str = "https://open.bigmodel.cn";
+const ZAI_INTL_BASE: &str = "https://api.z.ai";
 
 /// One Zhipu domain. Both hosts share paths and JSON shape; only the auth
 /// spelling differs — api.z.ai accepts the Bearer form this module has
@@ -139,13 +143,42 @@ async fn fetch() -> Result<Snapshot, String> {
 }
 
 async fn fetch_with_key(key: &str) -> Result<Snapshot, String> {
+    if let Some((api_key, org_id, project_id)) = split_team_credential(key) {
+        return fetch_team_at(
+            &format!("{ZHIPU_CN_BASE}{QUOTA_PATH}"),
+            &api_key,
+            &org_id,
+            &project_id,
+        )
+        .await;
+    }
+    if let (Ok(org_id), Ok(project_id)) = (
+        std::env::var("ZAI_ORG_ID"),
+        std::env::var("ZAI_PROJECT_ID"),
+    ) {
+        let (org_id, project_id) = (org_id.trim(), project_id.trim());
+        if !org_id.is_empty() && !project_id.is_empty() {
+            return fetch_team_at(
+                &format!("{ZHIPU_CN_BASE}{QUOTA_PATH}"),
+                key,
+                org_id,
+                project_id,
+            )
+            .await;
+        }
+    }
+
     let mut rejected = 0usize;
     let mut empty = 0usize;
+    let mut empty_endpoints: Vec<&Endpoint> = Vec::new();
     for ep in &ENDPOINTS {
         match fetch_from(ep, key).await {
             Ok(snapshot) => return Ok(snapshot),
             Err(DomainErr::Auth) => rejected += 1,
-            Err(DomainErr::Empty) => empty += 1,
+            Err(DomainErr::Empty) => {
+                empty += 1;
+                empty_endpoints.push(ep);
+            }
             Err(DomainErr::Other(e)) => return Err(e),
         }
     }
@@ -155,10 +188,156 @@ async fn fetch_with_key(key: &str) -> Result<Snapshot, String> {
                 .into(),
         );
     }
+    if !empty_endpoints.is_empty() {
+        // Prefer CN first for balance fallback: CC Switch comments report CN
+        // open.bigmodel.cn was verified (2026-10-18); international api.z.ai
+        // currency/schema remains unverified (待实测).
+        let mut order = empty_endpoints;
+        order.sort_by_key(|ep| if ep.base == ZHIPU_CN_BASE { 0 } else { 1 });
+        for ep in order {
+            let is_cn = ep.base == ZHIPU_CN_BASE;
+            if let Some(snap) = fetch_payg_balance(ep.base, is_cn, key).await? {
+                return Ok(snap);
+            }
+        }
+    }
     if let Some(snap) = no_plan_setup(ENDPOINTS.len(), empty) {
         return Ok(snap);
     }
     Err("unexpected quota response shape (endpoint is undocumented)".into())
+}
+
+/// Optional manual Team Plan credential syntax: `<api_key>::<org_id>::<project_id>`.
+/// Team Plan IDs are never guessed from URLs.
+pub(crate) fn split_team_credential(raw: &str) -> Option<(String, String, String)> {
+    let mut parts = raw.trim().splitn(3, "::");
+    let key = parts.next()?.trim();
+    let org = parts.next()?.trim();
+    let project = parts.next()?.trim();
+    (!key.is_empty() && !org.is_empty() && !project.is_empty())
+        .then(|| (key.to_string(), org.to_string(), project.to_string()))
+}
+
+/// Explicit Zhipu GLM Team Plan query (CN host only, `?type=2`, raw API key
+/// without Bearer prefix, plus `bigmodel-organization` and `bigmodel-project`).
+/// Does NOT fall back to personal PAYG balance when Team Plan is empty.
+pub async fn snapshot_with_team(api_key: &str, org_id: &str, project_id: &str) -> Snapshot {
+    match fetch_team_at(
+        &format!("{ZHIPU_CN_BASE}{QUOTA_PATH}"),
+        api_key.trim(),
+        org_id.trim(),
+        project_id.trim(),
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(e) => Snapshot::error(ID, NAME, e),
+    }
+}
+
+async fn fetch_team_at(
+    quota_url_base: &str,
+    api_key: &str,
+    org_id: &str,
+    project_id: &str,
+) -> Result<Snapshot, String> {
+    if api_key.is_empty() || org_id.is_empty() || project_id.is_empty() {
+        return Err("Zhipu Team Plan requires api_key, organization_id and project_id".into());
+    }
+    let url = format!("{quota_url_base}?type=2");
+    let req = http()
+        .get(&url)
+        .header("Authorization", api_key)
+        .header("bigmodel-organization", org_id)
+        .header("bigmodel-project", project_id)
+        .header("Content-Type", "application/json")
+        .header("Accept-Language", "en-US,en");
+    let doc = match super::send_for_json(req, MAX_BODY_BYTES, "zhipu team quota")
+        .await
+        .map_err(|e| e.message)?
+    {
+        super::JsonReply::Body(doc) => doc,
+        super::JsonReply::Denied { status, retry_hint, .. } => {
+            return Err(format!("Zhipu Team Plan rejected credentials (HTTP {status}){retry_hint}"));
+        }
+        super::JsonReply::Failed { message, .. } => return Err(message),
+    };
+    if business_error(&doc) {
+        let msg = doc
+            .get("msg")
+            .and_then(Value::as_str)
+            .unwrap_or("business error");
+        return Err(format!("Zhipu Team Plan error: {msg}"));
+    }
+    let mut other = Vec::new();
+    let mut tokens = Vec::new();
+    collect_quota_metrics(doc.get("data").unwrap_or(&doc), &mut other, &mut tokens);
+    let mut metrics = Vec::new();
+    push_token_metrics(tokens, &mut metrics);
+    metrics.append(&mut other);
+    if metrics.is_empty() {
+        return Ok(Snapshot::needs_setup(
+            ID,
+            NAME,
+            Some("Zhipu Team Plan".into()),
+            vec![],
+            "No active Team Plan quota returned for this organization/project.",
+        ));
+    }
+    metrics.truncate(5);
+    Ok(Snapshot::ok(ID, NAME, Some("Zhipu Team Plan".into()), metrics))
+}
+
+async fn fetch_payg_balance(base: &str, is_cn: bool, key: &str) -> Result<Option<Snapshot>, String> {
+    let url = format!("{base}{BALANCE_PATH}");
+    // Raw key without Bearer prefix (matches CC Switch balance.rs).
+    let req = http()
+        .get(&url)
+        .header("Authorization", key)
+        .header("Accept", "application/json")
+        .header("Accept-Language", "en-US,en");
+    let doc = match super::send_for_json(req, MAX_BODY_BYTES, "zhipu balance")
+        .await
+        .map_err(|e| e.message)?
+    {
+        super::JsonReply::Body(doc) => doc,
+        super::JsonReply::Denied { .. } | super::JsonReply::Failed { .. } => return Ok(None),
+    };
+    Ok(parse_zhipu_balance(&doc, is_cn))
+}
+
+fn parse_zhipu_balance(doc: &Value, is_cn: bool) -> Option<Snapshot> {
+    if business_error(doc) {
+        return None;
+    }
+    let data = doc.get("data").filter(|d| d.is_object()).unwrap_or(doc);
+    let parse_num = |field: &str| {
+        data.get(field)
+            .and_then(|v| {
+                v.as_f64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+            })
+            .filter(|v| v.is_finite())
+    };
+    let available = parse_num("availableBalance").or_else(|| parse_num("balance"))?;
+    let sign = if is_cn { "¥" } else { "$" };
+    let label = if is_cn { "Balance" } else { "Balance (unverified USD)" };
+    let plan = if is_cn {
+        "Zhipu GLM · PAYG"
+    } else {
+        "Z.ai · PAYG (unverified)"
+    };
+    let mut metrics = vec![super::balance_metric(sign, available.max(0.0), label, "")?];
+    if let Some(frozen) = parse_num("frozenBalance").filter(|v| *v > 0.0) {
+        metrics.push(Metric::text("Frozen", format!("{sign}{frozen:.2}")));
+    }
+    if !is_cn {
+        metrics.push(Metric::text(
+            "Verification",
+            "api.z.ai balance schema/currency pending live check".into(),
+        ));
+    }
+    Some(Snapshot::ok(ID, NAME, Some(plan.into()), metrics))
 }
 
 /// A valid key that simply has no Coding Plan is a state, not a broken
@@ -592,5 +771,79 @@ mod tests {
             &json!({"code": 200, "data": {"limits": []}})
         ));
         assert!(!business_error(&json!({"limits": []})));
+    }
+
+    #[test]
+    fn payg_balance_parses_available_frozen_and_marks_intl_unverified() {
+        let cn = json!({
+            "code": 200,
+            "success": true,
+            "data": { "balance": "120.50", "availableBalance": "100.25", "frozenBalance": "20.25" }
+        });
+        let snap = parse_zhipu_balance(&cn, true).expect("cn balance");
+        assert_eq!(snap.plan.as_deref(), Some("Zhipu GLM · PAYG"));
+        assert_eq!(snap.metrics[0].value.as_deref(), Some("¥100.25 left"));
+        assert_eq!(snap.metrics[1].label, "Frozen");
+        assert_eq!(snap.metrics[1].value.as_deref(), Some("¥20.25"));
+
+        let intl = json!({
+            "success": true,
+            "data": { "balance": 12.5 }
+        });
+        let snap_intl = parse_zhipu_balance(&intl, false).expect("intl balance");
+        assert_eq!(snap_intl.plan.as_deref(), Some("Z.ai · PAYG (unverified)"));
+        assert!(snap_intl.metrics.iter().any(|m| m.label == "Verification"));
+
+        assert!(parse_zhipu_balance(&json!({"success": false, "msg": "nope"}), true).is_none());
+        assert!(parse_zhipu_balance(&json!({"success": true, "data": {}}), true).is_none());
+        let _ = ZAI_INTL_BASE;
+    }
+
+    #[test]
+    fn team_credential_parses_manual_org_and_project_only() {
+        assert_eq!(
+            split_team_credential("k::org1::proj2"),
+            Some(("k".into(), "org1".into(), "proj2".into()))
+        );
+        assert_eq!(split_team_credential("only-key"), None);
+        assert_eq!(split_team_credential("k::org1::"), None);
+    }
+
+    #[tokio::test]
+    async fn team_plan_sends_raw_auth_org_and_project_headers_with_type_2() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"code":200,"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"percentage":25}]}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            req
+        });
+        let snap = fetch_team_at(
+            &format!("http://{addr}/api/monitor/usage/quota/limit"),
+            "test-team-key",
+            "org-123",
+            "proj-456",
+        )
+        .await
+        .expect("team snap");
+        let raw_req = server.await.unwrap().to_ascii_lowercase();
+        assert!(raw_req.contains("?type=2"));
+        assert!(raw_req.contains("authorization: test-team-key\r\n"));
+        assert!(!raw_req.contains("authorization: bearer "));
+        assert!(raw_req.contains("bigmodel-organization: org-123"));
+        assert!(raw_req.contains("bigmodel-project: proj-456"));
+        assert_eq!(snap.plan.as_deref(), Some("Zhipu Team Plan"));
+        assert_eq!(snap.metrics[0].used_percent, Some(25.0));
     }
 }

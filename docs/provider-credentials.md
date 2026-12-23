@@ -102,7 +102,7 @@
 | 编程 | Cursor（`cursor`） | `%APPDATA%/Cursor/User/globalStorage/state.vscdb`（SQLite 数据库） | 读取编辑器会话后联网查用量；和直接读文本 `.json` 不同，后台接口可能随编辑器变化 |
 | 编程 | GitHub Copilot（`copilot`） | `%LOCALAPPDATA%/github-copilot/apps.json`、`hosts.json`；`gh/hosts.yml` 与系统凭据存储 | 选 `github.com` 对应登录后联网查配额；不应误用其他 GitHub 主机的 token |
 | 编程 | Grok（`grok`） | `~/.grok/auth.json` | 读 CLI OAuth 后联网查窗口，可刷新有效会话；网络失败不等于登录失效 |
-| 编程 | Antigravity（`antigravity`） | 正在运行的 IDE `language_server` 进程／本地接口；系统凭据 `gemini:antigravity` 作为候选回退 | 读取模型额度与重置；部分路径要求 IDE 正在运行。**不是某个固定 JSON 文件，也不是离线额度** |
+| 编程 | Antigravity（`antigravity`） | 正在运行的 IDE `language_server` 进程／本地接口；系统凭据 `gemini:antigravity-unified`（旧版 `gemini:antigravity`）作为候选回退 | 读取模型额度与重置；部分路径要求 IDE 正在运行。**不是某个固定 JSON 文件，也不是离线额度** |
 | 编程 | Devin（`devin`） | `%APPDATA%/devin/credentials.toml`、`%LOCALAPPDATA%/devin/credentials.toml`、`~/.local/share/devin/credentials.toml` | 读取登录后联网查日／周窗口；候选目录取决于平台与安装方式，兼容适配 |
 | 编程 | OpenCode（`opencode`） | `~/.local/share/opencode/auth.json` 的 `opencode-go`；同目录 `opencode.db`（SQLite） | key 联网查 Go；数据库统计本机消费，不能代表跨设备总量；查询时处理数据库 WAL，避免把未落盘记录漏算 |
 | 编程 | OpenRouter（`openrouter`） | OpenCode `~/.local/share/opencode/auth.json` 的 `openrouter` | 复用对应 key 后联网；权限边界同表一，不会因来自 OpenCode 就获得 Management 权限 |

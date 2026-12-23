@@ -27,6 +27,67 @@
         <span></span><span></span><span></span><span></span>
       </div>
     </div>
+    <!-- Boot watchdog: independent of the module bundle so a failed or hung
+         WebView load still reloads once and then shows recovery guidance. -->
+    <script>
+      (function () {
+        var READY_TIMEOUT_MS = 9000;
+        var RELOAD_KEY = "pane.bootReloadAttempted";
+        var startedAt = Date.now();
+        var ready = false;
+        var timer = 0;
+        function report(event, detail) {
+          try {
+            var internals = window.__TAURI_INTERNALS__;
+            if (internals && typeof internals.invoke === "function") {
+              internals.invoke("report_startup_event", { event: event, detail: detail || null }).catch(function () {});
+            }
+          } catch (e) {}
+        }
+        function reloadAttempted() {
+          try { return window.sessionStorage.getItem(RELOAD_KEY) === "1"; } catch (e) { return false; }
+        }
+        function markReloadAttempted() {
+          try { window.sessionStorage.setItem(RELOAD_KEY, "1"); } catch (e) {}
+        }
+        function clearReloadAttempt() {
+          try { window.sessionStorage.removeItem(RELOAD_KEY); } catch (e) {}
+        }
+        function showRecovery() {
+          try { document.documentElement.classList.add("boot-timeout"); } catch (e) {}
+        }
+        function onTimeout() {
+          if (ready) return;
+          if (!reloadAttempted()) {
+            markReloadAttempted();
+            report("boot_timeout_reload", "UI did not become ready within " + READY_TIMEOUT_MS + "ms; reloading once");
+            try { window.location.reload(); } catch (e) { showRecovery(); }
+            return;
+          }
+          report("boot_timeout_recovery", "UI still not ready after one reload");
+          showRecovery();
+        }
+        function markReady() {
+          if (ready) return;
+          ready = true;
+          if (timer) { window.clearTimeout(timer); timer = 0; }
+          clearReloadAttempt();
+          report("ui_ready", (Date.now() - startedAt) + "ms");
+        }
+        window.__paneBoot = { ready: markReady, report: report, timeoutMs: READY_TIMEOUT_MS };
+        timer = window.setTimeout(onTimeout, READY_TIMEOUT_MS);
+        window.addEventListener("error", function (event) {
+          if (ready) return;
+          var target = event && event.target;
+          if (target && (target.tagName === "SCRIPT" || target.tagName === "LINK" || target.tagName === "IMG")) {
+            var src = String(target.src || target.href || "").split("?")[0].slice(0, 160);
+            report("webview_resource_failed", target.tagName.toLowerCase() + " " + src);
+          } else if (event && event.message) {
+            report("webview_script_error", String(event.message).slice(0, 160));
+          }
+        }, true);
+      })();
+    </script>
     <!-- Liquid-glass lens (prasen.dev original): rounded-rect SDF lens map —
          refraction hugs the rim, center stays optically flat — with R/G/B
          displaced at different strengths for a real prism fringe. Filter

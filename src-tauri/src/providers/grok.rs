@@ -179,14 +179,14 @@ async fn cli_access_token(path: &std::path::Path) -> Result<String, String> {
             .form(&form)
             .send()
             .await
-            .map_err(|e| format!("token refresh: {e}"))?;
+            .map_err(|e| format!("token refresh: {}", super::error_chain(&e)))?;
         if resp.status().as_u16() == 404 {
             resp = http()
                 .post(format!("{issuer}/oauth/token"))
                 .form(&form)
                 .send()
                 .await
-                .map_err(|e| format!("token refresh: {e}"))?;
+                .map_err(|e| format!("token refresh: {}", super::error_chain(&e)))?;
         }
         if !resp.status().is_success() {
             return Err(format!(
@@ -269,7 +269,7 @@ async fn fetch_with_token(token: &str, id: &str, name: &str) -> Result<Snapshot,
     let (billing_resp, settings_resp, user_resp, resets_result) =
         tokio::join!(billing_req, settings_req, user_req, resets_req);
 
-    let billing_resp = billing_resp.map_err(|e| format!("billing request: {e}"))?;
+    let billing_resp = billing_resp.map_err(|e| format!("billing request: {}", super::error_chain(&e)))?;
     if billing_resp.status().as_u16() == 401 || billing_resp.status().as_u16() == 403 {
         return Err("Grok session expired — run the Grok CLI once to refresh it".into());
     }
