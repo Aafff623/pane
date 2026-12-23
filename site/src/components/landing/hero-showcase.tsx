@@ -110,10 +110,10 @@ type SpendSlice = {
   color: string;
   shareToday: number;
   share7d: number;
-  tokensToday: string;
-  tokens7d: string;
-  costToday: string;
-  cost7d: string;
+  tokensTodayM: number;
+  tokens7dB: number;
+  costToday: number;
+  cost7d: number;
 };
 
 const SPEND_SLICES: readonly SpendSlice[] = [
@@ -125,10 +125,10 @@ const SPEND_SLICES: readonly SpendSlice[] = [
     color: "#3b82f6",
     shareToday: 0.44,
     share7d: 0.39,
-    tokensToday: "548M",
-    tokens7d: "3.12B",
-    costToday: "$14.20",
-    cost7d: "$81.40",
+    tokensTodayM: 548,
+    tokens7dB: 3.12,
+    costToday: 14.2,
+    cost7d: 81.4,
   },
   {
     id: "gemini",
@@ -138,10 +138,10 @@ const SPEND_SLICES: readonly SpendSlice[] = [
     color: "#60a5fa",
     shareToday: 0.24,
     share7d: 0.27,
-    tokensToday: "298M",
-    tokens7d: "2.16B",
-    costToday: "$18.40",
-    cost7d: "$132.10",
+    tokensTodayM: 298,
+    tokens7dB: 2.16,
+    costToday: 18.4,
+    cost7d: 132.1,
   },
   {
     id: "claude",
@@ -151,10 +151,10 @@ const SPEND_SLICES: readonly SpendSlice[] = [
     color: "#eab308",
     shareToday: 0.19,
     share7d: 0.21,
-    tokensToday: "236M",
-    tokens7d: "1.68B",
-    costToday: "$11.80",
-    cost7d: "$84.00",
+    tokensTodayM: 236,
+    tokens7dB: 1.68,
+    costToday: 11.8,
+    cost7d: 84.0,
   },
   {
     id: "minimax",
@@ -164,10 +164,10 @@ const SPEND_SLICES: readonly SpendSlice[] = [
     color: "#22c55e",
     shareToday: 0.13,
     share7d: 0.13,
-    tokensToday: "162M",
-    tokens7d: "1.04B",
-    costToday: "$4.20",
-    cost7d: "$26.90",
+    tokensTodayM: 162,
+    tokens7dB: 1.04,
+    costToday: 4.2,
+    cost7d: 26.9,
   },
 ];
 
@@ -312,13 +312,16 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
   const tabFill = reducedMotion ? 1 : Math.min(1, t / ACT_DURATION);
 
   // Act 1 (Quota) story state:
-  // 0..1.3s: build in; 1.9..4.1s: switch 5h -> 7d; 4.2..5.8s: open ClinePass Account 1-5 pool; 5.8..6.5s: refresh spin & back to rest
+  // 0..1.3s: build in; 2.1..5.7s: switch 5h -> 7d; 3.8..6.0s: open ClinePass Account 1-5 pool; 5.65..6.4s: refresh spin & back to rest
   const quotaWindow: "5h" | "7d" = t >= 2.1 && t < 5.7 ? "7d" : "5h";
   const quotaPoolOpen = reducedMotion || (t >= 3.8 && t < 6.0);
   const quotaFocusId =
     t >= 3.7 && t < 6.0 ? "clinepass" : t >= 2.0 && t < 3.6 ? "firecrawl" : null;
   const quotaRefreshing = t >= 5.65 && t < 6.4;
-  const weekly = easeInOut((t - 2.1) / .85) - easeInOut((t - 5.7) / .85);
+  const weekly = easeInOut((t - 2.1) / 0.85) - easeInOut((t - 5.7) / 0.85);
+  const poolAlpha = reducedMotion
+    ? 1
+    : easeOutCubic((t - 3.75) / 0.35) * (1 - easeInOut((t - 5.7) / 0.35));
   // Percentage coordinates inside appFrame so cursor lands accurately across widths
   const quotaCursorPos = trackPoint(
     [
@@ -336,31 +339,33 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
   const showQuotaCursor = !reducedMotion && activeId === "quota" && t >= 1.2 && t <= 6.5;
 
   // Act 2 (Local spend) story state:
-  // 0..1.1s: donut sweeps clockwise & KPI counts up; 1.4..5.2s: slices highlight one by one; 3.4..5.6s: switch Today -> 7 Days
+  // 0..1.1s: donut sweeps clockwise & KPI counts up; 1.35..6.1s: slices highlight one by one; 3.5..6.0s: morph Today -> 7 Days
   const spendRange: "today" | "7d" = t >= 3.5 && t < 6.0 ? "7d" : "today";
+  const spendMix = reducedMotion
+    ? 0
+    : easeInOut((t - 3.5) / 0.75) - easeInOut((t - 6.0) / 0.75);
   const donutSweep = reducedMotion ? 1 : easeInOut((t - 0.15) / 1.05);
   const kpiScale = reducedMotion ? 1 : easeOutCubic((t - 0.15) / 0.95);
   const activeSliceIdx =
     reducedMotion || t < 1.35 || t > 6.1
       ? 0
       : Math.min(SPEND_SLICES.length - 1, Math.floor((t - 1.35) / 1.15) % SPEND_SLICES.length);
-  const headlineTokens =
-    spendRange === "7d"
-      ? `${(8.0 * kpiScale).toFixed(2)}B`
-      : `${(1.24 * kpiScale).toFixed(2)}B`;
-  const headlineUsd =
-    spendRange === "7d"
-      ? `$${(324.4 * kpiScale).toFixed(2)}`
-      : `$${(48.6 * kpiScale).toFixed(2)}`;
+  const totalTokensB = (1.24 + spendMix * (8.0 - 1.24)) * kpiScale;
+  const totalUsdVal = (48.6 + spendMix * (324.4 - 48.6)) * kpiScale;
+  const headlineTokens = `${totalTokensB.toFixed(2)}B`;
+  const headlineUsd = `$${totalUsdVal.toFixed(2)}`;
 
   // Act 3 (Routing) story state:
-  // 0..1.1s: connectors draw on; 1.2..4.0s: blue pulses flow Codex -> Primary Account 1;
-  // 4.0..6.2s: failover amber pulse reroutes to Backup Account 2; 6.2..6.8s: settle
-  const routeDraw = reducedMotion ? 1 : easeInOut((t - 0.15) / 0.9);
-  const routeFailover = !reducedMotion && t >= 3.8 && t < 6.15;
-  const pulse1T = (t * 0.65) % 1;
-  const pulse2T = ((t * 0.65) + 0.5) % 1;
-  const backup = easeInOut((t - 3.55) / .5) - easeInOut((t - 5.9) / .5);
+  // 0..0.95s: connectors draw on; 1.0..3.2s: Codex blue pulses -> Primary Account 1;
+  // 3.2..5.2s: Codex rate-limit failover -> amber reroute to Backup Account 3;
+  // 5.2..6.8s: switch cleanly to Claude Code -> slate/blue pulse -> Account 2
+  const routeDraw = reducedMotion ? 1 : easeInOut((t - 0.15) / 0.85);
+  const routeSource: "codex" | "claude" = !reducedMotion && t >= 5.2 ? "claude" : "codex";
+  const routeFailover = !reducedMotion && t >= 3.25 && t < 5.2;
+  const pulse1T = (t * 0.68) % 1;
+  const pulse2T = ((t * 0.68) + 0.45) % 1;
+  const backup = easeInOut((t - 3.2) / 0.45) - easeInOut((t - 5.15) / 0.45);
+  const claudeFocus = easeInOut((t - 5.15) / 0.4);
 
   // SVG routing curve coordinates (viewBox 0 0 960 368: left col 0..220, open channel 220..320, right card 320..960)
   const pathPrimary: [
@@ -399,6 +404,23 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
   const dotA = cubicAt(...pathPrimary, pulse1T);
   const rerouted = cubicAt(...pathBackup, pulse1T);
   const dotB = cubicAt(...pathSecondary, pulse2T);
+  const pulses = [
+    {
+      point: dotA,
+      color: "#60a5fa",
+      opacity: (1 - backup) * (1 - claudeFocus * 0.85),
+    },
+    {
+      point: rerouted,
+      color: "#facc15",
+      opacity: backup,
+    },
+    {
+      point: dotB,
+      color: claudeFocus > 0.3 ? "#60a5fa" : "#cbd5e1",
+      opacity: 0.48 + claudeFocus * 0.52,
+    },
+  ];
 
   // Donut SVG math (radius 70, circumference ~439.82)
   const donutR = 70;
@@ -413,7 +435,9 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
           role="tablist"
           aria-label={lang === "zh" ? "产品界面切换" : "Product views"}
         >
-          <span className={styles.slider} aria-hidden="true" style={{transform:`translateX(${ACT_ORDER.indexOf(activeId)*100}%)`}} />
+          <span className={styles.slider} aria-hidden="true" style={{ transform: `translateX(${ACT_ORDER.indexOf(activeId) * 100}%)` }}>
+            <span className={styles.sliderProgress} style={{ transform: `scaleX(${tabFill})` }} />
+          </span>
           {TABS.map((tab) => {
             const selected = tab.id === activeId;
             return (
@@ -427,13 +451,6 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                 className={`${styles.tabBtn} ${selected ? styles.tabBtnActive : ""}`}
               >
                 {tab.label[lang]}
-                {selected ? (
-                  <span
-                    className={styles.tabProgress}
-                    style={{ transform: `scaleX(${tabFill})` }}
-                    aria-hidden="true"
-                  />
-                ) : null}
               </button>
             );
           })}
@@ -516,18 +533,27 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                   <span className={styles.segItem}>{lang === "zh" ? "主力分组" : "Primary"}</span>
                   <span className={styles.segItem}>{lang === "zh" ? "工作分组" : "Work"}</span>
                 </div>
-                <div className={`${styles.segGroup} ${styles.uUp}`} style={{ ["--d" as string]: "200ms" }}>
-                  <span className={`${styles.segItem} ${quotaWindow === "5h" ? styles.segItemActive : ""}`}>5h</span>
-                  <span className={`${styles.segItem} ${quotaWindow === "7d" ? styles.segItemActive : ""}`}>7d</span>
+                <div className={`${styles.segTrack} ${styles.segTrack3} ${styles.uUp}`} style={{ ["--d" as string]: "200ms" }}>
+                  <span
+                    className={styles.segSlider}
+                    aria-hidden="true"
+                    style={{ transform: `translateX(${quotaWindow === "7d" ? 100 : 0}%)` }}
+                  />
+                  <span className={`${styles.segItem} ${quotaWindow === "5h" ? styles.segItemOn : ""}`}>5h</span>
+                  <span className={`${styles.segItem} ${quotaWindow === "7d" ? styles.segItemOn : ""}`}>7d</span>
                   <span className={styles.segItem}>{lang === "zh" ? "按月" : "Month"}</span>
                 </div>
               </div>
 
               <div className={styles.quotaGrid}>
                 {QUOTA_ITEMS.map((item, idx) => {
-                  const reveal = reducedMotion ? 1 : easeInOut((t - .32 - idx * .085) / 1.1);
-                  const pct = Math.round((item.pct5h + weekly * (item.pct7d - item.pct5h)) * reveal);
-                  const tone = toneForPct(pct);
+                  const reveal = reducedMotion ? 1 : easeInOut((t - 0.32 - idx * 0.085) / 1.05);
+                  const rawPct = Math.max(
+                    0,
+                    Math.min(100, (item.pct5h + weekly * (item.pct7d - item.pct5h)) * reveal),
+                  );
+                  const pct = Math.round(rawPct);
+                  const tone = toneForPct(rawPct);
                   const focused = quotaFocusId === item.id;
                   return (
                     <div
@@ -561,7 +587,7 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                         <div
                           className={`${styles.barFill} ${tone.fill}`}
                           style={{
-                            clipPath: `inset(0 ${100 - (item.pct5h + weekly * (item.pct7d - item.pct5h)) * reveal}% 0 0 round 4px)`,
+                            clipPath: `inset(0 ${100 - rawPct}% 0 0 round 4px)`,
                           }}
                         />
                       </div>
@@ -572,11 +598,21 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                       </div>
 
                       {item.pool ? (
-                        <div className={styles.poolDrawer} aria-hidden={!quotaPoolOpen}>
+                        <div
+                          className={styles.poolDrawer}
+                          aria-hidden={!quotaPoolOpen}
+                          style={{ opacity: poolAlpha, borderTopColor: `rgba(255,255,255,${0.09 * poolAlpha})` }}
+                        >
                           {POOL_ACCOUNTS.map((acct, aIdx) => (
                             <span
                               key={acct.id}
-                              style={{opacity:reducedMotion ? 1 : easeOutCubic((t-3.8-aIdx*.075)/.5)*(1-easeInOut((t-5.6)/.4)),transform:`translateY(${reducedMotion ? 0 : 10*(1-easeOutCubic((t-3.8-aIdx*.075)/.7))}px)`}}
+                              style={{
+                                opacity: reducedMotion
+                                  ? 1
+                                  : easeOutCubic((t - 3.8 - aIdx * 0.075) / 0.45) *
+                                    (1 - easeInOut((t - 5.65) / 0.35)),
+                                transform: `translateY(${reducedMotion ? 0 : 8 * (1 - easeOutCubic((t - 3.8 - aIdx * 0.075) / 0.6))}px)`,
+                              }}
                               className={`${styles.acctPill} ${aIdx === 0 ? styles.acctPillActive : ""}`}
                             >
                               <span
@@ -669,7 +705,7 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                       strokeWidth="16"
                     />
                     {SPEND_SLICES.map((slice, idx) => {
-                      const share = spendRange === "7d" ? slice.share7d : slice.shareToday;
+                      const share = slice.shareToday + spendMix * (slice.share7d - slice.shareToday);
                       const segLen = Math.max(0, share * donutC - 4);
                       const offset = -donutAcc * donutC;
                       donutAcc += share;
@@ -715,6 +751,16 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                 <div className={styles.spendList}>
                   {SPEND_SLICES.map((slice, idx) => {
                     const isActive = idx === activeSliceIdx;
+                    const rowTokensB =
+                      (slice.tokensTodayM / 1000 +
+                        spendMix * (slice.tokens7dB - slice.tokensTodayM / 1000)) *
+                      kpiScale;
+                    const rowCost =
+                      (slice.costToday + spendMix * (slice.cost7d - slice.costToday)) * kpiScale;
+                    const rowTokenText =
+                      rowTokensB >= 1
+                        ? `${rowTokensB.toFixed(2)}B`
+                        : `${Math.round(rowTokensB * 1000)}M`;
                     return (
                       <div
                         key={slice.id}
@@ -730,12 +776,8 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                           </div>
                         </div>
                         <div className={styles.spendVal}>
-                          <div className={styles.spendTokens}>
-                            {spendRange === "7d" ? slice.tokens7d : slice.tokensToday}
-                          </div>
-                          <div className={styles.spendCost}>
-                            {spendRange === "7d" ? slice.cost7d : slice.costToday}
-                          </div>
+                          <div className={styles.spendTokens}>{rowTokenText}</div>
+                          <div className={styles.spendCost}>${rowCost.toFixed(2)}</div>
                         </div>
                       </div>
                     );
@@ -757,7 +799,9 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                     Magpie · {lang === "zh" ? "只读观测" : "read-only"}
                   </span>
                   <span
-                    className={`${styles.pill} ${routeFailover ? styles.pillAmber : styles.pillGreen} ${styles.uPop}`}
+                    className={`${styles.pill} ${
+                      routeFailover ? styles.pillAmber : routeSource === "claude" ? styles.pillBlue : styles.pillGreen
+                    } ${styles.uPop}`}
                     style={{ ["--d" as string]: "160ms" }}
                   >
                     <span className={styles.dot} />
@@ -765,14 +809,23 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                       ? lang === "zh"
                         ? "已自动切流至账号三"
                         : "Rerouted to Account 3"
-                      : lang === "zh"
-                        ? "主力链路响应中"
-                        : "Primary responding"}
+                      : routeSource === "claude"
+                        ? lang === "zh"
+                          ? "Claude Code · 账号二审查中"
+                          : "Claude Code · Account 2 reviewing"
+                        : lang === "zh"
+                          ? "主力链路响应中"
+                          : "Primary responding"}
                   </span>
                 </div>
-                <div className={`${styles.segGroup} ${styles.uDown}`} style={{ ["--d" as string]: "140ms" }}>
-                  <span className={`${styles.segItem} ${styles.segItemActive}`}>Codex</span>
-                  <span className={styles.segItem}>Claude Code</span>
+                <div className={`${styles.segTrack} ${styles.segTrack2} ${styles.uDown}`} style={{ ["--d" as string]: "140ms" }}>
+                  <span
+                    className={styles.segSlider}
+                    aria-hidden="true"
+                    style={{ transform: `translateX(${routeSource === "claude" ? 100 : 0}%)` }}
+                  />
+                  <span className={`${styles.segItem} ${routeSource === "codex" ? styles.segItemOn : ""}`}>Codex</span>
+                  <span className={`${styles.segItem} ${routeSource === "claude" ? styles.segItemOn : ""}`}>Claude Code</span>
                 </div>
               </div>
 
@@ -785,39 +838,48 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                       fill="none"
                       stroke="#60a5fa"
                       strokeWidth="2.2"
-                      opacity={1-backup*.8}
+                      opacity={Math.max(0.16, 1 - backup * 0.8 - claudeFocus * 0.72)}
                     />
                     <path
                       d="M 220 192 C 270 192, 270 212, 320 212"
                       fill="none"
-                      stroke="rgba(148,163,184,0.45)"
-                      strokeWidth="1.6"
-                      strokeDasharray="5 5"
+                      stroke={claudeFocus > 0.3 ? "#60a5fa" : "rgba(148,163,184,0.45)"}
+                      strokeWidth={claudeFocus > 0.3 ? "2.2" : "1.6"}
+                      strokeDasharray={claudeFocus > 0.3 ? undefined : "5 5"}
                       opacity={routeDraw}
                     />
                     <path
                       d="M 220 110 C 275 110, 265 304, 320 304"
                       fill="none"
                       stroke="#facc15"
-                      strokeWidth="2"
-                      opacity={.12+backup*.88}
+                      strokeWidth="2.2"
+                      opacity={0.12 + backup * 0.88}
                     />
                     </g>
-
-                    {/* Traveling pulses along Bezier curves */}
-                    {!reducedMotion && routeDraw > 0.7 ? (
-                      <>
-                        {[dotA,rerouted,dotB].map(([horizontal,vertical],index) =>
-                          <g key={index} transform={`translate(${horizontal} ${vertical})`} fill={["#60a5fa","#facc15","#cbd5e1"][index]} opacity={[1-backup,backup,.65][index]}>
-                            <circle r="9" opacity=".2" /><circle r="3.8" />
-                          </g>)}
-                      </>
-                    ) : null}
                   </svg>
+
+                  {/* Non-distorted circular pulse dots moving along the exact Bezier coordinates */}
+                  {!reducedMotion && routeDraw > 0.7 ? (
+                    <div className={styles.pulseLayer} aria-hidden="true">
+                      {pulses.map((pulse, index) => (
+                        <div
+                          key={index}
+                          className={styles.pulseSlot}
+                          style={{
+                            transform: `translate(${(pulse.point[0] / 960) * 100}%, ${(pulse.point[1] / 368) * 100}%)`,
+                            opacity: pulse.opacity,
+                          }}
+                        >
+                          <span className={styles.pulseHalo} style={{ background: pulse.color }} />
+                          <span className={styles.pulseDot} style={{ background: pulse.color }} />
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
 
                   <div className={styles.routeSources}>
                     <div
-                      className={`${styles.sourceNode} ${styles.sourceNodeActive} ${styles.uLeft}`}
+                      className={`${styles.sourceNode} ${routeSource === "codex" ? styles.sourceNodeActive : ""} ${styles.uLeft}`}
                       style={{ ["--d" as string]: "160ms" }}
                     >
                       <img src="/logos/providers/codex.svg" alt="" width={20} height={20} className={styles.providerLogo} />
@@ -826,7 +888,10 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                         <div className={styles.spendTool}>{lang === "zh" ? "工作区 · 主会话" : "Workspace · primary"}</div>
                       </div>
                     </div>
-                    <div className={`${styles.sourceNode} ${styles.uLeft}`} style={{ ["--d" as string]: "230ms" }}>
+                    <div
+                      className={`${styles.sourceNode} ${routeSource === "claude" ? styles.sourceNodeActive : ""} ${styles.uLeft}`}
+                      style={{ ["--d" as string]: "230ms" }}
+                    >
                       <img src="/logos/providers/claude.svg" alt="" width={20} height={20} className={styles.providerLogo} />
                       <div>
                         <div className={styles.providerName}>Claude Code</div>
@@ -848,19 +913,28 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                       <span className={styles.poolBadge}>3/3</span>
                     </div>
 
-                    <div className={`${styles.targetCard} ${!routeFailover ? styles.targetResponding : ""}`}>
+                    <div className={`${styles.targetCard} ${routeSource === "codex" && !routeFailover ? styles.targetResponding : ""}`}>
                       <div className={styles.targetTop}>
                         <span className={styles.targetName}>
                           {lang === "zh" ? "账号一 · 主力" : "Account 1 · Primary"}
                         </span>
-                        <span className={`${styles.cardPct} ${!routeFailover ? styles.toneBlue : styles.toneYellow}`}>
-                          {!routeFailover
+                        <span
+                          className={`${styles.cardPct} ${
+                            routeFailover ? styles.toneYellow : routeSource === "claude" ? "" : styles.toneBlue
+                          }`}
+                          style={routeSource === "claude" && !routeFailover ? { color: "#9ca3af" } : undefined}
+                        >
+                          {routeFailover
                             ? lang === "zh"
-                              ? "响应中"
-                              : "Responding"
-                            : lang === "zh"
                               ? "触顶切流"
-                              : "Rate limited"}
+                              : "Rate limited"
+                            : routeSource === "claude"
+                              ? lang === "zh"
+                                ? "已恢复待命"
+                                : "Cooling down"
+                              : lang === "zh"
+                                ? "响应中"
+                                : "Responding"}
                         </span>
                       </div>
                       <div className={styles.targetMeta}>
@@ -869,13 +943,22 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                       </div>
                     </div>
 
-                    <div className={styles.targetCard}>
+                    <div className={`${styles.targetCard} ${routeSource === "claude" ? styles.targetResponding : ""}`}>
                       <div className={styles.targetTop}>
                         <span className={styles.targetName}>
                           {lang === "zh" ? "账号二 · 均衡" : "Account 2 · Balanced"}
                         </span>
-                        <span className={`${styles.cardPct}`} style={{ color: "#9ca3af" }}>
-                          {lang === "zh" ? "承接审查" : "Reviewing"}
+                        <span
+                          className={`${styles.cardPct} ${routeSource === "claude" ? styles.toneBlue : ""}`}
+                          style={routeSource === "claude" ? undefined : { color: "#9ca3af" }}
+                        >
+                          {routeSource === "claude"
+                            ? lang === "zh"
+                              ? "承接审查"
+                              : "Serving review"
+                            : lang === "zh"
+                              ? "审查待命"
+                              : "Reviewing"}
                         </span>
                       </div>
                       <div className={styles.targetMeta}>

@@ -43,26 +43,108 @@
   width:calc((100% - 8px)/3);
   border-radius:inherit;
   background:var(--primary);
+  overflow:hidden;
   transition:transform .55s var(--e);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+
+.sliderProgress {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.16);
+  transform-origin: left center;
+  transform: scaleX(0);
+  pointer-events: none;
+}
+
+:global(.dark) .sliderProgress {
+  background: rgba(17, 18, 20, 0.14);
 }
 
 .root .tabBtnActive,.root .tabBtnActive:hover {
   color:var(--primary-foreground);
 }
 
-.tabProgress {
+.segTrack {
+  position: relative;
+  display: inline-grid;
+  align-items: center;
+  padding: 3px;
+  border-radius: 10px;
+  background: #191c22;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.segTrack2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.segTrack3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.segSlider {
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  border-radius: 7px;
+  background: #272b34;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: transform 0.5s var(--e);
+  pointer-events: none;
+}
+
+.segTrack2 .segSlider {
+  width: calc((100% - 6px) / 2);
+}
+
+.segTrack3 .segSlider {
+  width: calc((100% - 6px) / 3);
+}
+
+.segTrack .segItem {
+  position: relative;
+  z-index: 1;
+  text-align: center;
+  white-space: nowrap;
+  transition: color 0.3s var(--e2);
+}
+
+.segTrack .segItemOn {
+  color: #f9fafb;
+}
+
+.pulseLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.pulseSlot {
+  position: absolute;
+  inset: 0;
+  will-change: transform, opacity;
+}
+
+.pulseDot {
   position: absolute;
   left: 0;
-  bottom: 0;
-  height: 2px;
-  width: 100%;
-  background:currentColor;
-  opacity:.6;
-  box-shadow:0 0 6px currentColor;
-  transform-origin: left center;
-  transform: scaleX(0);
-  pointer-events: none;
+  top: 0;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 999px;
+}
+
+.pulseHalo {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  border-radius: 999px;
+  opacity: 0.24;
 }
 
 /* Outer paper-bordered stage shell matching Multica's crisp frame */
@@ -138,7 +220,13 @@
 .root[data-paused=true] .scene * {animation:none}
 .poolDrawer[aria-hidden=true] {opacity:0;transform:translateY(8px)}
 .scene .providerCard {--start:translateY(24px) scale(.985);box-shadow:inset 0 1px #ffffff08,0 5px 14px #0001}
-.scene .providerLogo {background:#f3f4f6;width:24px;height:24px}
+.scene .providerLogo {
+  background: rgba(243, 244, 246, 0.94);
+  width: 24px;
+  height: 24px;
+  padding: 3.5px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
 .scene .routingGrid {grid-template-columns:22.9167% 1fr;gap:10.4167%}
 .scene .routeSources {gap:10px}
 .scene .sourceNode {min-height:72px}
@@ -264,9 +352,9 @@
   width: 30px;
   height: 30px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.03);
-  color: #9ca3af;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #b4bac4;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -675,7 +763,7 @@
   background: #101216;
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11px;
-  color: #6b7280;
+  color: #8b929e;
 }
 
 /* Caption + play/pause control below stage */
@@ -776,6 +864,10 @@
   }
 
   .routingSvg {
+    display: none;
+  }
+
+  .pulseLayer {
     display: none;
   }
 

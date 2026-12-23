@@ -508,11 +508,20 @@
   filter: brightness(0) invert(1);
   opacity:.85;
 }
+:global(.dark) .marqueeTrack img:is([src$="/codebuddy.svg"], [src$="/workbuddy.svg"], [src$="/opencode.svg"], [src$="/windsurf.svg"]),
+:global(.dark) .agentMark img:is([src$="/codebuddy.svg"], [src$="/workbuddy.svg"], [src$="/opencode.svg"], [src$="/windsurf.svg"]) {
+  filter: none;
+  opacity: 0.96;
+  background: rgba(255, 255, 255, 0.92);
+  border-radius: 5px;
+  padding: 2px;
+}
 :global(.dark) .harnessGrid li:hover .agentMark {
   background:#eee;
 }
 :global(.dark) .harnessGrid li:hover .agentMark img {
   filter:none;
+  background: transparent;
 }
 @media (prefers-reduced-motion:no-preference) {
   .harnessGrid li,.appWindow {transition:transform .45s var(--ease-out-soft)}
