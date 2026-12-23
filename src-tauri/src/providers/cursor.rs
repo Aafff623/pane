@@ -304,7 +304,7 @@ async fn connect_post(method: &str, token: &str) -> Result<Option<Value>, String
         .body("{}")
         .send()
         .await
-        .map_err(|e| format!("{method}: {e}"))?;
+        .map_err(|e| format!("{method}: {}", super::error_chain(&e)))?;
     match resp.status().as_u16() {
         401 | 403 => Ok(None),
         s if !(200..300).contains(&(s as i32)) => Err(format!("{method}: HTTP {s}")),
@@ -841,7 +841,7 @@ async fn summary_fetch(token: &str) -> Result<Snapshot, String> {
         .header("Cookie", &cookie)
         .send()
         .await
-        .map_err(|e| format!("usage-summary request: {e}"))?;
+        .map_err(|e| format!("usage-summary request: {}", super::error_chain(&e)))?;
     if !resp.status().is_success() {
         return Err(format!(
             "usage-summary: HTTP {}{}",
@@ -1038,7 +1038,7 @@ async fn legacy_fetch(token: &str) -> Result<Snapshot, String> {
         .send();
     let (usage_resp, plan_resp) = tokio::join!(usage_req, plan_req);
 
-    let usage_resp = usage_resp.map_err(|e| format!("usage request: {e}"))?;
+    let usage_resp = usage_resp.map_err(|e| format!("usage request: {}", super::error_chain(&e)))?;
     if usage_resp.status().as_u16() == 401 || usage_resp.status().as_u16() == 403 {
         return Err("Cursor session expired — open Cursor once to refresh it".into());
     }

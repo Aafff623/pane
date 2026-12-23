@@ -59,6 +59,12 @@ pub mod pricing;
 #[path = "../../src-tauri/src/pricing_timeline.rs"]
 pub mod pricing_timeline;
 
+#[path = "../../src-tauri/src/peak_pricing.rs"]
+pub mod peak_pricing;
+
+#[path = "../../src-tauri/src/env_checker.rs"]
+pub mod env_checker;
+
 #[path = "../../src-tauri/src/refresh_gate.rs"]
 pub mod refresh_gate;
 

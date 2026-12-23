@@ -391,9 +391,9 @@ const PROVIDER_DEFINITIONS: &[ProviderDefinition] = &[
     ProviderDefinition {
         family_id: "ollama",
         display_name: "Ollama",
-        query_kind: QueryKind::LocalOnly,
-        supports_api_key: false,
-        supports_extra_accounts: false,
+        query_kind: QueryKind::Composite,
+        supports_api_key: true,
+        supports_extra_accounts: true,
         icon_key: "ollama",
         category: ProviderCategory::Coding,
         primary_unit: UsageUnit::Tokens,
@@ -1028,6 +1028,36 @@ const PROVIDER_DEFINITIONS: &[ProviderDefinition] = &[
         category: ProviderCategory::Coding,
         primary_unit: UsageUnit::Tokens,
     },
+    ProviderDefinition {
+        family_id: "openkodo",
+        display_name: "OpenKodo",
+        query_kind: QueryKind::NativeCodingPlan,
+        supports_api_key: true,
+        supports_extra_accounts: true,
+        icon_key: "openkodo",
+        category: ProviderCategory::Coding,
+        primary_unit: UsageUnit::Tokens,
+    },
+    ProviderDefinition {
+        family_id: "api88",
+        display_name: "88API",
+        query_kind: QueryKind::NativeBalance,
+        supports_api_key: true,
+        supports_extra_accounts: true,
+        icon_key: "api88",
+        category: ProviderCategory::Coding,
+        primary_unit: UsageUnit::Tokens,
+    },
+    ProviderDefinition {
+        family_id: "zenmux",
+        display_name: "ZenMux",
+        query_kind: QueryKind::NativeCodingPlan,
+        supports_api_key: true,
+        supports_extra_accounts: true,
+        icon_key: "zenmux",
+        category: ProviderCategory::Coding,
+        primary_unit: UsageUnit::Tokens,
+    },
 ];
 
 pub fn provider_definitions() -> &'static [ProviderDefinition] {
@@ -1090,6 +1120,10 @@ pub fn provider_env_vars(provider: &str) -> &'static [&'static str] {
         "mistral" => &["MISTRAL_COOKIE"],
         "perplexity" => &["PERPLEXITY_SESSION_TOKEN", "PERPLEXITY_COOKIE"],
         "volcengine" => &["VOLC_ACCESS_KEY"],
+        "ollama" => &["OLLAMA_API_KEY"],
+        "openkodo" => &["OPENKODO_API_KEY"],
+        "api88" => &["API88_API_KEY"],
+        "zenmux" => &["ZENMUX_API_KEY"],
 
         "firecrawl" => &["FIRECRAWL_API_KEY", "FIRECRAWL_FIRECRAWL_API_KEY"],
         "brave" => &["BRAVE_API_KEY", "BRAVE_SEARCH_API_KEY"],
@@ -1138,7 +1172,7 @@ pub fn valid_card_id(id: &str) -> bool {
 /// URL (stored alongside the key, hashed into account card ids). Shared by
 /// lib.rs's save paths and accounts.rs so the two can't drift apart.
 pub fn takes_base_url(family_id: &str) -> bool {
-    matches!(family_id, "relaybalance" | "sub2api")
+    matches!(family_id, "relaybalance" | "sub2api" | "api88" | "zenmux")
 }
 
 /// Returns the family part of a card id. Account fingerprints and One/New API
@@ -1192,6 +1226,7 @@ mod tests {
             "deepseek",
             "moonshot",
             "elevenlabs",
+            "ollama",
             "codebuff",
             "kilo",
             "aihubmix",
@@ -1235,6 +1270,9 @@ mod tests {
             "mistral",
             "perplexity",
             "volcengine",
+            "openkodo",
+            "api88",
+            "zenmux",
         ];
         let actual: Vec<&str> = provider_definitions()
             .iter()
@@ -1255,6 +1293,8 @@ mod tests {
     fn relay_base_url_families_are_flagged() {
         assert!(takes_base_url("relaybalance"));
         assert!(takes_base_url("sub2api"));
+        assert!(takes_base_url("api88"));
+        assert!(takes_base_url("zenmux"));
         assert!(!takes_base_url("deepseek"));
     }
 
@@ -1268,6 +1308,7 @@ mod tests {
             "deepseek",
             "moonshot",
             "elevenlabs",
+            "ollama",
             "codebuff",
             "kilo",
             "aihubmix",
@@ -1302,6 +1343,9 @@ mod tests {
             "mistral",
             "perplexity",
             "volcengine",
+            "openkodo",
+            "api88",
+            "zenmux",
         ];
         let actual: Vec<&str> = provider_definitions()
             .iter()

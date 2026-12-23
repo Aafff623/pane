@@ -50,11 +50,23 @@ pub fn limits_payload(snapshots: &[Snapshot], generated_at: &str) -> Value {
     let mut errors = Vec::new();
     for snapshot in snapshots {
         if snapshot.status != "ok" {
-            errors.push(json!({
-                "providerId": snapshot.id,
-                "code": snapshot.status,
-                "message": snapshot.error.as_deref().map(crate::text_scrub::sanitize_text),
-            }));
+            let mut error = Map::new();
+            error.insert("providerId".into(), json!(snapshot.id));
+            error.insert("code".into(), json!(snapshot.status));
+            error.insert(
+                "message".into(),
+                json!(snapshot.error.as_deref().map(crate::text_scrub::sanitize_text)),
+            );
+            if let Some(info) = snapshot.effective_error_info() {
+                error.insert("kind".into(), json!(info.kind));
+                if let Some(detail) = info.detail {
+                    error.insert(
+                        "detail".into(),
+                        json!(crate::text_scrub::sanitize_text(&detail)),
+                    );
+                }
+            }
+            errors.push(Value::Object(error));
             continue;
         }
         let mut resources = Map::new();
@@ -286,11 +298,20 @@ pub fn limits_v2_payload(
     let mut errors = Vec::new();
     for snapshot in snapshots {
         if snapshot.status != "ok" {
-            errors.push(json!({
-                "providerId": stable_id("provider", &snapshot.id),
-                "providerFamily": crate::provider_catalog::family_of(&snapshot.id),
-                "code": snapshot.status,
-            }));
+            let mut error = Map::new();
+            error.insert(
+                "providerId".into(),
+                json!(stable_id("provider", &snapshot.id)),
+            );
+            error.insert(
+                "providerFamily".into(),
+                json!(crate::provider_catalog::family_of(&snapshot.id)),
+            );
+            error.insert("code".into(), json!(snapshot.status));
+            if let Some(info) = snapshot.effective_error_info() {
+                error.insert("kind".into(), json!(info.kind));
+            }
+            errors.push(Value::Object(error));
             continue;
         }
         let at = snapshot.observed_at.filter(|value| *value > 0);
@@ -356,6 +377,35 @@ pub fn limits_v2_payload(
 mod tests {
     use super::*;
     use crate::providers::{Metric, Snapshot};
+
+    #[test]
+    fn errors_expose_structured_kind_and_redacted_detail() {
+        let snapshot = Snapshot::error(
+            "opencode",
+            "OpenCode",
+            "usage endpoint: HTTP 401 Unauthorized https://private.relay.example/v1?api_key=sk-abcdefgh12345678"
+                .into(),
+        );
+        let v1 = limits_payload(std::slice::from_ref(&snapshot), "2026-12-05T00:00:00Z");
+        let error = &v1["errors"][0];
+        assert_eq!(error["code"], "error");
+        assert_eq!(error["kind"], "auth_rejected");
+        let detail = error["detail"].as_str().unwrap();
+        assert!(detail.contains("<endpoint>"), "{detail}");
+        let text = v1.to_string();
+        for leak in ["private.relay.example", "sk-abcdefgh12345678", "api_key"] {
+            assert!(!text.contains(leak), "leaked {leak}: {text}");
+        }
+
+        let v2 = limits_v2_payload(std::slice::from_ref(&snapshot), "2026-12-05T00:00:00Z");
+        let error = &v2["errors"][0];
+        assert_eq!(error["code"], "error");
+        assert_eq!(error["kind"], "auth_rejected");
+        assert!(error.get("detail").is_none(), "v2 stays additive and minimal");
+        let text = v2.to_string();
+        assert!(!text.contains("private.relay.example"), "{text}");
+        assert!(!text.contains("sk-abcdefgh12345678"), "{text}");
+    }
 
     #[test]
     fn untouched_window_has_no_reset_countdown() {

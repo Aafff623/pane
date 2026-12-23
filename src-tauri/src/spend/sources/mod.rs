@@ -221,6 +221,19 @@ pub fn registry() -> Vec<SourceSpec> {
             parse_probe: None,
         },
         SourceSpec {
+            id: "omp-jsonl",
+            tool: "Oh My Pi",
+            form: "JSONL session logs (title-slot scoped)",
+            collector: "spend::omp_files_data",
+            roots: || vec![env_home("OMP_AGENT_DIR", ".omp").join("sessions")],
+            feeds: &["omp"],
+            runtime: false,
+            // No verified local real-machine omp sample yet (truth gate).
+            needs_probe: true,
+            scan_family: None,
+            parse_probe: None,
+        },
+        SourceSpec {
             id: "hermes-sqlite",
             tool: "Hermes Desktop",
             form: "SQLite session_model_usage ledger",
@@ -262,10 +275,10 @@ pub fn registry() -> Vec<SourceSpec> {
             form: "SQLite protobuf conversation ledger",
             collector: "decode_antigravity_call",
             roots: || {
-                vec![
-                    p(&[".gemini", "antigravity", "conversations"]),
-                    p(&[".gemini", "antigravity-cli", "conversations"]),
-                ]
+                super::antigravity_base_dirs()
+                    .into_iter()
+                    .map(|base| base.join("conversations"))
+                    .collect()
             },
             feeds: &["antigravity"],
             runtime: false,

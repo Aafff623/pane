@@ -12,6 +12,7 @@ import {
   supportsExtraAccounts,
 } from "./providerCatalog";
 import { PEAK_RULES, isProviderInPeak, type PeakRule } from "./peakHours";
+import { DISPLAY_CURRENCIES, normalizeDisplayCurrency, resolveEffectiveRate, type ExchangeRatesSnapshot } from "./exchangeRates";
 import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding } from "./providerOnboarding";
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
@@ -72,6 +73,11 @@ const WINDOW_LABEL = (() => {
   }
 })();
 const IS_PANEL_FORM = WINDOW_LABEL === "panel";
+
+type PaneBootSignal = { ready?: () => void; report?: (event: string, detail?: string) => void };
+function paneBootSignal(): PaneBootSignal | undefined {
+  return (window as unknown as { __paneBoot?: PaneBootSignal }).__paneBoot;
+}
 const IS_WINDOWS = navigator.userAgent.includes("Windows");
 if (IS_PANEL_FORM) document.body.classList.add("panel-form");
 
@@ -116,7 +122,7 @@ import {
 } from "./shortcutKernel";
 import { fontOnboardingMode, type FontOnboarding } from "./fontOnboarding";
 import { bindFontPicker, quoteFontFamily } from "./settings/fontPicker";
-import { credentialFailure, credentialFinality, accountFormReady, enabledAccountCount } from "./credentialPolicy";
+import { credentialFailure, credentialFinality, accountFormReady, enabledAccountCount, snapshotFailure, redactForDisplay, ERROR_KINDS, type ErrorInfo } from "./credentialPolicy";
 import { keyAvailabilityCounts, keyAvailabilityRows, keyAvailabilitySummary, overviewFoldCount } from "./keyAvailability";
 import { loadFontPacks, fontPackFamilies, mountFontPackManager } from "./fontPacks";
 import { applyGlass } from "./liquidGlass";
@@ -187,6 +193,9 @@ interface Snapshot {
   plan: string | null;
   status: string;
   error: string | null;
+  /// Structured failure facts from the backend (absent on old cached
+  /// snapshots; the UI then falls back to the legacy regex classifier).
+  error_info?: ErrorInfo | null;
   metrics: Metric[];
   stale: boolean;
   boot_cache?: boolean;
@@ -649,6 +658,17 @@ interface Config {
   spendMetric: "cost" | "tokens" | "mtok" | "rtk";
   spendGrouping: "tool" | "model";
   spendShowAll: boolean;
+  displayCurrency: string;
+  manualExchangeRates: Record<string, number>;
+  cloudSync: {
+    enabled: boolean;
+    backend: "webdav" | "s3";
+    endpoint: string;
+    remotePath: string;
+    username: string;
+    bucket: string;
+    region: string;
+  };
   meterMode: "used" | "left";
   showTrend: boolean;
   resetExact: boolean;
@@ -741,6 +761,9 @@ const FRONTEND_CONFIG_KEYS = [
   "spendMetric",
   "spendGrouping",
   "spendShowAll",
+  "displayCurrency",
+  "manualExchangeRates",
+  "cloudSync",
   "meterMode",
   "showTrend",
   "resetExact",
@@ -982,6 +1005,17 @@ let config: Config = {
   spendMetric: "cost",
   spendGrouping: "tool",
   spendShowAll: false,
+  displayCurrency: "USD",
+  manualExchangeRates: {},
+  cloudSync: {
+    enabled: false,
+    backend: "webdav",
+    endpoint: "",
+    remotePath: "pane-backup.pane.enc",
+    username: "",
+    bucket: "",
+    region: "us-east-1",
+  },
   meterMode: "used",
   showTrend: true,
   resetExact: false,
@@ -6560,12 +6594,130 @@ function extractOverviewQuota(s: Snapshot, poolMetrics?: Metric[]): OverviewQuot
   };
 }
 
+/// CLI commands that refresh a sign-in / produce the CLI-backed readings.
+/// Kept as plain maps so error copy can name the exact command.
+const LOGIN_COMMANDS: Record<string, string> = {
+  claude: "claude",
+  codex: "codex login",
+  grok: "grok",
+  copilot: "gh auth login",
+  cursor: "cursor",
+  devin: "devin",
+  opencode: "opencode auth login",
+  kimi: "kimi login",
+};
+const CLI_COMMANDS: Record<string, string> = {
+  bedrock: "aws",
+  amp: "amp",
+};
+
+function errorKindLabel(kind: string | null | undefined): string {
+  const key = kind && (ERROR_KINDS as readonly string[]).includes(kind) ? kind : "unknown";
+  return t(`errorKind.label.${key}`);
+}
+
+/// One executable sentence for a structured error kind, using the redacted
+/// detail and structured fields instead of the raw provider string.
+function errorKindMessage(
+  info: ErrorInfo | null | undefined,
+  family: string,
+  vars: Record<string, string | number>,
+): string {
+  const kind = info?.kind && (ERROR_KINDS as readonly string[]).includes(info.kind) ? info.kind : "unknown";
+  const provider = String(vars.name ?? providerDisplayName(family));
+  const detail = redactForDisplay(info?.detail ?? "");
+  switch (kind) {
+    case "auth_rejected":
+      return t("errorKind.message.auth_rejected", { provider });
+    case "auth_expired": {
+      const cmd = LOGIN_COMMANDS[family];
+      return cmd
+        ? t("errorKind.message.auth_expired", { provider, cmd })
+        : t("errorKind.message.auth_expiredNoCmd", { provider });
+    }
+    case "permission_denied":
+      return t("errorKind.message.permission_denied", { provider });
+    case "subscription_expired":
+      return t("errorKind.message.subscription_expired", { provider });
+    case "cli_missing": {
+      const cmd = CLI_COMMANDS[family] ?? provider;
+      return t("errorKind.message.cli_missing", { cmd });
+    }
+    case "cli_failed": {
+      const cmd = CLI_COMMANDS[family] ?? provider;
+      return t("errorKind.message.cli_failed", {
+        cmd,
+        exitCode: info?.exitCode ?? "?",
+        detail: detail || t("quotaState.none"),
+      });
+    }
+    case "network":
+      return detail
+        ? t("errorKind.message.network", { provider, detail })
+        : t("errorKind.message.networkNoDetail", { provider });
+    case "rate_limited": {
+      const secs = info?.retryAfterSecs;
+      return typeof secs === "number" && secs > 0
+        ? t("errorKind.message.rate_limited", {
+            provider,
+            retryAfter: t("errorKind.retryAfterValue", { n: secs }),
+          })
+        : t("errorKind.message.rate_limitedNoRetry", { provider });
+    }
+    case "server_error":
+      return typeof info?.httpStatus === "number"
+        ? t("errorKind.message.server_error", { provider, httpStatus: info.httpStatus })
+        : t("errorKind.message.server_errorNoStatus", { provider });
+    case "parse":
+      return detail
+        ? t("errorKind.message.parse", { provider, detail })
+        : t("errorKind.message.parseNoDetail", { provider });
+    case "empty":
+      return t("errorKind.message.empty", { provider });
+    case "unsupported":
+      return t("errorKind.message.unsupported", { provider });
+    default:
+      return detail
+        ? t("errorKind.message.unknown", { provider, detail })
+        : t("errorKind.message.unknownNoDetail", { provider });
+  }
+}
+
+/// Structured detail rows for the quota-state details panel: kind plus only
+/// the fields the backend actually reported.
+function structuredErrorRows(
+  info: ErrorInfo | null | undefined,
+  includeKind: boolean,
+): { labelKey: string; value: string }[] {
+  const rows: { labelKey: string; value: string }[] = [];
+  if (includeKind) rows.push({ labelKey: "quotaState.meta.kind", value: errorKindLabel(info?.kind) });
+  if (info) {
+    if (typeof info.httpStatus === "number") {
+      rows.push({ labelKey: "quotaState.meta.httpStatus", value: `HTTP ${info.httpStatus}` });
+    }
+    if (typeof info.exitCode === "number") {
+      rows.push({ labelKey: "quotaState.meta.exitCode", value: String(info.exitCode) });
+    }
+    if (typeof info.retryAfterSecs === "number") {
+      rows.push({
+        labelKey: "quotaState.meta.retryAfter",
+        value: t("errorKind.retryAfterValue", { n: info.retryAfterSecs }),
+      });
+    }
+  }
+  return rows;
+}
+
 function overviewFailureLabel(s: Snapshot): string {
   if (s.status === "no_credentials") return t("overview.needsCredentials");
   // A credential that is present but needs one more step is not a failure —
   // the card is telling the user what to do, so the tile must not contradict
   // it with "query failed" (issue #2 follow-up).
-  const failure = credentialFailure(s.error ?? "", s.status);
+  const info = s.status === "error" ? s.error_info ?? null : null;
+  if (s.status === "error" && info?.kind && info.kind !== "unknown") {
+    return errorKindLabel(info.kind);
+  }
+  const failure = snapshotFailure(s.error ?? "", s.status, info);
   if (s.status === "needs_setup" && failure !== "subscription") return t("overview.needsSetup");
   // One classifier for drawer and tile: an expired session, an expired
   // subscription and a network failure must never read as the same thing.
@@ -6576,6 +6728,8 @@ function overviewFailureLabel(s: Snapshot): string {
       return t(s.id === "xfyun" ? "quotaState.xfyunExpired" : "overview.failure.subscription"); // provider-specific: the Spark grant is a free quota rather than a paid subscription
     case "network":
       return t("overview.failure.network");
+    case "server":
+      return t("overview.failure.server");
     case "rateLimit":
       return t("overview.failure.rateLimit");
     case "permission":
@@ -10953,7 +11107,7 @@ function onboardingSourceStatus(probe: SourceProbe): string {
   if (snaps.some((snap) => snap.status === "ok")) return t("onboarding.sourceReady");
   const failed = snaps.find((snap) => snap.status === "error");
   if (probe.credentialState === "present" && failed) {
-    const kind = credentialFailure(failed.error ?? "", failed.status);
+    const kind = snapshotFailure(failed.error ?? "", failed.status, failed.error_info);
     if (kind === "credential") return t("onboarding.sourceRejected");
     if (kind === "subscription") return t("onboarding.sourceSubscription");
   }
@@ -12316,7 +12470,7 @@ const BROWSER_LOGIN_PROVIDERS = new Set([
 // Relay families whose saved credential also carries a user-chosen base
 // URL (relaybalance) — its gear panel and account dialog show
 // the extra URL field.
-const RELAY_BASE_URL_FAMILIES = new Set(["relaybalance", "sub2api"]);
+const RELAY_BASE_URL_FAMILIES = new Set(["relaybalance", "sub2api", "api88", "zenmux"]);
 
 // ---------------------------------------------------------------------------
 // Extra API-key accounts (Phase 3.2) — deepseek/kimi/stepfun/siliconflow/
@@ -12348,8 +12502,9 @@ function credentialLabelKey(family: string): string {
   return "customize.acctKeyLabel";
 }
 
-function failureText(message: string, status = "error"): string {
-  return `${t(`credential.error.${credentialFailure(message, status)}`)} · ${displayCardHint(message)}`;
+function failureText(message: string, status = "error", info?: ErrorInfo | null): string {
+  const detail = redactForDisplay(info?.detail ?? message);
+  return `${t(`credential.error.${snapshotFailure(message, status, info)}`)} · ${displayCardHint(detail)}`;
 }
 
 type RepairKind =
@@ -12359,6 +12514,7 @@ type RepairKind =
   | "permission"
   | "empty"
   | "network"
+  | "server"
   | "rateLimit"
   | "unsupported"
   | "unknown"
@@ -12367,7 +12523,7 @@ type RepairKind =
   | "unconfigured";
 
 function repairKind(snapshot: Snapshot, probe: SourceProbe | undefined): RepairKind {
-  const failure = credentialFailure(snapshot.error ?? "", snapshot.status);
+  const failure = snapshotFailure(snapshot.error ?? "", snapshot.status, snapshot.error_info);
   if (snapshot.status === "needs_setup") return failure === "subscription" ? "subscription" : "needs_setup";
   if (snapshot.status === "no_credentials") {
     if (isWebSessionFamily(providerFamily(snapshot.id))) {
@@ -12427,6 +12583,8 @@ function repairView(kind: RepairKind, family: string, hasLink: boolean, canSetup
     case "network":
     case "rateLimit":
       return { tone: "warn", dot: "yellow", statusKey: kind === "network" ? "quotaState.status.network" : "quotaState.status.rateLimit", titleKey: kind === "network" ? "quotaState.title.network" : "quotaState.title.rateLimit", descKey: kind === "network" ? "quotaState.desc.network" : "quotaState.desc.rateLimit", primaryKey: "quotaState.action.retry", primaryAction: "refresh", steps: ["quotaState.step.network.1", "quotaState.step.network.2", "quotaState.step.network.3"] };
+    case "server":
+      return { tone: "warn", dot: "yellow", statusKey: "quotaState.status.server", titleKey: "quotaState.title.server", descKey: "quotaState.desc.server", primaryKey: "quotaState.action.retry", primaryAction: "refresh", steps: ["quotaState.step.server.1", "quotaState.step.server.2", "quotaState.step.server.3"] };
     case "unsupported":
       return { tone: "neutral", dot: "gray", statusKey: "quotaState.status.unsupported", titleKey: "quotaState.title.unsupported", descKey: "quotaState.desc.unsupported", primaryKey: "quotaState.action.help", primaryAction: "help", steps: ["quotaState.step.unsupported.1", "quotaState.step.unsupported.2", "quotaState.step.unsupported.3"] };
     case "not_signed_in":
@@ -12471,15 +12629,27 @@ function repairPanelHtml(shown: Snapshot): string {
       ? t("quotaState.source.env", { name: probe.credentialSource.slice(4) })
       : probe.credentialSource === "local" ? t("quotaState.source.local") : t("quotaState.source.saved");
   const install = probe ? t(`quotaState.install.${probe.installState}`) : t("quotaState.install.unknown");
-  const raw = shown.error ? displayCardHint(shown.error) : t("quotaState.none");
+  const info = shown.status === "error" ? shown.error_info ?? null : null;
+  const structured = shown.status === "error" && info?.kind ? info : null;
+  const rawSource = info?.detail ?? shown.error;
+  const raw = rawSource ? redactForDisplay(displayCardHint(rawSource)) : t("quotaState.none");
+  const statusText = structured ? errorKindLabel(structured.kind) : t(view.statusKey);
+  const title = structured ? errorKindLabel(structured.kind) : t(view.titleKey, vars);
+  const desc = structured ? errorKindMessage(structured, family, vars) : t(view.descKey, vars);
+  const metaRows = [
+    { labelKey: "quotaState.meta.source", value: source },
+    { labelKey: "quotaState.meta.install", value: install },
+    ...structuredErrorRows(shown.status === "error" ? info : null, shown.status === "error"),
+    { labelKey: "quotaState.meta.provider", value: raw },
+  ];
   const open = quotaDetailsOpen.has(shown.id);
   return `<section class="quota-state quota-state--${view.tone}" data-quota-kind="${kind}">
     <div class="quota-state-top">
       <span class="quota-state-label">${escapeHtml(t("quotaState.label"))}</span>
-      <span class="quota-state-chip"><span class="acct-dot ${view.dot}" aria-hidden="true"></span>${escapeHtml(t(view.statusKey))}</span>
+      <span class="quota-state-chip"><span class="acct-dot ${view.dot}" aria-hidden="true"></span>${escapeHtml(statusText)}</span>
     </div>
-    <h4 class="quota-state-title">${escapeHtml(t(view.titleKey, vars))}</h4>
-    <p class="quota-state-desc">${escapeHtml(t(view.descKey, vars))}</p>
+    <h4 class="quota-state-title">${escapeHtml(title)}</h4>
+    <p class="quota-state-desc">${escapeHtml(desc)}</p>
     <div class="quota-state-actions">
       <button class="mini-btn primary quota-primary" type="button" ${action}>${escapeHtml(t(browserLogin ? (kind === "credential" ? "auth.relogin" : "quotaState.webLogin") : view.primaryKey))}</button>
       <button class="mini-btn quota-details-toggle" type="button" data-quota-details="${escapeHtml(shown.id)}" aria-expanded="${open}">${escapeHtml(t(open ? "quotaState.hideDetails" : "quotaState.details"))}</button>
@@ -12487,9 +12657,7 @@ function repairPanelHtml(shown: Snapshot): string {
     <div class="quota-state-details" data-quota-panel="${escapeHtml(shown.id)}"${open ? "" : " hidden"}>
       ${view.steps.length ? `<ol class="quota-state-steps">${view.steps.map((key) => `<li>${escapeHtml(t(key, vars))}</li>`).join("")}</ol>` : ""}
       <dl class="quota-state-meta">
-        <div><dt>${escapeHtml(t("quotaState.meta.source"))}</dt><dd>${escapeHtml(source)}</dd></div>
-        <div><dt>${escapeHtml(t("quotaState.meta.install"))}</dt><dd>${escapeHtml(install)}</dd></div>
-        <div><dt>${escapeHtml(t("quotaState.meta.provider"))}</dt><dd>${escapeHtml(raw)}</dd></div>
+        ${metaRows.map((row) => `<div><dt>${escapeHtml(t(row.labelKey))}</dt><dd>${escapeHtml(row.value)}</dd></div>`).join("")}
       </dl>
       <div class="quota-state-detail-actions">
         <button class="mini-btn" type="button" data-provider-help="${escapeHtml(family)}">${escapeHtml(t("quotaState.help"))}</button>
@@ -13042,7 +13210,7 @@ async function runAccountKeyTest(family: string): Promise<void> {
       show(t("customize.testOk", { n: r.metrics }), true);
       if (addBtn) addBtn.disabled = false;
     } else {
-      show(failureText(r.message, r.snapshot?.status), false);
+      show(failureText(r.message, r.snapshot?.status, r.snapshot?.error_info), false);
     }
   } catch (err) {
     if (!isCurrentTestGeneration("acct", family, generation)) return;
@@ -20528,6 +20696,17 @@ function resetPreferencePatch(
     spendMetric: "cost",
     spendGrouping: "tool",
     spendShowAll: false,
+    displayCurrency: "USD",
+    manualExchangeRates: {},
+    cloudSync: {
+      enabled: false,
+      backend: "webdav",
+      endpoint: "",
+      remotePath: "pane-backup.pane.enc",
+      username: "",
+      bucket: "",
+      region: "us-east-1",
+    },
     meterMode: "used",
     showTrend: true,
     resetExact: false,
@@ -22116,6 +22295,63 @@ function buildPanelShell(): void {
     void patchConfig({ spendShowAll: spendShowAll.checked }).then(requestRender);
   });
   usageSettings.body.append(panelSwitchRow("settings.spendShowAll", "settings.spendShowAllTip", spendShowAll));
+  // Reference display currency (ADR 0003: indicative conversion only, never mixes billed currencies).
+  const currencySelect = document.createElement("select");
+  currencySelect.className = "st-select";
+  currencySelect.setAttribute("aria-label", t("settings.displayCurrency"));
+  for (const code of DISPLAY_CURRENCIES) {
+    const opt = document.createElement("option");
+    opt.value = code;
+    opt.textContent = code;
+    currencySelect.append(opt);
+  }
+  currencySelect.value = normalizeDisplayCurrency(config.displayCurrency);
+  const rateHint = document.createElement("span");
+  rateHint.className = "muted";
+  rateHint.style.fontSize = "11px";
+  let cachedRates: ExchangeRatesSnapshot | null = null;
+  const renderRateHint = () => {
+    const code = normalizeDisplayCurrency(currencySelect.value);
+    if (code === "USD") {
+      rateHint.textContent = "USD";
+      return;
+    }
+    const eff = resolveEffectiveRate(code, cachedRates, config.manualExchangeRates);
+    if (!eff) {
+      rateHint.textContent = `${code}: —`;
+      return;
+    }
+    const stamp = eff.fetchedAt > 0 ? new Date(eff.fetchedAt).toISOString().slice(0, 10) : "";
+    rateHint.textContent = `1 USD ≈ ${eff.rate.toFixed(4)} ${code} (${eff.source}${eff.stale ? " · 缓存" : ""}${stamp ? ` · ${stamp}` : ""})`;
+  };
+  void invoke<ExchangeRatesSnapshot | null>("get_cached_exchange_rates")
+    .then((snap) => { cachedRates = snap; renderRateHint(); })
+    .catch(() => renderRateHint());
+  currencySelect.addEventListener("change", () => {
+    void patchConfig({ displayCurrency: currencySelect.value }).then(() => {
+      renderRateHint();
+      requestRender();
+    });
+  });
+  const refreshRatesBtn = document.createElement("button");
+  refreshRatesBtn.type = "button";
+  refreshRatesBtn.className = "mini-btn";
+  refreshRatesBtn.textContent = t("settings.refreshRates");
+  refreshRatesBtn.addEventListener("click", () => {
+    refreshRatesBtn.disabled = true;
+    void invoke<ExchangeRatesSnapshot>("fetch_exchange_rates")
+      .then((snap) => {
+        cachedRates = snap;
+        renderRateHint();
+        settingsToast(`1 USD ≈ ${snap.rates[currencySelect.value]?.toFixed(4) ?? "—"} (${snap.source})`);
+      })
+      .catch((err) => settingsToast(String(err), true))
+      .finally(() => { refreshRatesBtn.disabled = false; });
+  });
+  const currencyControls = document.createElement("div");
+  currencyControls.className = "set-row__inline-fields";
+  currencyControls.append(currencySelect, refreshRatesBtn, rateHint);
+  usageSettings.body.append(panelRowDesc("settings.displayCurrency", "settings.displayCurrencyTip", currencyControls));
   const rescanSources = document.createElement("button");
   rescanSources.type = "button";
   rescanSources.className = "mini-btn";
@@ -22150,6 +22386,28 @@ function buildPanelShell(): void {
   sourceActions.className = "set-row__inline-fields";
   sourceActions.append(rescanSources, redetect, importFromTools);
   toolsSettings.body.append(panelRowDesc("settings.sourceScan", "settings.desc.sourceScan", sourceActions));
+  // Read-only environment variable conflict notice (never mutates user env).
+  const envCheckBtn = document.createElement("button");
+  envCheckBtn.type = "button";
+  envCheckBtn.className = "mini-btn";
+  envCheckBtn.textContent = t("settings.envConflictsCheck");
+  const envSummary = document.createElement("span");
+  envSummary.className = "muted";
+  envSummary.style.fontSize = "11px";
+  envCheckBtn.addEventListener("click", () => {
+    void invoke<Array<{ family: string; varName: string; maskedPreview: string; conflictsWithLocal: boolean }>>("check_env_conflicts")
+      .then((items) => {
+        const overlaps = items.filter((i) => i.conflictsWithLocal);
+        envSummary.textContent = overlaps.length === 0
+          ? t("settings.envConflictsNone")
+          : overlaps.map((i) => `${i.varName} (${i.family}: ${i.maskedPreview})`).join(" · ");
+      })
+      .catch((err) => settingsToast(String(err), true));
+  });
+  const envRowControls = document.createElement("div");
+  envRowControls.className = "set-row__inline-fields";
+  envRowControls.append(envCheckBtn, envSummary);
+  toolsSettings.body.append(panelRowDesc("settings.envConflicts", "settings.envConflictsTip", envRowControls));
   const formPill = pillControl<"floating" | "panel">(
     [
       { value: "floating", label: t("settings.windowFormFloating") },
@@ -22240,6 +22498,136 @@ function buildPanelShell(): void {
   backupImport.addEventListener("click", () => void runBackupImport());
   backupActions.append(backupExport, backupImport);
   backupSettings.body.append(backupActions);
+  // Optional E2E encrypted cloud sync (WebDAV / S3). Default OFF, zero Pane servers.
+  const syncCfg = {
+    enabled: config.cloudSync?.enabled === true,
+    backend: (config.cloudSync?.backend === "s3" ? "s3" : "webdav") as "webdav" | "s3",
+    endpoint: config.cloudSync?.endpoint ?? "",
+    remotePath: config.cloudSync?.remotePath ?? "pane-backup.pane.enc",
+    username: config.cloudSync?.username ?? "",
+    bucket: config.cloudSync?.bucket ?? "",
+    region: config.cloudSync?.region ?? "us-east-1",
+  };
+  const syncToggle = document.createElement("input");
+  syncToggle.type = "checkbox";
+  syncToggle.checked = syncCfg.enabled;
+  syncToggle.addEventListener("change", () => {
+    syncCfg.enabled = syncToggle.checked;
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  backupSettings.body.append(
+    panelSwitchRow("settings.cloudSyncEnabled", "settings.cloudSyncTip", syncToggle),
+  );
+  const syncBackend = document.createElement("select");
+  syncBackend.className = "st-select";
+  for (const [val, label] of [["webdav", "WebDAV"], ["s3", "S3-compatible"]] as const) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = label;
+    syncBackend.append(opt);
+  }
+  syncBackend.value = syncCfg.backend;
+  syncBackend.addEventListener("change", () => {
+    syncCfg.backend = syncBackend.value === "s3" ? "s3" : "webdav";
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  const makeSyncInput = (placeholder: string, value: string, type = "text") => {
+    const el = document.createElement("input");
+    el.type = type;
+    el.className = "st-input";
+    el.placeholder = placeholder;
+    el.value = value;
+    el.autocomplete = "off";
+    return el;
+  };
+  const syncEndpoint = makeSyncInput("https://dav.example.com/pane", syncCfg.endpoint);
+  syncEndpoint.addEventListener("change", () => {
+    syncCfg.endpoint = syncEndpoint.value.trim();
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  const syncPath = makeSyncInput("pane-backup.pane.enc", syncCfg.remotePath);
+  syncPath.addEventListener("change", () => {
+    syncCfg.remotePath = syncPath.value.trim();
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  const syncUser = makeSyncInput("user / access key", syncCfg.username);
+  syncUser.addEventListener("change", () => {
+    syncCfg.username = syncUser.value.trim();
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  const syncBucket = makeSyncInput("bucket (S3 only)", syncCfg.bucket);
+  syncBucket.addEventListener("change", () => {
+    syncCfg.bucket = syncBucket.value.trim();
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  const syncRegion = makeSyncInput("us-east-1", syncCfg.region);
+  syncRegion.addEventListener("change", () => {
+    syncCfg.region = syncRegion.value.trim() || "us-east-1";
+    void patchConfig({ cloudSync: { ...syncCfg } });
+  });
+  const syncSecret = makeSyncInput("password / secret key", "", "password");
+  syncSecret.addEventListener("change", () => {
+    if (syncSecret.value.trim()) {
+      void invoke("cloud_sync_save_secret", { secret: syncSecret.value })
+        .catch((err) => settingsToast(String(err), true));
+    }
+  });
+  const syncPass = makeSyncInput("E2E passphrase (never saved)", "", "password");
+  const syncTestBtn = document.createElement("button");
+  syncTestBtn.type = "button";
+  syncTestBtn.className = "mini-btn";
+  syncTestBtn.textContent = t("settings.cloudSyncTest");
+  syncTestBtn.addEventListener("click", () => {
+    void invoke<string>("cloud_sync_test", { cfg: syncCfg, secret: syncSecret.value || null })
+      .then((msg) => settingsToast(msg))
+      .catch((err) => settingsToast(String(err), true));
+  });
+  const syncPushBtn = document.createElement("button");
+  syncPushBtn.type = "button";
+  syncPushBtn.className = "mini-btn";
+  syncPushBtn.textContent = t("settings.cloudSyncPush");
+  syncPushBtn.addEventListener("click", () => {
+    void invoke<number>("cloud_sync_push", {
+      cfg: syncCfg,
+      secret: syncSecret.value || null,
+      passphrase: syncPass.value,
+      accounts: backupAccounts.checked,
+      keys: backupKeys.checked,
+      settings: includeSettings.checked,
+    })
+      .then((bytes) => settingsToast(`OK (${bytes} bytes encrypted)`))
+      .catch((err) => settingsToast(String(err), true));
+  });
+  const syncPullBtn = document.createElement("button");
+  syncPullBtn.type = "button";
+  syncPullBtn.className = "mini-btn";
+  syncPullBtn.textContent = t("settings.cloudSyncPull");
+  syncPullBtn.addEventListener("click", () => {
+    void invoke<{ accountFiles: number; settingKeys: string[] }>("cloud_sync_pull", {
+      cfg: syncCfg,
+      secret: syncSecret.value || null,
+      passphrase: syncPass.value,
+      accounts: backupAccounts.checked,
+      keys: backupKeys.checked,
+      settings: includeSettings.checked,
+    })
+      .then((preview) => settingsToast(`Preview OK (${preview.accountFiles} files, ${preview.settingKeys.length} keys)`))
+      .catch((err) => settingsToast(String(err), true));
+  });
+  const syncActions = document.createElement("div");
+  syncActions.className = "backup-actions";
+  syncActions.append(syncTestBtn, syncPushBtn, syncPullBtn);
+  backupSettings.body.append(
+    panelRowDesc("settings.cloudSyncBackend", null, syncBackend),
+    panelRowDesc("settings.cloudSyncEndpoint", null, syncEndpoint),
+    panelRowDesc("settings.cloudSyncPath", null, syncPath),
+    panelRowDesc("settings.cloudSyncBucket", null, syncBucket),
+    panelRowDesc("settings.cloudSyncRegion", null, syncRegion),
+    panelRowDesc("settings.cloudSyncUser", null, syncUser),
+    panelRowDesc("settings.cloudSyncSecret", null, syncSecret),
+    panelRowDesc("settings.cloudSyncPassphrase", null, syncPass),
+    syncActions,
+  );
   const replayOnboarding = document.createElement("button");
   replayOnboarding.type = "button";
   replayOnboarding.className = "mini-btn";
@@ -25602,6 +25990,12 @@ async function openSettingsPanel(): Promise<void> {
       // Settings-only surface: the backend auto-refresh loop already fetches
       // and broadcasts usage-updated — no boot fetch, no refresh timer, no
       // What's-new popup in this window.
+      void invoke("popover_ui_ready")
+        .then(() => paneBootSignal()?.ready?.())
+        .catch((error) => {
+          paneBootSignal()?.report?.("boot_init_failed", String(error));
+          console.error(error);
+        });
       return;
     }
     // Fresh setup is owned by the onboarding flow (#109): it reads the
@@ -25614,7 +26008,13 @@ async function openSettingsPanel(): Promise<void> {
     // dashboard directly so the native window can reveal it on first open.
     renderDashboard();
     document.querySelector(".popover")?.getBoundingClientRect();
-    void popoverShown.then(() => invoke("popover_ui_ready")).catch(console.error);
+    void popoverShown
+      .then(() => invoke("popover_ui_ready"))
+      .then(() => paneBootSignal()?.ready?.())
+      .catch((error) => {
+        paneBootSignal()?.report?.("boot_init_failed", String(error));
+        console.error(error);
+      });
     void refresh(true, false, false, true).finally(() => {
       // refresh() can queue its paint for the next animation frame. The
       // tour must discover anchors after that paint, including first boot.
@@ -25643,6 +26043,9 @@ async function openSettingsPanel(): Promise<void> {
       queueBootNotices();
       drainNoticeQueue();
     });
+  }).catch((error) => {
+    paneBootSignal()?.report?.("boot_init_failed", String(error));
+    console.error(error);
   });
 
   // Countdown texts ("Resets in 3h 41m") tick every 30 s — but only for

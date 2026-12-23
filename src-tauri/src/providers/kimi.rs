@@ -331,7 +331,7 @@ async fn fetch_usages(access: &str) -> Result<Value, UsagesError> {
         .timeout(Duration::from_secs(8))
         .send()
         .await
-        .map_err(|e| UsagesError::Other(format!("usage request: {e}")))?;
+        .map_err(|e| UsagesError::Other(format!("usage request: {}", super::error_chain(&e))))?;
     let status = resp.status();
     if status.as_u16() == 401 || status.as_u16() == 403 {
         return Err(UsagesError::Unauthorized);

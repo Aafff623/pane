@@ -1,6 +1,7 @@
 pub mod aihubmix;
 pub mod amp;
 pub mod antigravity;
+pub mod api88;
 pub mod apigoto;
 pub mod apikey;
 pub mod bedrock;
@@ -20,6 +21,7 @@ pub mod deepseek;
 pub mod devin;
 pub mod doubao;
 pub mod elevenlabs;
+pub mod error;
 pub mod factory;
 pub mod giphy;
 pub mod grok;
@@ -43,6 +45,7 @@ pub mod onenewapi;
 pub mod openai_api;
 pub mod opencode;
 pub mod openrouter;
+pub mod openkodo;
 pub mod orcaterm;
 pub mod perplexity;
 pub mod poe;
@@ -75,10 +78,12 @@ pub mod xfyun_speech;
 pub mod zai;
 pub mod zcode;
 pub mod zed;
+pub mod zenmux;
 
 use serde::{Deserialize, Serialize};
 
 pub mod upstream_status;
+pub use error::{ErrorInfo, ErrorKind, ProviderError};
 use std::path::PathBuf;
 
 /// One row inside a provider card, e.g. "Session ▓▓▓░░ 43% left · Resets in 2h".
@@ -219,6 +224,10 @@ pub struct Snapshot {
     pub plan: Option<String>,
     pub status: String, // "ok" | "no_credentials" | "error"
     pub error: Option<String>,
+    /// Structured failure facts (kind/status/exit code/retry-after + redacted
+    /// detail). Optional so snapshots cached before 0.13.9 still deserialize.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_info: Option<ErrorInfo>,
     pub metrics: Vec<Metric>,
     pub stale: bool,
     /// Wall-clock time of the vendor read that produced these numbers.
@@ -265,6 +274,7 @@ impl Snapshot {
             plan,
             status: "ok".into(),
             error: None,
+            error_info: None,
             metrics,
             stale: false,
             observed_at: None,
@@ -287,6 +297,7 @@ impl Snapshot {
             plan: None,
             status: "no_credentials".into(),
             error: Some(hint.into()),
+            error_info: None,
             metrics: vec![],
             stale: false,
             observed_at: None,
@@ -302,6 +313,27 @@ impl Snapshot {
     }
 
     pub fn error(id: &str, name: &str, message: String) -> Self {
+        Self::error_from(id, name, ProviderError::from(message))
+    }
+
+    pub fn error_from(id: &str, name: &str, error: ProviderError) -> Self {
+        Self::error_with(id, name, error.message, error.info)
+    }
+
+    /// Structured failure constructor. The legacy `error` string is redacted
+    /// here so every consumer (desktop UI, cache, notifications, LAN share)
+    /// receives display-safe text; `info.detail` gets the same treatment.
+    pub fn error_with(
+        id: &str,
+        name: &str,
+        message: impl Into<String>,
+        info: ErrorInfo,
+    ) -> Self {
+        let message = crate::text_scrub::redact_for_display(
+            &message.into(),
+            crate::text_scrub::DETAIL_MAX_CHARS,
+        );
+        let info = info.redacted();
         Self {
             id: id.into(),
             account_card_id: None,
@@ -309,6 +341,7 @@ impl Snapshot {
             plan: None,
             status: "error".into(),
             error: Some(message),
+            error_info: Some(info),
             metrics: vec![],
             stale: false,
             observed_at: None,
@@ -320,6 +353,25 @@ impl Snapshot {
             limited: None,
             upstream_status: None,
             workbuddy_usage: None,
+        }
+    }
+
+    /// Structured view of this card's failure, including old cached
+    /// snapshots that predate `error_info` (derived from `status`/`error`).
+    pub fn effective_error_info(&self) -> Option<ErrorInfo> {
+        if let Some(info) = &self.error_info {
+            return Some(info.clone().redacted());
+        }
+        match self.status.as_str() {
+            "error" => Some(
+                ErrorInfo::from_message(self.error.as_deref().unwrap_or_default()).redacted(),
+            ),
+            "needs_setup" => Some(
+                ErrorInfo::new(ErrorKind::PermissionDenied)
+                    .with_detail(self.error.as_deref().unwrap_or_default())
+                    .redacted(),
+            ),
+            _ => None,
         }
     }
 
@@ -346,6 +398,7 @@ impl Snapshot {
             plan,
             status: "needs_setup".into(),
             error: Some(hint.into()),
+            error_info: None,
             metrics,
             stale: false,
             observed_at: None,
@@ -669,14 +722,156 @@ pub(crate) async fn json_body(
     max_bytes: usize,
     what: &str,
 ) -> Result<serde_json::Value, String> {
+    json_body_typed(resp, max_bytes, what)
+        .await
+        .map_err(|err| err.message)
+}
+
+/// Typed twin of [`json_body`]: reads full bytes first so a truncated body or
+/// read timeout becomes `ErrorKind::Network` (transient), whereas a complete
+/// non-JSON payload becomes `ErrorKind::Parse` (deterministic).
+pub(crate) async fn json_body_typed(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    what: &str,
+) -> Result<serde_json::Value, ProviderError> {
     if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
-        return Err(format!("{what}: response too large"));
+        return Err(ProviderError::parse(what, "response too large"));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("{what}: {e}"))?;
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ProviderError::network(what, &e))?;
     if bytes.len() > max_bytes {
-        return Err(format!("{what}: response too large"));
+        return Err(ProviderError::parse(what, "response too large"));
     }
-    serde_json::from_slice(&bytes).map_err(|e| format!("{what} parse: {e}"))
+    serde_json::from_slice(&bytes).map_err(|e| ProviderError::parse(what, e))
+}
+
+/// Definite server response from a JSON usage endpoint.
+/// Returning `Err(ProviderError)` from [`send_for_json`] is reserved strictly
+/// for transient transport failures (connect/send/timeout or truncated body).
+#[derive(Debug)]
+pub(crate) enum JsonReply {
+    Body(serde_json::Value),
+    Denied {
+        status: u16,
+        body: Vec<u8>,
+        retry_hint: String,
+        retry_after_secs: Option<u64>,
+    },
+    Failed {
+        status: u16,
+        message: String,
+        retry_hint: String,
+        retry_after_secs: Option<u64>,
+        parse_error: bool,
+    },
+}
+
+/// Sends `request`, reads full response bytes before JSON parsing, and
+/// separates transient transport failures (`Err` with `ErrorKind::Network`)
+/// from deterministic server verdicts (`Ok(JsonReply)`).
+/// Preserves the existing `retry_hint` suffix contract on non-2xx statuses.
+pub(crate) async fn send_for_json(
+    request: reqwest::RequestBuilder,
+    max_bytes: usize,
+    what: &str,
+) -> Result<JsonReply, ProviderError> {
+    let resp = request
+        .send()
+        .await
+        .map_err(|e| ProviderError::network(&format!("{what} request"), &e))?;
+    read_json_reply(resp, max_bytes, what).await
+}
+
+/// Converts an already-received [`reqwest::Response`] into a [`JsonReply`],
+/// reading full bytes before parsing to prevent truncated bodies from being
+/// misclassified as parse or credential errors.
+pub(crate) async fn read_json_reply(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    what: &str,
+) -> Result<JsonReply, ProviderError> {
+    let status = resp.status();
+    let status_code = status.as_u16();
+    let retry_after = retry_after_secs(resp.headers(), chrono::Utc::now().timestamp_millis());
+    let retry_suffix = retry_after
+        .map(|seconds| format!(" retry_after_s={seconds}"))
+        .unwrap_or_default();
+
+    if status_code == 401 || status_code == 403 {
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| ProviderError::network(&format!("{what} read"), &e))?;
+        let capped = if body.len() > max_bytes {
+            body[..max_bytes].to_vec()
+        } else {
+            body.to_vec()
+        };
+        return Ok(JsonReply::Denied {
+            status: status_code,
+            body: capped,
+            retry_hint: retry_suffix,
+            retry_after_secs: retry_after,
+        });
+    }
+
+    if !status.is_success() {
+        let raw = resp
+            .bytes()
+            .await
+            .map_err(|e| ProviderError::network(&format!("{what} read"), &e))?;
+        let preview = String::from_utf8_lossy(&raw[..raw.len().min(512)]).trim().to_string();
+        let message = if preview.is_empty() {
+            format!("{what}: HTTP {status_code}{retry_suffix}")
+        } else {
+            format!("{what}: HTTP {status_code}{retry_suffix} {preview}")
+        };
+        return Ok(JsonReply::Failed {
+            status: status_code,
+            message,
+            retry_hint: retry_suffix,
+            retry_after_secs: retry_after,
+            parse_error: false,
+        });
+    }
+
+    if resp.content_length().is_some_and(|n| n > max_bytes as u64) {
+        return Ok(JsonReply::Failed {
+            status: status_code,
+            message: format!("{what} parse: response too large"),
+            retry_hint: retry_suffix,
+            retry_after_secs: retry_after,
+            parse_error: true,
+        });
+    }
+
+    let raw = resp
+        .bytes()
+        .await
+        .map_err(|e| ProviderError::network(&format!("{what} read"), &e))?;
+    if raw.len() > max_bytes {
+        return Ok(JsonReply::Failed {
+            status: status_code,
+            message: format!("{what} parse: response too large"),
+            retry_hint: retry_suffix,
+            retry_after_secs: retry_after,
+            parse_error: true,
+        });
+    }
+
+    Ok(match serde_json::from_slice(&raw) {
+        Ok(body) => JsonReply::Body(body),
+        Err(e) => JsonReply::Failed {
+            status: status_code,
+            message: format!("{what} parse: {e}"),
+            retry_hint: retry_suffix,
+            retry_after_secs: retry_after,
+            parse_error: true,
+        },
+    })
 }
 
 pub(crate) fn read_small_text(
@@ -887,7 +1082,15 @@ pub fn save_api_key(provider: &str, key: &str, base_url: Option<&str>) -> Result
         let name = crate::provider_catalog::provider_definition(provider)
             .map(|definition| definition.display_name)
             .unwrap_or("relay");
-        relaybalance::validate_base_url_for(name, url)?;
+        if provider == "api88" {
+            // provider-specific: 88API strictly pins HTTPS 88api.ai / 88api.net origins
+            api88::validate_origin(url)?;
+        } else if provider == "zenmux" {
+            // provider-specific: ZenMux strictly pins HTTPS zenmux.ai URLs against SSRF
+            zenmux::validate_url(url)?;
+        } else {
+            relaybalance::validate_base_url_for(name, url)?;
+        }
     }
     let vaulted = crate::secretstore::put(&crate::secretstore::provider_key(provider), key).is_ok();
     let mut doc = serde_json::json!({});
@@ -1525,5 +1728,89 @@ mod identity_tests {
             "{\"new\":true}"
         );
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn send_for_json_distinguishes_transport_truncation_from_invalid_json() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        async fn serve_once(raw_http: &'static [u8]) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    let _ = stream.write_all(raw_http).await;
+                    let _ = stream.flush().await;
+                    drop(stream);
+                }
+            });
+            format!("http://{addr}/test")
+        }
+
+        let client = http_direct();
+
+        // 1) Valid 200 JSON body
+        let url_ok = serve_once(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 9\r\nConnection: close\r\n\r\n{\"ok\":12}",
+        )
+        .await;
+        match send_for_json(client.get(url_ok), 4096, "probe").await.unwrap() {
+            JsonReply::Body(v) => assert_eq!(v["ok"], 12),
+            other => panic!("expected Body, got {other:?}"),
+        }
+
+        // 2) Complete non-JSON body -> deterministic Failed(parse_error: true)
+        let url_bad_json = serve_once(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\nConnection: close\r\n\r\nnot-json",
+        )
+        .await;
+        match send_for_json(client.get(url_bad_json), 4096, "probe").await.unwrap() {
+            JsonReply::Failed { status, parse_error, message, .. } => {
+                assert_eq!(status, 200);
+                assert!(parse_error);
+                assert!(message.starts_with("probe parse:"));
+            }
+            other => panic!("expected Failed parse error, got {other:?}"),
+        }
+
+        // 3) Truncated HTTP body (declared 100 bytes, closed after 4) -> Err(Network)
+        let url_truncated = serve_once(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"a\"",
+        )
+        .await;
+        let err = send_for_json(client.get(url_truncated), 4096, "probe")
+            .await
+            .expect_err("truncated body must be transient Network error");
+        assert_eq!(err.info.kind, ErrorKind::Network);
+
+        // 4) 429 keeps retry_hint contract
+        let url_429 = serve_once(
+            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 45\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy",
+        )
+        .await;
+        match send_for_json(client.get(url_429), 4096, "probe").await.unwrap() {
+            JsonReply::Failed { status, retry_after_secs, retry_hint, message, parse_error } => {
+                assert_eq!(status, 429);
+                assert!(!parse_error);
+                assert_eq!(retry_after_secs, Some(45));
+                assert_eq!(retry_hint, " retry_after_s=45");
+                assert!(message.contains("retry_after_s=45"));
+            }
+            other => panic!("expected 429 Failed, got {other:?}"),
+        }
+
+        // 5) 403 returns Denied with body bytes preserved
+        let url_403 = serve_once(
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"code\":\"nope\"}",
+        )
+        .await;
+        match send_for_json(client.get(url_403), 4096, "probe").await.unwrap() {
+            JsonReply::Denied { status, body, .. } => {
+                assert_eq!(status, 403);
+                assert_eq!(body, b"{\"code\":\"nope\"}");
+            }
+            other => panic!("expected 403 Denied, got {other:?}"),
+        }
     }
 }

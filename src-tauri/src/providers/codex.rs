@@ -1159,7 +1159,7 @@ pub async fn redeem_credit(provider_id: &str, credit_id: &str) -> Result<String,
     if !auth.account_id.is_empty() {
         req = req.header("chatgpt-account-id", &auth.account_id);
     }
-    let resp = req.send().await.map_err(|e| format!("consume request: {e}"))?;
+    let resp = req.send().await.map_err(|e| format!("consume request: {}", super::error_chain(&e)))?;
     let status = resp.status();
     let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
     if !status.is_success() {

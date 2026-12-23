@@ -166,7 +166,7 @@ pub(crate) fn restore_last_success_after_error(
     }
     // A rejected credential invalidates the cached numbers: repainting the
     // last good plan would claim a subscription the vendor already refused.
-    if providers::credential_rejected(current.error.as_deref().unwrap_or_default()) {
+    if credential_rejected_snapshot(current) {
         return false;
     }
     let warning = current.error.clone();
@@ -397,7 +397,7 @@ pub(crate) fn merge_snapshot(
     if snapshot.status == "error" {
         let streak = failures.entry(snapshot.id.clone()).or_default();
         *streak = streak.saturating_add(1);
-        if providers::credential_rejected(snapshot.error.as_deref().unwrap_or_default()) {
+        if credential_rejected_snapshot(snapshot) {
             // Evict instead of restoring: the card must show the rejection,
             // and the persisted cache must not resurrect the old plan.
             let evicted = cache.remove(&snapshot.id).is_some();
@@ -419,19 +419,54 @@ pub(crate) fn merge_snapshot(
     (false, Vec::new(), Vec::new())
 }
 
+/// Structured kind first (new snapshots); the legacy string scan stays for
+/// old cached snapshots and hand-built test fixtures.
+pub(crate) fn credential_rejected_snapshot(snapshot: &providers::Snapshot) -> bool {
+    if let Some(info) = &snapshot.error_info {
+        return matches!(
+            info.kind,
+            providers::ErrorKind::AuthRejected
+                | providers::ErrorKind::AuthExpired
+                | providers::ErrorKind::PermissionDenied
+                | providers::ErrorKind::SubscriptionExpired
+        );
+    }
+    providers::credential_rejected(snapshot.error.as_deref().unwrap_or_default())
+}
+
 pub(crate) fn bench_after_error(error: &str, now_ms: i64, interval_ms: i64) -> FailState {
-    let rate_limited = error.contains("429");
-    let retry_after_ms = error
-        .split("retry_after_s=")
-        .nth(1)
-        .and_then(|rest| {
-            rest.chars()
-                .take_while(char::is_ascii_digit)
-                .collect::<String>()
-                .parse::<i64>()
-                .ok()
-        })
-        .map(|seconds| seconds.saturating_mul(1000).min(3_600_000));
+    bench_after_failure(error, None, now_ms, interval_ms)
+}
+
+/// Structured fields win when present; string sniffing remains the fallback
+/// for old cached snapshots.
+pub(crate) fn bench_after_failure(
+    error: &str,
+    info: Option<&providers::ErrorInfo>,
+    now_ms: i64,
+    interval_ms: i64,
+) -> FailState {
+    let rate_limited = match info.map(|info| info.kind) {
+        Some(providers::ErrorKind::RateLimited) => true,
+        Some(kind) if kind != providers::ErrorKind::Unknown => false,
+        _ => error.contains("429"),
+    };
+    let retry_after_ms: Option<i64> = info
+        .and_then(|info| info.retry_after_secs)
+        .map(|seconds| (seconds.min(3600) as i64) * 1000)
+        .or_else(|| {
+            error
+                .split("retry_after_s=")
+                .nth(1)
+                .and_then(|rest| {
+                    rest.chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect::<String>()
+                        .parse::<i64>()
+                        .ok()
+                })
+                .map(|seconds| seconds.saturating_mul(1000).min(3_600_000))
+        });
     // Vendor hint and the local floor both apply: a 30s hint must not cut a
     // 429 cooldown below the 5-minute floor, and a long hint wins over it.
     let floor_ms = if rate_limited { 300_000 } else { 60_000 };
@@ -459,8 +494,74 @@ pub(crate) fn bench_after_error(error: &str, now_ms: i64, interval_ms: i64) -> F
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::providers::Metric;
+    use crate::providers::{ErrorInfo, ErrorKind, Metric};
     use serde_json::json;
+
+    #[test]
+    fn structured_kind_takes_priority_over_legacy_text_sniffing() {
+        let previous = Snapshot::ok(
+            "opencode",
+            "OpenCode",
+            Some("Go".into()),
+            vec![Metric::progress("Session", 0.0, None)],
+        );
+        // The text looks transient ("please retry"), but the structured kind
+        // proves the credential was rejected: never restore the old plan.
+        let mut current = Snapshot::error_with(
+            "opencode",
+            "OpenCode",
+            "please retry later",
+            ErrorInfo::new(ErrorKind::AuthRejected),
+        );
+        assert!(!restore_last_success_after_error(&mut current, &previous, 1_000, 1));
+
+        // Conversely, a transient structured kind wins over an HTTP-looking
+        // message that the old string scan would have evicted.
+        let mut transient = Snapshot::error_with(
+            "opencode",
+            "OpenCode",
+            "gateway said HTTP 401 while warming up",
+            ErrorInfo::new(ErrorKind::Network),
+        );
+        assert!(restore_last_success_after_error(&mut transient, &previous, 1_000, 1));
+        assert_eq!(transient.status, "ok");
+    }
+
+    #[test]
+    fn structured_retry_after_drives_the_rate_limit_bench() {
+        let info = ErrorInfo::new(ErrorKind::RateLimited).with_retry_after_secs(Some(600));
+        let state = bench_after_failure("vendor said slow down", Some(&info), 10_000, 60_000);
+        assert!(state.rate_limited);
+        assert_eq!(state.until_ms, 610_000);
+
+        // Legacy string fallback still works for old cached snapshots.
+        let legacy = bench_after_error("HTTP 429 retry_after_s=7200", 10_000, 60_000);
+        assert!(legacy.rate_limited);
+        assert_eq!(legacy.until_ms, 3_610_000);
+
+        let transient = ErrorInfo::new(ErrorKind::Network);
+        let state = bench_after_failure("HTTP 429 in old text", Some(&transient), 10_000, 60_000);
+        assert!(!state.rate_limited, "structured non-rate-limit kind wins");
+    }
+
+    #[test]
+    fn legacy_cached_snapshot_without_error_info_still_deserializes() {
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "id": "x",
+            "name": "X",
+            "plan": null,
+            "status": "error",
+            "error": "usage endpoint: HTTP 401 Unauthorized",
+            "metrics": [],
+            "stale": false,
+            "warning": null
+        }))
+        .unwrap();
+        assert!(snapshot.error_info.is_none());
+        let info = snapshot.effective_error_info().unwrap();
+        assert_eq!(info.kind, ErrorKind::AuthRejected);
+        assert_eq!(info.http_status, Some(401));
+    }
 
     #[test]
     fn live_merge_keeps_last_success_through_failure_then_replaces_it_on_recovery() {

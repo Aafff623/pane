@@ -14,6 +14,9 @@ mod modeldial_radar;
 mod skill_usage;
 mod wsl;
 mod backup;
+mod cloud_sync;
+mod env_checker;
+mod exchange_rates;
 mod identity;
 mod share_image;
 mod secretstore;
@@ -53,9 +56,11 @@ mod config;
 mod state_file;
 mod secret_identity;
 mod text_scrub;
+mod startup_log;
 mod window_shell;
 use providers::onenewapi::commands;
 mod popover_geometry;
+mod peak_pricing;
 mod pricing;
 mod pricing_timeline;
 mod refresh_gate;
@@ -1558,8 +1563,9 @@ fn settle_bench_after(snap: &providers::Snapshot) {
     if snap.status == "error" {
         map.insert(
             snap.id.clone(),
-            snapshot_store::bench_after_error(
+            snapshot_store::bench_after_failure(
                 snap.error.as_deref().unwrap_or_default(),
+                snap.error_info.as_ref(),
                 now,
                 60_000,
             ),
@@ -3441,6 +3447,79 @@ async fn install_rtk_integration(app: tauri::AppHandle, target: String) -> Resul
 /// Returns the local token-ledger inventory without scanning or contacting
 /// providers. Used by diagnostics and future coverage UI.
 #[tauri::command]
+async fn fetch_exchange_rates() -> Result<exchange_rates::ExchangeRates, String> {
+    exchange_rates::fetch_usd_rates().await
+}
+
+#[tauri::command]
+fn get_cached_exchange_rates() -> Option<exchange_rates::ExchangeRates> {
+    exchange_rates::load_cached()
+}
+
+#[tauri::command]
+fn check_env_conflicts() -> Vec<env_checker::EnvConflict> {
+    env_checker::check_env_conflicts()
+}
+
+#[tauri::command]
+fn cloud_sync_save_secret(secret: String) -> Result<(), String> {
+    cloud_sync::save_secret(&secret)
+}
+
+#[tauri::command]
+async fn cloud_sync_test(
+    cfg: cloud_sync::CloudSyncConfig,
+    secret: Option<String>,
+) -> Result<String, String> {
+    cloud_sync::test_connection(&cfg, secret.as_deref()).await
+}
+
+#[tauri::command]
+async fn cloud_sync_push(
+    cfg: cloud_sync::CloudSyncConfig,
+    secret: Option<String>,
+    passphrase: String,
+    accounts: bool,
+    keys: bool,
+    settings: bool,
+) -> Result<usize, String> {
+    if !cfg.enabled {
+        return Err("Cloud sync is disabled.".into());
+    }
+    if passphrase.len() < 8 {
+        return Err("Encryption passphrase must be at least 8 characters.".into());
+    }
+    let settings_map = backup_settings_from(&get_config());
+    let sealed = backup::export_with_password(
+        &providers::config_dir(),
+        settings_map,
+        backup_selection(accounts, keys, settings),
+        &BackupSecretStore,
+        &passphrase,
+    )?;
+    cloud_sync::upload_encrypted(&cfg, secret.as_deref(), sealed).await
+}
+
+#[tauri::command]
+async fn cloud_sync_pull(
+    cfg: cloud_sync::CloudSyncConfig,
+    secret: Option<String>,
+    passphrase: String,
+    accounts: bool,
+    keys: bool,
+    settings: bool,
+) -> Result<backup::BackupPreview, String> {
+    cloud_sync::pull_and_preview(
+        &providers::config_dir(),
+        &cfg,
+        secret.as_deref(),
+        &passphrase,
+        backup_selection(accounts, keys, settings),
+    )
+    .await
+}
+
+#[tauri::command]
 fn fetch_spend_sources() -> Vec<spend::SpendSourceStatus> {
     spend::source_statuses()
 }
@@ -3685,7 +3764,7 @@ async fn test_api_key(
 }
 
 /// Captures the IDE's current Google OAuth bundle (Windows Credential
-/// Manager `gemini:antigravity`) into a named Antigravity slot so its
+/// Manager `gemini:antigravity-unified` / `gemini:antigravity`) into a named Antigravity slot so its
 /// quota keeps being monitored after the user logs into another account.
 #[tauri::command]
 fn antigravity_capture_account(label: String) -> Result<(), String> {
@@ -4959,7 +5038,21 @@ fn build_updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater
     // builds the download client without a total timeout, so this never
     // cuts a slow installer download short.
     builder = builder.timeout(std::time::Duration::from_secs(20));
+    // On Windows the updater launches the NSIS installer and exits this
+    // process itself. Release our WebView2 environment in the hook so the
+    // installer's relaunch never races the old process over EBWebView.
+    let release_handle = app.clone();
+    builder = builder.on_before_exit(move || {
+        window_shell::release_webview_for_update(&release_handle);
+    });
     builder.build().map_err(|e| e.to_string())
+}
+
+/// Frontend boot diagnostics (WebView load failures, ready timeout, reload
+/// attempts). Logged to startup.log; never accepts credentials.
+#[tauri::command]
+fn report_startup_event(event: String, detail: Option<String>) {
+    startup_log::record(&event, detail.as_deref());
 }
 
 #[derive(Clone, Serialize)]
@@ -5025,6 +5118,7 @@ async fn download_and_install_update(app: &tauri::AppHandle) -> Result<(), Strin
         .map_err(|error| error.to_string())?;
 
     publish_update_progress(app, UpdateProgress::Installing);
+    startup_log::record("update_install_started", Some(&update.version));
     let tray = app.tray_by_id("tray");
     if let Some(tray) = &tray {
         let _ = tray.set_visible(false);
@@ -5035,11 +5129,15 @@ async fn download_and_install_update(app: &tauri::AppHandle) -> Result<(), Strin
     #[cfg(windows)]
     std::env::remove_var("REBOOT");
     if let Err(error) = result {
+        startup_log::record("update_install_failed", Some(&error.to_string()));
         if let Some(tray) = &tray {
             let _ = tray.set_visible(true);
         }
         return Err(error.to_string());
     }
+    // Windows never reaches this line: the updater launches the installer
+    // and exits this process (after the on_before_exit hook above). Other
+    // platforms return from install and restart through Tauri.
     app.restart();
 }
 
@@ -5177,7 +5275,7 @@ pub fn run() {
     if let Err(error) = platform::set_taskbar_app_id(&context.config().identifier) {
         eprintln!("[pane] debug taskbar identity: {error}");
     }
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // Second launches just poke the existing instance's popover open
         // instead of spawning a duplicate tray icon (Mac parity).
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -5246,6 +5344,13 @@ pub fn run() {
             cached_usage,
             fetch_spend,
             fetch_spend_sources,
+            fetch_exchange_rates,
+            get_cached_exchange_rates,
+            check_env_conflicts,
+            cloud_sync_save_secret,
+            cloud_sync_test,
+            cloud_sync_push,
+            cloud_sync_pull,
             fetch_rtk_savings,
             rtk_upgrade::rtk_update_status,
             rtk_upgrade::rtk_update,
@@ -5362,6 +5467,7 @@ pub fn run() {
             set_shortcut,
             window_shell::hide_popover,
             window_shell::popover_ui_ready,
+            report_startup_event,
             window_shell::replay_tour,
             codex_redeem_credit,
             opendesign_redeem_card,
@@ -5656,8 +5762,20 @@ pub fn run() {
             Ok(())
         })
         .on_page_load(|webview, payload| {
-            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
-                window_shell::popover_document_loading(webview.app_handle());
+            let label = webview.label();
+            match payload.event() {
+                tauri::webview::PageLoadEvent::Started => {
+                    if label == "main" {
+                        window_shell::popover_document_loading(webview.app_handle());
+                    }
+                    startup_log::record("webview_page_load_started", Some(label));
+                }
+                tauri::webview::PageLoadEvent::Finished => {
+                    startup_log::record(
+                        "webview_page_load_finished",
+                        Some(&format!("{label} {}", payload.url())),
+                    );
+                }
             }
         })
         .on_window_event(|window, event| {
@@ -5717,8 +5835,17 @@ pub fn run() {
                 }
             }
         })
-        .run(context)
-        .expect("error while running tauri application");
+        .build(context)
+        .expect("error while building tauri application");
+    app.run(|_app_handle, event| {
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            // Destroying the last window during an update restart would end
+            // the event loop before the WebView2 children have exited.
+            if window_shell::update_release_in_progress() {
+                api.prevent_exit();
+            }
+        }
+    });
 }
 
 #[cfg(test)]

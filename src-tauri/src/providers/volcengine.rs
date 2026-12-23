@@ -129,7 +129,11 @@ async fn fetch_with_credential(cred: &str) -> Result<Snapshot, CallErr> {
 }
 
 async fn call(ak: &str, sk: &str, action: &str) -> Result<Value, CallErr> {
-    let query = norm_query(&[("Action", action), ("Version", "2024-01-01")]);
+    let query = norm_query(&[
+        ("Action", action),
+        ("Region", REGION),
+        ("Version", "2024-01-01"),
+    ]);
     let body = "{}";
     let headers = sign(ak, sk, "POST", "/", &query, body);
     let mut req = http()
@@ -143,13 +147,14 @@ async fn call(ak: &str, sk: &str, action: &str) -> Result<Value, CallErr> {
         .await
         .map_err(|e| CallErr::other(format!("{action} request: {e}")))?;
     let status = resp.status();
-    let text = resp
-        .text()
+    // Read full bytes before parsing so truncated responses stay transport errors.
+    let raw = resp
+        .bytes()
         .await
         .map_err(|e| CallErr::other(format!("{action} read: {e}")))?;
     // An error can arrive as HTML (a gateway page), so parse failure is only
     // fatal on a success status — an HTTP error still carries its verdict.
-    let doc: Value = match serde_json::from_str(&text) {
+    let doc: Value = match serde_json::from_slice(&raw) {
         Ok(doc) => doc,
         Err(e) if status.is_success() => {
             return Err(CallErr::other(format!("{action} parse: {e}")));
@@ -230,7 +235,21 @@ fn pick_failure(afp: &Result<Value, CallErr>, coding: &Result<Value, CallErr>) -
 }
 
 async fn fetch_with(ak: &str, sk: &str) -> Result<Snapshot, CallErr> {
-    let afp = call(ak, sk, "GetAgentPlanAFPUsage").await;
+    // CC Switch v4.0.60 uses `GetAFPUsage` for Ark Agent Plan; older surfaces
+    // expose `GetAgentPlanAFPUsage`. Try both before falling back to Coding Plan.
+    let afp = match call(ak, sk, "GetAFPUsage").await {
+        Ok(doc) if !afp_metrics(&doc).is_empty() => Ok(doc),
+        first => match call(ak, sk, "GetAgentPlanAFPUsage").await {
+            Ok(doc) if !afp_metrics(&doc).is_empty() => Ok(doc),
+            second => {
+                if first.is_ok() {
+                    first
+                } else {
+                    second
+                }
+            }
+        },
+    };
     let coding = call(ak, sk, "GetCodingPlanUsage").await;
     assemble(&afp, &coding)
 }
@@ -243,12 +262,24 @@ fn assemble(
     coding: &Result<Value, CallErr>,
 ) -> Result<Snapshot, CallErr> {
     let mut metrics = Vec::new();
+    let mut plan: Option<String> = None;
     if let Ok(doc) = afp {
         metrics = afp_metrics(doc);
+        if !metrics.is_empty() {
+            plan = doc
+                .pointer("/Result/PlanType")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("Agent Plan {s}"));
+        }
     }
     if metrics.is_empty() {
         if let Ok(doc) = coding {
             metrics = coding_metrics(doc);
+            if !metrics.is_empty() {
+                plan = Some("Coding Plan".to_string());
+            }
         }
     }
     if metrics.is_empty() {
@@ -256,7 +287,7 @@ fn assemble(
         // failure, and two clean-but-empty answers mean no plan at all.
         return Err(pick_failure(afp, coding));
     }
-    Ok(Snapshot::ok(ID, NAME, None, metrics))
+    Ok(Snapshot::ok(ID, NAME, plan, metrics))
 }
 
 /// Agent Plan: Result.{AFPFiveHour,AFPWeekly,AFPMonthly}{Quota,Used,ResetTime}.

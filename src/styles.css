@@ -7,12 +7,14 @@
 
 /* First-paint gate: reveal only after native config has supplied the locale,
    skin and appearance. The independent fallback survives failed startup. */
-html.i18n-boot body > :not(#boot-fallback) {
+html.i18n-boot body > :not(#boot-fallback),
+html.boot-timeout body > :not(#boot-fallback) {
   opacity: 0;
 }
 
 #boot-fallback { display: none; }
-html.i18n-boot #boot-fallback {
+html.i18n-boot #boot-fallback,
+html.boot-timeout #boot-fallback {
   display: grid;
   position: fixed;
   inset: 0;
@@ -69,6 +71,10 @@ html.i18n-boot #boot-fallback {
   bottom: 24px;
   visibility: hidden;
   animation: boot-recovery-show 0s 8s forwards;
+}
+html.boot-timeout #boot-fallback .boot-recovery {
+  visibility: visible;
+  animation: none;
 }
 #boot-fallback a { color: var(--primary); }
 @keyframes boot-recovery-show { to { visibility: visible; } }

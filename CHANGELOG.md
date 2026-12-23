@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+## 0.14.0-rc.1 — 2026-12-22
+
+结构化错误诊断 / Antigravity 与 Orca 修复 / CC Switch 能力对齐 / 新版官网（预览版）
+
+> 预览版（pre-release）说明：本标签 `v0.14.0-rc.1` 不会进入 GitHub Latest、应用内自动更新、官网下载、WinGet 或 Gitee CN 镜像，仅用于测试验收；早先审计发现的 ZCode 4.1.2 `enc:v2:os:` 加密凭据格式暂未纳入本预览版（待后续排期）。
+
+### 新增
+
+- **结构化错误诊断（#136）**：失败快照新增机器可读 `error_info`（错误类别、HTTP 状态码、退出码、`retry_after_secs` 及脱敏明细），同时保留旧 `error` 文本与 `retry_hint` 契约，方便桌面卡片、`/v1/providers` 与 `/v1/doctor` 准确区分凭据失效、权限不足、限流与网络故障。
+- **Ollama Cloud 额度查询（#139）**：`ollama` 升级为 `composite` 模式；无 Key 时保持本机 `127.0.0.1:11434` 模型探测，填写 Key 或 `OLLAMA_API_KEY` 后查询 `GET https://ollama.com/api/balance`（兼容月度美元额度与旧 `session/weekly`，不将 `purchased.balance_usd` 混入套餐档；403 标为账户暂停/权限拒绝）。**验证状态：仅合成单测，暂无真实 Key 实测。**
+- **智谱 GLM / Z.ai 按量余额回落与团队版（#139）**：无 Coding Plan 时回落查询 `/api/biz/account/query-customer-account-report`（`Authorization: <key>` 不带 `Bearer`）；支持手动 `key::org::project`（或 `ZAI_ORG_ID`/`ZAI_PROJECT_ID`）查询国内站 Team Plan `?type=2`，不回落个人余额。**验证状态：国际站 `api.z.ai` 按量余额字段与币种仅合成单测，待实测。**
+- **峰谷时段计价（#139）**：新增 `peak_pricing.rs`，内置 2026–2027 中国法定节假日表与 `DeepSeek`/`Weekdays`/`Daily`/`Ollama` 四套 UTC 时段规则，仅对有官方依据的供应商默认开启；自北京时间 `2026-08-17 00:00:00` 起前向生效，不重写历史账单或 `pricing_timeline` 记录。
+- **OpenKodo、88API 与 MiMo 按量余额（#139）**：新增 `openkodo`（仅显示 `5h/7d/月` 百分比，过滤 Go 零值时间 `0001-`，`*_micros` 不作美元余额）与 `api88`（严格校验 HTTPS `88api.ai`/`88api.net` 域名防 Key 外泄，`500000 = ¥1 CNY`）；`mimo` 补齐官方按量余额 `GET /v1/platform/balance`（`total_available - frozen_balance`）。**验证状态：OpenKodo 与 88API 仅合成单测，暂无真实 Key 实测。**
+- **多币种参考汇率展示（#140）**：双源 `open.er-api.com` + `floatrates.com`（8 秒超时）拉取 `CNY`/`EUR`/`JPY`/`TWD`/`TRY`/`KRW`/`THB` 参考汇率，失败回落缓存或手填；设置页复用现有控件并明确标注来源与更新时间，不改变或混算原始扣费币种（ADR 0003）。
+- **ZenMux 套餐额度适配器（#140）**：查询 5h/周窗口与 USD 上限，强制白名单校验 HTTPS `zenmux.ai`（含子域）防 SSRF 与 Key 外泄。**验证状态：仅合成单测，端点路径与真实响应待实测。**
+- **可选端到端加密同步（WebDAV / S3，#140）**：复用既有 `backup.rs`（Argon2id + AES-256-GCM），默认关闭、零 Pane 服务器，用户自带网盘/对象存储凭据（存入系统凭据库，加密口令不落盘），仅上传密文。
+- **诊断隐私脱敏与只读环境变量冲突检测（#140）**：`text_scrub.rs` 补充厂商 Token 前缀、中英文上下文口令与香农熵兜底（跳过 UUID 与十六进制哈希）并接入 `/v1/doctor`；新增 `env_checker.rs` 只读检测环境变量与本地凭据重叠，仅输出掩码预览，绝不修改用户环境变量。
+- **能力矩阵单一真相校验与消费扫描游标预取（#140）**：新增 `tests/provider-catalog-sync.test.mjs` 自动比对 `provider_catalog.rs` 与 `providerCatalog.ts` 字段及描述符；新增 `prefetch_file_cursors` 一次性预取缓存游标，并补齐 `omp` 解析核心与合成 fixture 单测（因本机无真实 `~/.omp/sessions` 样本，`omp-jsonl` 保持 `needs_probe: true`）。
+
+### 变更
+
+- **瞬时传输失败与确定性错误分离（#139）**：`providers/mod.rs` 新增 `JsonReply` / `send_for_json` / `json_body_typed`，统一先读完整字节再 `serde_json::from_slice`，防止网络截断体被误判为解析或凭据错误，并保留现有 `retry_hint` 契约。
+- **Volcengine Ark 适配增强（#139）**：签名查询补充 `Region=cn-beijing`，优先尝试 `GetAFPUsage` 并兼容 `GetAgentPlanAFPUsage`，保留 `PlanType` 标签，先读字节再解析。
+- **Gemini CLI 停服状态细分（#139）**：精确识别 `UNSUPPORTED_CLIENT` 与 403 `SUBSCRIPTION_REQUIRED` 为 `gemini_cli_discontinued`（`ErrorKind::Unsupported`），不再误报为登录过期，且不吞掉其他 403 错误。
+- **新版 Multica 官网与 Windows 分发解禁**：合入 `origin/main`（`3ff746ed`），包含三幕动效首页、交互式半调页脚、真实脱敏截图、更新后的交互演示包与 `windowsHold: false`（`WINDOWS_HOLD=0`）。
+
+### 修复
+
+- **Antigravity 2.42 与 Orca/CLI 自动发现（#137 + 后续修复）**：支持读取 `gemini:antigravity-unified` 与旧 `gemini:antigravity`，按 `refresh_fingerprint` 自动使旧缓存失效；除 `daemon/hub_<port>.json` 外，新增发现 `~/.gemini/antigravity*/daemon`、`~/.gemini/sessions/<32-hex>/daemon` 与 `%APPDATA%/orca/agy-sessions/<32-hex>/daemon` 下的 `cli_<port>.json`（按 PID 匹配）。无粘性 `no_credentials` 缓存，失败每 1 分钟自动重试。
+- **Antigravity / Gemini 4 本地 Token 严重漏计**：此前 `antigravity_data()` 仅扫描 `~/.gemini/antigravity*/conversations/*.db` 且缓存未纳入 SQLite `-wal` sidecar 的 `(mtime, size)`；补齐 Orca `agy-sessions`（优先）、`~/.gemini/sessions` 与 T3 Code 根目录发现，按会话 ID 去重并跟踪 `-wal` 变更。本机只读实测对比：`29,478` tokens（1 个会话 / 1 条）→ **`108,035,204` tokens**（8 个唯一会话 / 526 条，含 `gemini-4-helium` `99,318,155`、`gemini-4-neon` `8,709,269`）。
+- **更新重启黑屏加固（#137）**：加固更新重启流程。**注意：真实应用内自动更新全链路需待本版本发布后在实机验证。**
+- **#138 排查记录（未宣称修复）**：v0.13.8 更新后 `explorer.exe` 两次卡死发生在 Lenovo/火绒安全中心状态变 OFF 后约 90 秒；`installer-hooks.nsh` 与 passive NSIS 模式本身不操作 explorer，#138 仍保持 OPEN，建议在带火绒的实机上复测。
+
 ## 0.13.8 — 2026-12-21
 
 局域网额度共享 / Provider 真实性审计 / WSL 默认关闭 / 路由与分享卡
