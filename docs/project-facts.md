@@ -519,9 +519,11 @@ Last reconciled: 2026-11-24 (0.12.4: batched credential probe, BibiGPT web-sessi
 - Signed with this project's own minisign key (private key in the
   `TAURI_SIGNING_PRIVATE_KEY` repo secret; local backup in
   `temp/secrets/` — losing it kills update signing). The detached upstream's
-  trypane.xyz/ItsJazii endpoints were dropped. New versions raise an in-app
-  popup (`maybePromptUpdate`, once per version per run) beside the footer
-  update button. Since 2026-10-10 the updater follows the app-wide proxy
+  trypane.xyz/ItsJazii endpoints were dropped. New versions open the compact
+  update card (`maybePromptUpdate`, once per version per run when the popover
+  opens, and from the footer/Total Spend/About update entries); "skip this
+  version" persists `pane.update.skippedVersion` in localStorage and leaves
+  the manual entries in place. The footer update button remains. Since 2026-10-10 the updater follows the app-wide proxy
   chain (config `proxy.url` → Windows system proxy, via
   `providers::outbound_proxy_url`; system mode reads static
   `ProxyEnable=1`, and in PAC mode (`ProxyEnable=0` + `AutoConfigURL`) falls
