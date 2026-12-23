@@ -75,19 +75,35 @@ The probe is advisory. A missing hint is `unknown`, never a failure. See
   desktop client's token. The owner must test this before release.
 - **Icon:** a local terminal symbol, not an official OrcaTerm brand asset.
 
-## Claude (Claude Code)
+## Claude (Claude Code + Claude Desktop)
 
-- **Reads:** `%USERPROFILE%\.claude\.credentials.json` (honors
-  `CLAUDE_CONFIG_DIR`) — the OAuth token Claude Code saved when you logged
-  in. **Multi-account:** dot-folders in your home directory and dirs under
-  `%USERPROFILE%\.config` holding a Claude-shaped `.credentials.json` each
-  become their own card, identified by the `oauthAccount` in that dir's
-  `.claude.json` (a dir that can't name its account is skipped; the same
-  account in two places stays one card). Extra cards are named from the
-  account's organization or email; the default login keeps the plain
-  `claude` id. Each account's spend comes from its own dir's logs.
+- **Reads:** Claude Code's `%USERPROFILE%\.claude\.credentials.json`
+  (honors `CLAUDE_CONFIG_DIR`) — the OAuth token Claude Code saved when you
+  logged in — and Claude Desktop's `%APPDATA%\Claude\config.json`
+  (`oauth:tokenCacheV2` / `oauth:tokenCache`). The Desktop cache is an
+  Electron safeStorage `v10` blob (AES-256-GCM; the os_crypt key in
+  `%APPDATA%\Claude\Local State` is DPAPI-wrapped); entry keys look like
+  `acct:<accountUuid>|<clientId>:<orgId>:https://api.anthropic.com:<scope>`.
+  Only entries targeting `https://api.anthropic.com` with the
+  `user:inference` and `user:profile` scopes are read. Both apps use the
+  same Anthropic OAuth account (`accountUuid`, also in `~/.claude.json`
+  `oauthAccount`): the same account in both apps stays **one** card — the
+  Claude Code card falls back to the Desktop token when the CLI file is
+  missing or empty — while a Desktop account with no matching Claude Code
+  dir becomes its own `claude@<hash8>` card ("Claude Desktop @<hash8>"),
+  so different accounts are never merged. **Multi-account:** dot-folders in
+  your home directory and dirs under `%USERPROFILE%\.config` holding a
+  Claude-shaped `.credentials.json` each become their own card, identified
+  by the `oauthAccount` in that dir's `.claude.json` (a dir that can't name
+  its account is skipped; the same account in two places stays one card).
+  Extra cards are named from the account's organization or email; the
+  default login keeps the plain `claude` id. Each account's spend comes
+  from its own dir's logs.
 - **Calls:** `api.anthropic.com/api/oauth/usage` (usage windows);
-  `platform.claude.com/v1/oauth/token` (refresh, written back).
+  `platform.claude.com/v1/oauth/token` (refresh, written back; Desktop
+  refreshes with the client id from its cache key and re-encrypts the
+  rotated pair back into `config.json`, keeping a `.pane-bak` copy). No
+  redirects are followed.
 - **Shows:** Session + Weekly windows, per-model weeklies, Extra Usage
   overage; local spend from `~\.claude\projects\` logs. Persisted
   `claude -p` runs count too (`--no-session-persistence` runs write no
