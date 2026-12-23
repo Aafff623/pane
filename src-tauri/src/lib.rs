@@ -68,6 +68,7 @@ mod qoder_sessions;
 mod spend;
 mod tray_projection;
 mod usage_history;
+pub mod usage_script;
 mod usage_units;
 mod spend_history;
 mod rtk_savings;
@@ -2397,13 +2398,27 @@ async fn fetch_provider_snapshot_unchecked(provider_id: String, allow_disabled: 
 
     // Claude / Codex extra accounts.
     if family == "claude" {
-        let account = providers::claude::discover_extra_accounts()
+        if let Some(account) = providers::claude::discover_extra_accounts()
             .into_iter()
             .find(|a| a.id == provider_id)
-            .ok_or_else(|| format!("no claude account {provider_id}"))?;
-        return Ok(
-            providers::claude::snapshot_at(account.dir, provider_id.clone(), account.name).await,
-        );
+        {
+            return Ok(
+                providers::claude::snapshot_at(account.dir, provider_id.clone(), account.name).await,
+            );
+        }
+        if let Some(account) = providers::claude::discover_desktop_accounts()
+            .into_iter()
+            .find(|a| a.id == provider_id)
+        {
+            return Ok(providers::claude::snapshot_desktop_at(
+                account.dir,
+                provider_id.clone(),
+                account.name,
+                account.account_uuid,
+            )
+            .await);
+        }
+        return Err(format!("no claude account {provider_id}"));
     }
     if family == "codex" {
         if let Some(account) = providers::codex::discover_extra_accounts()
@@ -2632,6 +2647,17 @@ async fn run_usage_fetch_inner_mode(
                 id.clone(),
                 name.clone(),
                 providers::claude::snapshot_at(dir, id, name),
+            )),
+        ));
+    }
+    for acct in providers::claude::discover_desktop_accounts() {
+        let (id, name, dir, uuid) = (acct.id, acct.name, acct.dir, acct.account_uuid);
+        futs.push((
+            id.clone(),
+            Box::pin(guarded(
+                id.clone(),
+                name.clone(),
+                providers::claude::snapshot_desktop_at(dir, id, name, uuid),
             )),
         ));
     }

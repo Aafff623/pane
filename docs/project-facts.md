@@ -519,9 +519,11 @@ Last reconciled: 2026-11-24 (0.12.4: batched credential probe, BibiGPT web-sessi
 - Signed with this project's own minisign key (private key in the
   `TAURI_SIGNING_PRIVATE_KEY` repo secret; local backup in
   `temp/secrets/` — losing it kills update signing). The detached upstream's
-  trypane.xyz/ItsJazii endpoints were dropped. New versions raise an in-app
-  popup (`maybePromptUpdate`, once per version per run) beside the footer
-  update button. Since 2026-10-10 the updater follows the app-wide proxy
+  trypane.xyz/ItsJazii endpoints were dropped. New versions open the compact
+  update card (`maybePromptUpdate`, once per version per run when the popover
+  opens, and from the footer/Total Spend/About update entries); "skip this
+  version" persists `pane.update.skippedVersion` in localStorage and leaves
+  the manual entries in place. The footer update button remains. Since 2026-10-10 the updater follows the app-wide proxy
   chain (config `proxy.url` → Windows system proxy, via
   `providers::outbound_proxy_url`; system mode reads static
   `ProxyEnable=1`, and in PAC mode (`ProxyEnable=0` + `AutoConfigURL`) falls
@@ -1727,3 +1729,30 @@ localized variant with code plus English and Chinese text. It kept the Tauri
 IPC error type as a string, with an optional JSON `{code, context, suggestion}`
 representation for callers that understood it. These shapes had no production
 callers when the prototype was removed.
+
+## Claude Desktop credential cache (2026-12-23, verified on Windows)
+
+- **Location/shape:** `%APPDATA%\Claude\config.json` stores
+  `oauth:tokenCache` (legacy) and `oauth:tokenCacheV2` (scoped). Each value is
+  a base64 Electron safeStorage blob: on Windows `v10` + 12-byte nonce +
+  AES-256-GCM ciphertext; the key is `os_crypt.encrypted_key` in
+  `%APPDATA%\Claude\Local State` (base64 `DPAPI` + DPAPI blob), the same peel
+  as `providers/chromium.rs`. Decrypted JSON maps keys of the form
+  `acct:<accountUuid>|<clientId>:<orgId>:https://api.anthropic.com:<scope>` to
+  `{token, refreshToken, expiresAt (epoch ms), subscriptionType,
+  rateLimitTier}`.
+- **Same account system as Claude Code:** the `accountUuid` matched this
+  machine's `~/.claude.json` `oauthAccount.accountUuid`; both apps use
+  Anthropic OAuth and `api.anthropic.com/api/oauth/usage` (Claude Desktop's
+  `ccdPlanUsage` uses the Claude Code OAuth client
+  `9d1c250a-e61b-44d9-88ed-5944d1962f5e` with
+  `anthropic-beta: oauth-2025-04-20` and parses the same
+  five_hour/seven_day/limits/extra_usage shape). Refresh is
+  `platform.claude.com/v1/oauth/token` with `client_id` from the cache key.
+- **Observed state 2026-12-23:** `~/.claude/.credentials.json` had empty
+  access/refresh tokens and `expiresAt: 0`; the Desktop cache held a valid
+  `9d1c250a` token (usage endpoint answered HTTP 429 rate_limit_error, while
+  a bogus token got 401) and a revoked `a473d7bb` (Claude Desktop client)
+  token (401). Pane therefore treats Desktop as a fallback credential for a
+  Claude Code card with the same `accountUuid`, and gives a Desktop account
+  without a matching Claude Code dir its own `claude@<hash8>` card.

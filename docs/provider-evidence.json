@@ -17,13 +17,13 @@
     "adapterRef": "src-tauri/src/providers/claude.rs",
     "adapterNeedle": "snapshot",
     "testRef": "src-tauri/src/providers/claude.rs",
-    "contractHash": "059e6234276a9727",
+    "contractHash": "bc71d404207e722b",
     "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
     "apiRef": "docs/provider-api-verification.md",
     "estimatePolicy": "third_party_manual_binding",
     "modelDialSourceUrl": "https://modeldial.com/subscriptions",
-    "updatedAt": "2026-12-06",
-    "notes": "Claude Code 登录态 → Anthropic OAuth usage 端点"
+    "updatedAt": "2026-12-23",
+    "notes": "Claude Code 登录态 + Claude Desktop token cache（同一 Anthropic accountUuid 合并一张卡）→ Anthropic OAuth usage 端点"
   },
   {
     "family": "codex",

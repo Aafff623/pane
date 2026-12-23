@@ -108,6 +108,26 @@ causing WebView2 to permanently cache old assets.
 
 ---
 
+## Previewing the update card (dev only)
+
+The update card normally waits for a newer signed release. In a Vite dev run
+(`import.meta.env.DEV`) the frontend accepts preview triggers; production
+builds strip them:
+
+- In the running dev Pane window press `Ctrl+Alt+Shift+U`. Each press cycles
+  the sample notes: default → long notes → empty notes.
+- Or set a custom fixture and reload:
+  `localStorage.setItem("pane.update.preview", JSON.stringify({ version: "0.13.9", notes: "- ..." }))`.
+- Or use `?update-preview=1` / `long` / `empty` on a browser dev page
+  (for example the preview Vite config used for screenshots).
+
+Close the card with × / Esc / 稍后. The preview does not write config; reload
+or restart the dev window to restore the normal state. If you clicked
+"跳过此版本" during preview, clear `pane.update.skippedVersion` in
+localStorage (it only records the preview version).
+
+---
+
 ## Rust backend changes (`.rs` files edited)
 
 ```powershell
