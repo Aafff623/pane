@@ -14,6 +14,126 @@ fn config_path_in(dir: &Path) -> PathBuf {
     dir.join("config.json")
 }
 
+/// Catalog families already given a default-disabled decision in this config.
+/// A family added to the catalog later (and default-disabled) is parked in
+/// `disabled` on the first load after the upgrade; once recorded here, an
+/// explicit enable is never undone by a later migration.
+const DEFAULT_DISABLED_SEEN_KEY: &str = "defaultDisabledSeen";
+
+/// Families that joined the catalog after config schema v1. Pre-v2 configs
+/// have no `defaultDisabledSeen` marker, so this bootstrap list is the only
+/// safe way to tell a newly added family from an older family the user had
+/// explicitly enabled (and must not be re-disabled).
+const DEFAULT_DISABLED_ADDED_SINCE_V1: &[&str] = &["openkodo", "api88", "zenmux"];
+
+fn read_config_json(path: &Path) -> Option<Value> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()
+}
+
+/// Whether the user has already configured this family: env key, multi-account
+/// store, login account, legacy single-key file, or a keyvault entry (its
+/// metadata names the service; the payload stays encrypted and unread).
+fn family_has_credentials(dir: &Path, family: &str) -> bool {
+    if provider_catalog::provider_env_vars(family)
+        .iter()
+        .any(|var| std::env::var(var).is_ok_and(|value| !value.trim().is_empty()))
+    {
+        return true;
+    }
+    if let Some(Value::Array(rows)) = read_config_json(&dir.join("accounts").join(format!("{family}.json"))) {
+        if rows.iter().any(|row| {
+            row.get("apiKey")
+                .and_then(Value::as_str)
+                .is_some_and(|key| !key.trim().is_empty())
+                || row
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty())
+        }) {
+            return true;
+        }
+    }
+    if let Some(Value::Array(rows)) = read_config_json(&dir.join("login-accounts").join(format!("{family}.json"))) {
+        if rows.iter().any(|row| {
+            ["access_token", "refresh_token", "accessToken", "refreshToken"]
+                .iter()
+                .any(|key| row.get(*key).and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty()))
+        }) {
+            return true;
+        }
+    }
+    if let Some(Value::Object(doc)) = read_config_json(&dir.join(format!("{family}.json"))) {
+        if doc
+            .get("apiKey")
+            .and_then(Value::as_str)
+            .is_some_and(|key| !key.trim().is_empty())
+        {
+            return true;
+        }
+    }
+    if let Some(Value::Object(doc)) = read_config_json(&dir.join("keyvault.json")) {
+        if doc
+            .get("entries")
+            .and_then(Value::as_array)
+            .is_some_and(|entries| {
+                entries.iter().any(|entry| {
+                    entry.get("service").and_then(Value::as_str) == Some(family)
+                })
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Merge later-added default-disabled catalog families into an existing
+/// config's `disabled` list without touching families the user configured.
+/// Runs on every config load; idempotent once `defaultDisabledSeen` is stored.
+fn migrate_default_disabled_in(dir: &Path, cfg: &mut Value) {
+    if !cfg.get("disabled").is_some_and(Value::is_array) {
+        return;
+    }
+    let defaults = provider_catalog::default_disabled_families();
+    let seen_before: Option<Vec<String>> = cfg
+        .get(DEFAULT_DISABLED_SEEN_KEY)
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect());
+    let candidates: Vec<&str> = match &seen_before {
+        None => DEFAULT_DISABLED_ADDED_SINCE_V1.to_vec(),
+        Some(seen) => defaults
+            .iter()
+            .copied()
+            .filter(|family| !seen.iter().any(|recorded| recorded == family))
+            .collect(),
+    };
+    let mut disabled: Vec<String> = cfg["disabled"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let mut changed = false;
+    for family in candidates {
+        if disabled.iter().any(|id| id == family) || family_has_credentials(dir, family) {
+            continue;
+        }
+        disabled.push(family.to_string());
+        changed = true;
+    }
+    if changed {
+        cfg["disabled"] = json!(disabled);
+    }
+    let marker_stale = seen_before.as_ref().is_none_or(|seen| {
+        seen.len() != defaults.len() || defaults.iter().any(|family| !seen.iter().any(|s| s == family))
+    });
+    if marker_stale {
+        cfg[DEFAULT_DISABLED_SEEN_KEY] = json!(defaults);
+    }
+}
+
 /// A parse failure here once silently reset all settings to defaults, so
 /// failures are now logged durably and the last good copy is used instead.
 fn note_config_error(dir: &Path, context: &str) {
@@ -52,7 +172,10 @@ pub(crate) fn load_config_from(dir: &Path) -> Value {
         return json!({});
     }
     match parse_config_file(&path) {
-        Ok(cfg) => cfg,
+        Ok(mut cfg) => {
+            migrate_default_disabled_in(dir, &mut cfg);
+            cfg
+        }
         Err(e) => {
             note_config_error(
                 dir,
@@ -67,6 +190,7 @@ pub(crate) fn load_config_from(dir: &Path) -> Value {
                     if let Some(proxy) = cfg.get_mut("proxy").and_then(Value::as_object_mut) {
                         proxy.insert("enabled".into(), Value::Bool(false));
                     }
+                    migrate_default_disabled_in(dir, &mut cfg);
                     cfg
                 }
                 Err(e2) => {
@@ -91,6 +215,7 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     // brand new (the picker shows once). Computed BEFORE the layout key is
     // defaulted below, so it reflects what the user's file actually held.
     let already_set_up = cfg.get("layout").is_some_and(|l| !l.is_null());
+    let had_disabled = cfg.get("disabled").is_some_and(Value::is_array);
     let obj = cfg.as_object_mut().unwrap();
     // Out-of-the-box experience: 5-min refresh, all three quota alerts on,
     // dark + compact. (Autostart defaults on in setup; tray icon defaults
@@ -102,6 +227,10 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     // overwrites it.
     obj.entry("disabled")
         .or_insert(json!(provider_catalog::default_disabled_families()));
+    if !had_disabled {
+        obj.entry(DEFAULT_DISABLED_SEEN_KEY)
+            .or_insert(json!(provider_catalog::default_disabled_families()));
+    }
     obj.entry("pinned").or_insert(Value::Null);
     obj.entry("trayProviders").or_insert(json!([]));
     obj.entry("notifyAlmostOut").or_insert(json!(true));
@@ -255,6 +384,9 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     // Migration marker for config.json (#104); the frontend writes it once
     // when the file predates the current schema.
     "configVersion",
+    // Families whose default-disabled decision this config already applied
+    // (see migrate_default_disabled_in).
+    "defaultDisabledSeen",
     // Not seeded by config_with_defaults (the autostart plugin is the
     // source of truth at runtime) but persisted here so setup() can apply
     // the user's choice on launch.
@@ -577,5 +709,126 @@ mod tests {
         assert_eq!(cfg["wslMode"], "off");
         apply_config_patch(&mut cfg, &json!({ "wslMode": true }));
         assert_eq!(cfg["wslMode"], "off");
+    }
+
+    fn temp_config_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pane-config-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn legacy_config_parks_newly_added_default_disabled_families() {
+        let dir = temp_config_dir("migrate-legacy");
+        let old = json!({
+            "configVersion": 1,
+            "disabled": ["deepseek"],
+            "layout": { "providerOrder": [], "providers": {} }
+        });
+        std::fs::write(dir.join("config.json"), old.to_string()).unwrap();
+        let cfg = config_with_defaults(load_config_from(&dir));
+        let disabled = cfg["disabled"].as_array().unwrap();
+        for family in ["openkodo", "api88", "zenmux"] {
+            assert!(
+                disabled.iter().any(|id| id == family),
+                "{family} must be parked disabled after upgrade"
+            );
+        }
+        // Older explicitly enabled families stay untouched.
+        for family in ["copilot", "brave", "apigoto"] {
+            assert!(!disabled.iter().any(|id| id == family), "{family}");
+        }
+        assert!(cfg["defaultDisabledSeen"].is_array());
+
+        // Explicitly enabling a migrated family survives the next load.
+        let mut next = cfg.clone();
+        next["disabled"] = json!(disabled
+            .iter()
+            .filter(|id| id.as_str() != Some("openkodo"))
+            .cloned()
+            .collect::<Vec<_>>());
+        persist_config_in(&dir, &next).unwrap();
+        let reloaded = config_with_defaults(load_config_from(&dir));
+        assert!(!reloaded["disabled"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "openkodo"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn configured_new_families_are_not_disabled_by_migration() {
+        let dir = temp_config_dir("migrate-configured");
+        std::fs::write(
+            dir.join("config.json"),
+            json!({ "configVersion": 1, "disabled": ["deepseek"] }).to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("openkodo.json"), json!({ "apiKey": "sk-test" }).to_string()).unwrap();
+        std::fs::create_dir_all(dir.join("accounts")).unwrap();
+        std::fs::write(
+            dir.join("accounts").join("api88.json"),
+            json!([{ "label": "work", "apiKey": "sk-test" }]).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("keyvault.json"),
+            json!({ "version": 3, "entries": [{ "id": "zenmux-1", "service": "zenmux" }] }).to_string(),
+        )
+        .unwrap();
+        let cfg = config_with_defaults(load_config_from(&dir));
+        let disabled = cfg["disabled"].as_array().unwrap();
+        for family in ["openkodo", "api88", "zenmux"] {
+            assert!(
+                !disabled.iter().any(|id| id == family),
+                "{family} has credentials and must stay enabled"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn later_catalog_addition_is_parked_once_marker_exists() {
+        let dir = temp_config_dir("migrate-later");
+        let defaults = provider_catalog::default_disabled_families();
+        let seen_without_zenmux: Vec<&str> =
+            defaults.iter().copied().filter(|family| *family != "zenmux").collect();
+        std::fs::write(
+            dir.join("config.json"),
+            json!({
+                "configVersion": 2,
+                "disabled": defaults,
+                "defaultDisabledSeen": seen_without_zenmux
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let cfg = config_with_defaults(load_config_from(&dir));
+        let disabled = cfg["disabled"].as_array().unwrap();
+        assert!(disabled.iter().any(|id| id == "zenmux"));
+        let seen: Vec<&str> = cfg["defaultDisabledSeen"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(seen.contains(&"zenmux"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fresh_config_records_the_default_disabled_marker() {
+        let cfg = config_with_defaults(json!({}));
+        let defaults = provider_catalog::default_disabled_families();
+        assert_eq!(cfg["disabled"], json!(defaults));
+        let seen: Vec<&str> = cfg["defaultDisabledSeen"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(seen, defaults);
     }
 }
