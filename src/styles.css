@@ -8529,6 +8529,30 @@ body.no-glass .cust-dock {
 .total-spend .spend-model-channel .legend-val {
   color: var(--secondary-foreground);
 }
+/* Wide panels put the tool/model breakdown and the measured-usage meters in
+   two balanced columns instead of a full-width single stack; narrow floating
+   windows keep the single column. */
+.spend-panel {
+  container-type: inline-size;
+}
+@container (min-width: 480px) {
+  .spend-panel .legend {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 28px;
+    row-gap: 1px;
+    align-items: start;
+  }
+  .spend-panel .legend > .spend-model + .spend-model { margin-top: 0; }
+  .spend-panel .legend > .legend-row { margin-inline: 0; }
+  .spend-panel .spend-credits {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 28px;
+    row-gap: 2px;
+  }
+  .spend-panel .spend-credits-label { grid-column: 1 / -1; }
+}
 .donut-sub {
   fill: var(--muted-foreground);
 }
@@ -13083,6 +13107,11 @@ body.colorblind .trend-bar{stroke:currentColor;stroke-width:1;stroke-dasharray:2
 }
 
 /* Window absolute-usage estimate (#59-02): muted, hover explains the basis. */
+.metric-estimate{
+  margin-top:2px;font-size:clamp(9px,1.7vw,11px);line-height:1.35;
+  color:var(--muted-foreground);letter-spacing:-0.01em;
+  overflow-wrap:anywhere;
+}
 .window-estimate{
   color:var(--muted-foreground);cursor:help;
   border-bottom:1px dotted color-mix(in srgb,var(--muted-foreground) 55%,transparent);
