@@ -6076,7 +6076,7 @@ function renderTotalSpend(): string {
         ${metricTabsHtml}
         ${routingToggle}
       </div>`}
-      ${isFolded ? "" : showMagpieRouting ? routingBody : `<div class="card-panel">
+      ${isFolded ? "" : showMagpieRouting ? routingBody : `<div class="card-panel spend-panel">
         ${rtkMode ? body : body + creditRow}
       </div>`}
     </article>`;
