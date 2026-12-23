@@ -2,11 +2,9 @@
 
 ## Unreleased
 
-## 0.14.0-rc.1 — 2026-12-22
+## 0.14.0 — 2026-12-23
 
-结构化错误诊断 / Antigravity 与 Orca 修复 / CC Switch 能力对齐 / 新版官网（预览版）
-
-> 预览版（pre-release）说明：本标签 `v0.14.0-rc.1` 不会进入 GitHub Latest、应用内自动更新、官网下载、WinGet 或 Gitee CN 镜像，仅用于测试验收；早先审计发现的 ZCode 4.1.2 `enc:v2:os:` 加密凭据格式暂未纳入本预览版（待后续排期）。
+结构化错误诊断 / Antigravity 与 Orca 修复 / CC Switch 能力对齐 / 新版官网
 
 ### 新增
 
@@ -20,6 +18,10 @@
 - **可选端到端加密同步（WebDAV / S3，#140）**：复用既有 `backup.rs`（Argon2id + AES-256-GCM），默认关闭、零 Pane 服务器，用户自带网盘/对象存储凭据（存入系统凭据库，加密口令不落盘），仅上传密文。
 - **诊断隐私脱敏与只读环境变量冲突检测（#140）**：`text_scrub.rs` 补充厂商 Token 前缀、中英文上下文口令与香农熵兜底（跳过 UUID 与十六进制哈希）并接入 `/v1/doctor`；新增 `env_checker.rs` 只读检测环境变量与本地凭据重叠，仅输出掩码预览，绝不修改用户环境变量。
 - **能力矩阵单一真相校验与消费扫描游标预取（#140）**：新增 `tests/provider-catalog-sync.test.mjs` 自动比对 `provider_catalog.rs` 与 `providerCatalog.ts` 字段及描述符；新增 `prefetch_file_cursors` 一次性预取缓存游标，并补齐 `omp` 解析核心与合成 fixture 单测（因本机无真实 `~/.omp/sessions` 样本，`omp-jsonl` 保持 `needs_probe: true`）。
+- **单卡片更新提示**：更新入口改为 Daozai 风格紧凑卡片，显示版本胶囊与来自 `check_update_details` 的精简 release notes（featured/可滚动分区，空 notes 有回落），支持内联下载进度与重试、稍后提醒、跳过版本以及 Gitee/浏览器/release notes 链接；复用 `install_update` 与 `update_progress`，保留底栏、总花费提示、关于页和后台静默检查。开发模式可用 `Ctrl+Alt+Shift+U` 或 URL `?update-preview=1|long|empty` 预览样例（仅 `import.meta.env.DEV`，生产包剔除）；卡片按容器与 `--ui-scale` 计算尺寸，修复浮窗 CSS zoom 导致的二次缩小。
+- **Claude Desktop 凭据读取**：读取 `%APPDATA%\Claude\config.json` 的 `oauth:tokenCacheV2` / `oauth:tokenCache`（Electron safeStorage `v10`，AES-256-GCM，密钥由 DPAPI 包装），仅接受 `https://api.anthropic.com` 且带 `user:inference` + `user:profile` scope 的条目；同一 `accountUuid` 与 Claude Code 合并为一张卡（CLI 凭据为空或缺失时回退到 Desktop token），没有匹配 Claude Code 目录的 Desktop 账号生成独立 `claude@<hash8>` 卡。刷新使用缓存 key 中的 `client_id` 并将轮换后的 token 原子回写加密缓存。**验证状态：合成单测 + 本机实测（CLI access/refresh 为空时使用同账号 Desktop token；有效 token 触发 usage 端点 HTTP 429，伪造 token 返回 401，已吊销的 Desktop client token 返回 401）；未覆盖多机、多账号 Desktop 场景。**
+- **`usage_script` 沙箱脚本查询模块**：新增 `src-tauri/src/usage_script.rs`，基于 `rquickjs` 0.8.1 的空白 QuickJS 运行时；脚本通过只读全局注入 `apiKey`/`baseUrl`/`accessToken`/`userId`，返回请求描述与 `extractor`。限制 5 秒超时、16 MiB 堆、256 KiB 栈，无文件、环境变量或网络绑定；仅允许 HTTPS 且与 `baseUrl` 同源，禁止 URL 凭据与重定向，拒绝危险请求头与超限请求/响应，错误与 Debug 输出脱敏密钥。**未迁移任何现有 Provider**，仅提供契约、沙箱与测试。
+- **局域网额度共享手机只读页**：同一 TLS 监听端口新增 `GET /share/v1/mobile` 自包含配对页，手机在同一局域网打开即可粘贴邀请与证书指纹配对；页面禁用 Referrer 与表单提交、忽略并清理 URL query/fragment、快照仅存页面内存、每 45 秒只读缓存刷新，断开/吊销/刷新即清空。协议不转发上游错误，只显示不可用、离线或同步失败状态。
 
 ### 变更
 
@@ -27,6 +29,8 @@
 - **Volcengine Ark 适配增强（#139）**：签名查询补充 `Region=cn-beijing`，优先尝试 `GetAFPUsage` 并兼容 `GetAgentPlanAFPUsage`，保留 `PlanType` 标签，先读字节再解析。
 - **Gemini CLI 停服状态细分（#139）**：精确识别 `UNSUPPORTED_CLIENT` 与 403 `SUBSCRIPTION_REQUIRED` 为 `gemini_cli_discontinued`（`ErrorKind::Unsupported`），不再误报为登录过期，且不吞掉其他 403 错误。
 - **新版 Multica 官网与 Windows 分发解禁**：合入 `origin/main`（`3ff746ed`），包含三幕动效首页、交互式半调页脚、真实脱敏截图、更新后的交互演示包与 `windowsHold: false`（`WINDOWS_HOLD=0`）。
+- **ModelDial 第三方 Token 预估**：StepFun 接入 Step Plan（Plus/Pro/Max）月池、OpenDesign 接入 Go 套餐月池（周 = 月/4），额度卡显示基于 ModelDial 的剩余 Token 估算；移除 StepFun 硬编码 CNY 点数估算，ModelDial 家族不再显示 Credits 趋势或把点数当 Token 估算。没有显式绑定也会自动加载 ModelDial 参考并按唯一精确套餐名自动匹配，估算单独成行，避免被原始额度文本截断。
+- **总花费两列布局**：宽面板通过容器查询把「按模型」和「按厂商」两个列表分成两列，用量计量条同样两列；窄窗口与大字号保持单列堆叠。
 
 ### 修复
 
@@ -34,6 +38,7 @@
 - **Antigravity / Gemini 4 本地 Token 严重漏计**：此前 `antigravity_data()` 仅扫描 `~/.gemini/antigravity*/conversations/*.db` 且缓存未纳入 SQLite `-wal` sidecar 的 `(mtime, size)`；补齐 Orca `agy-sessions`（优先）、`~/.gemini/sessions` 与 T3 Code 根目录发现，按会话 ID 去重并跟踪 `-wal` 变更。本机只读实测对比：`29,478` tokens（1 个会话 / 1 条）→ **`108,035,204` tokens**（8 个唯一会话 / 526 条，含 `gemini-4-helium` `99,318,155`、`gemini-4-neon` `8,709,269`）。
 - **更新重启黑屏加固（#137）**：加固更新重启流程。**注意：真实应用内自动更新全链路需待本版本发布后在实机验证。**
 - **#138 排查记录（未宣称修复）**：v0.13.8 更新后 `explorer.exe` 两次卡死发生在 Lenovo/火绒安全中心状态变 OFF 后约 90 秒；`installer-hooks.nsh` 与 passive NSIS 模式本身不操作 explorer，#138 仍保持 OPEN，建议在带火绒的实机上复测。
+- **升级后新增的默认禁用厂商**：旧配置的 `disabled` 列表保留原样，导致 v0.14.0 新增的 OpenKodo、88API、ZenMux 在老配置上以未配置卡片出现；现在加载配置时把后来新增的默认禁用 family 合并进 `disabled`，并用 `defaultDisabledSeen` 记录已处理的 family，用户显式启用的不会再被禁用，已有凭据（环境变量、多账号存储、登录账号、旧 key 文件或 keyvault 条目）的 family 不会被误伤。
 
 ## 0.13.8 — 2026-12-21
 
