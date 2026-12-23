@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.14.1 — 2026-12-23
+
+Codex 凭据再同步 / OAuth 刷新恢复 / CI 修复
+
+### 新增
+
+- **Codex OAuth 凭据自动再同步**：刷新令牌前或刷新返回 401 后，只读扫描本机其他来源的 Codex 凭据（`~/.codex/auth.json`、Magpie `logins.json`、CC Switch 内嵌 codex auth），按账号 id 优先、邮箱兜底匹配，采用严格更新的令牌写回 Pane 自己的凭据存储并重试一次；不修改其他工具的文件，也不记录令牌。本机实测可恢复被其他工具轮换后触发 401 的账号。
+
+### 修复
+
+- **HTTP mock 测试在 CI 上偶发连接中止**：`send_for_json` 截断判定与 Ollama 403 映射两个测试的本地服务端未读取请求即写响应并关闭连接，CI runner 因此返回 `WSAECONNABORTED`（os error 10053）并可能丢弃未读响应；现在先读取请求头再写响应并正常关闭。
+- **Provider 证据校验**：Codex 凭据再同步扩展了 `providers/codex.rs` 的额度契约行，同步更新 `docs/provider-evidence.json` 的 `contractHash` 与说明，恢复前端证据测试。
+
 ## 0.14.0 — 2026-12-23
 
 结构化错误诊断 / Antigravity 与 Orca 修复 / CC Switch 能力对齐 / 新版官网
