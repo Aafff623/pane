@@ -55,14 +55,14 @@ struct Running {
 
 static SERVER: tokio::sync::Mutex<Option<Running>> = tokio::sync::Mutex::const_new(None);
 
-fn identity() -> Result<Identity, String> {
+fn identity(address: SocketAddrV4) -> Result<Identity, String> {
     let key = secretstore::token_key("lan-share/identity-v1");
     match secretstore::get(&key) {
         secretstore::Secret::Found(value) => {
             serde_json::from_str(&value).map_err(|_| "share_certificate_invalid".into())
         }
         secretstore::Secret::Missing => {
-            let identity = Identity::generate()?;
+            let identity = Identity::generate_for(address)?;
             let data = serde_json::to_string(&identity).map_err(|_| "share_certificate_failed")?;
             secretstore::put(&key, &data).map_err(|_| "share_vault_unavailable")?;
             Ok(identity)
@@ -233,7 +233,7 @@ pub async fn share_start(address: String) -> Result<(), String> {
     if server.is_some() {
         return Err("share_already_started".into());
     }
-    let identity = identity()?;
+    let identity = identity(address)?;
     let acceptor = identity.acceptor()?;
     let directory = crate::providers::config_dir();
     std::fs::create_dir_all(&directory).map_err(|_| "share_grants_unavailable")?;

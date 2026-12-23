@@ -68,13 +68,18 @@ fn projection_limits_resources_and_fields_per_grant() {
     assert!(!protocol::valid_snapshot(&invalid));
 
     let mut rescoped = inventory();
-    rescoped["providers"][0]["resources"][0]["resourceId"] =
-        json!("res_ffffffffffffffff");
-    assert_eq!(projection::project(&rescoped, &grant)["providers"], json!([]));
+    rescoped["providers"][0]["resources"][0]["resourceId"] = json!("res_ffffffffffffffff");
+    assert_eq!(
+        projection::project(&rescoped, &grant)["providers"],
+        json!([])
+    );
 
     let mut unshareable = inventory();
     unshareable["providers"][0]["resources"][0]["shareable"] = json!(false);
-    assert_eq!(projection::project(&unshareable, &grant)["providers"], json!([]));
+    assert_eq!(
+        projection::project(&unshareable, &grant)["providers"],
+        json!([])
+    );
 }
 
 #[test]
@@ -168,12 +173,23 @@ async fn pinned_tls_accepts_only_the_share_routes_and_correct_identity() {
         .status(),
         StatusCode::OK
     );
+    let shell = send_retry(|| client.get(route(protocol::MOBILE_PATH))).await;
+    assert_eq!(shell.status(), StatusCode::OK);
     assert_eq!(
-        send_retry(|| client
-            .get(route("/v1/doctor"))
-            .bearer_auth(&credential))
-        .await
-        .status(),
+        shell
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    let shell_body = transport::read_body(shell).await.unwrap();
+    let shell_text = String::from_utf8(shell_body).unwrap();
+    assert!(shell_text.contains("只读额度"));
+    assert!(!shell_text.contains(&credential));
+    assert_eq!(
+        send_retry(|| client.get(route("/v1/doctor")).bearer_auth(&credential))
+            .await
+            .status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
@@ -187,6 +203,15 @@ async fn pinned_tls_accepts_only_the_share_routes_and_correct_identity() {
             .get(route(protocol::LIMITS_PATH))
             .bearer_auth(&credential)
             .header("Origin", "https://test.invalid"))
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_retry(|| client
+            .get(route(protocol::LIMITS_PATH))
+            .bearer_auth(&credential)
+            .header("Origin", &url))
         .await
         .status(),
         StatusCode::BAD_REQUEST
@@ -209,5 +234,88 @@ async fn pinned_tls_accepts_only_the_share_routes_and_correct_identity() {
         .is_err());
     assert_eq!(handled.load(Ordering::Relaxed), 1);
     assert!(!protocol::private_address(SocketAddr::V4(address)));
+    server.abort();
+}
+
+#[tokio::test]
+async fn mobile_shell_is_available_over_the_pinned_ip_identity_without_opening_limits() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let SocketAddr::V4(address) = listener.local_addr().unwrap() else {
+        panic!("expected IPv4")
+    };
+    let identity = Identity::generate_for(address).unwrap();
+    let handler: transport::Handle = Arc::new(|_, _| (StatusCode::OK, json!({"ok":true})));
+    let server = tokio::spawn(transport::serve(
+        listener,
+        address.port(),
+        identity.acceptor().unwrap(),
+        handler,
+        |peer| peer.ip().is_loopback(),
+    ));
+    let client = transport::client(address, &identity.certificate).unwrap();
+    let ip_url = format!("https://{address}");
+    let pair = format!("{ip_url}{}", protocol::INVITE_PATH);
+    for (origin, expected) in [
+        (ip_url.as_str(), StatusCode::OK),
+        ("https://test.invalid", StatusCode::BAD_REQUEST),
+        ("null", StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(
+            send_retry(|| client
+                .post(&pair)
+                .header("Origin", origin)
+                .bearer_auth(protocol::secret().unwrap()))
+            .await
+            .status(),
+            expected
+        );
+    }
+    assert_eq!(
+        send_retry(|| client.post(&pair).header("Origin", &ip_url))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let shell = send_retry(|| client.get(format!("{ip_url}{}", protocol::MOBILE_PATH))).await;
+    assert_eq!(shell.status(), StatusCode::OK);
+    assert_eq!(
+        shell
+            .headers()
+            .get("referrer-policy")
+            .and_then(|value| value.to_str().ok()),
+        Some("no-referrer")
+    );
+    let csp = shell
+        .headers()
+        .get("content-security-policy")
+        .and_then(|value| value.to_str().ok())
+        .unwrap();
+    assert!(csp.contains("form-action 'none'"));
+    let shell_with_query = send_retry(|| {
+        client.get(format!(
+            "{ip_url}{}?invite=should-not-pass",
+            protocol::MOBILE_PATH
+        ))
+    })
+    .await;
+    assert_eq!(shell_with_query.status(), StatusCode::NOT_FOUND);
+    let limits = send_retry(|| {
+        client
+            .get(format!("{ip_url}{}", protocol::LIMITS_PATH))
+            .bearer_auth(protocol::secret().unwrap())
+    })
+    .await;
+    assert_eq!(limits.status(), StatusCode::OK);
+    let unauthorized =
+        send_retry(|| client.get(format!("{ip_url}{}", protocol::LIMITS_PATH))).await;
+    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+    let bad_host = send_retry(|| {
+        client
+            .get(format!("{ip_url}{}", protocol::LIMITS_PATH))
+            .bearer_auth(protocol::secret().unwrap())
+            .header("Host", "attacker.invalid")
+    })
+    .await;
+    assert_eq!(bad_host.status(), StatusCode::BAD_REQUEST);
     server.abort();
 }

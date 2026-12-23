@@ -27,7 +27,9 @@ use tokio_rustls::{
     TlsAcceptor,
 };
 
-use super::protocol::{self, HOST, INVITE_PATH, LIMITS_PATH, MAX_BYTES};
+use super::protocol::{self, HOST, INVITE_PATH, LIMITS_PATH, MAX_BYTES, MOBILE_PATH};
+
+const MOBILE_HTML: &str = include_str!("mobile.html");
 
 #[derive(Serialize, Deserialize)]
 pub struct Identity {
@@ -36,9 +38,22 @@ pub struct Identity {
 }
 
 impl Identity {
+    #[cfg(test)]
     pub fn generate() -> Result<Self, String> {
-        let identity = rcgen::generate_simple_self_signed(vec![HOST.into()])
-            .map_err(|_| "share_certificate_failed")?;
+        Self::generate_with(None)
+    }
+
+    pub fn generate_for(address: SocketAddrV4) -> Result<Self, String> {
+        Self::generate_with(Some(*address.ip()))
+    }
+
+    fn generate_with(ip: Option<std::net::Ipv4Addr>) -> Result<Self, String> {
+        let mut names = vec![HOST.to_string()];
+        if let Some(ip) = ip {
+            names.push(ip.to_string());
+        }
+        let identity =
+            rcgen::generate_simple_self_signed(names).map_err(|_| "share_certificate_failed")?;
         Ok(Self {
             certificate: URL_SAFE_NO_PAD.encode(identity.cert.der()),
             key: URL_SAFE_NO_PAD.encode(identity.key_pair.serialize_der()),
@@ -100,7 +115,40 @@ fn reply(status: StatusCode, payload: Value) -> Response<Full<Bytes>> {
 
 const MAX_HEADER_BYTES: usize = 8 * 1024;
 
-fn request(request: Request<Incoming>, host: &str, handle: &Handle) -> Response<Full<Bytes>> {
+fn html_reply() -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from_static(MOBILE_HTML.as_bytes())));
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(
+        CONTENT_TYPE,
+        hyper::header::HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(
+        CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    headers.insert(
+        hyper::header::HeaderName::from_static("x-content-type-options"),
+        hyper::header::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        hyper::header::HeaderName::from_static("referrer-policy"),
+        hyper::header::HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        hyper::header::CONTENT_SECURITY_POLICY,
+        hyper::header::HeaderValue::from_static(
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+        ),
+    );
+    response
+}
+
+fn request_for_hosts(
+    request: Request<Incoming>,
+    hosts: &[String],
+    handle: &Handle,
+) -> Response<Full<Bytes>> {
     let header_bytes: usize = request
         .headers()
         .iter()
@@ -112,12 +160,24 @@ fn request(request: Request<Incoming>, host: &str, handle: &Handle) -> Response<
             json!({"code":"share_headers_too_large"}),
         );
     }
-    if request.headers().contains_key(ORIGIN)
-        || request
-            .headers()
-            .get(HOST_HEADER)
-            .and_then(|value| value.to_str().ok())
-            != Some(host)
+    let request_host = request
+        .headers()
+        .get(HOST_HEADER)
+        .and_then(|value| value.to_str().ok());
+    let host_allowed = request_host.is_some_and(|value| hosts.iter().any(|host| host == value));
+    let mut origins = request.headers().get_all(ORIGIN).iter();
+    let same_origin = origins.next().is_none_or(|origin| {
+        origins.next().is_none()
+            && request.method() == Method::POST
+            && request.uri().path() == INVITE_PATH
+            && origin
+                .to_str()
+                .ok()
+                .and_then(|value| value.strip_prefix("https://"))
+                == request_host
+    });
+    if !host_allowed
+        || !same_origin
         || request
             .headers()
             .contains_key(hyper::header::TRANSFER_ENCODING)
@@ -135,6 +195,7 @@ fn request(request: Request<Incoming>, host: &str, handle: &Handle) -> Response<
         request.method(),
         request.uri().path_and_query().map(|value| value.as_str()),
     ) {
+        (&Method::GET, Some(MOBILE_PATH)) => return html_reply(),
         (&Method::POST, Some(INVITE_PATH)) => Route::Pair,
         (&Method::GET, Some(LIMITS_PATH)) => Route::Limits,
         _ => {
@@ -168,11 +229,26 @@ pub(crate) async fn serve(
     allowed: fn(SocketAddr) -> bool,
 ) {
     let permits = Arc::new(Semaphore::new(8));
-    let host = Arc::new(if port == 443 {
-        HOST.into()
+    let local_ip = listener
+        .local_addr()
+        .ok()
+        .and_then(|address| match address {
+            SocketAddr::V4(address) => Some(address.ip().to_string()),
+            _ => None,
+        });
+    let mut hosts = vec![if port == 443 {
+        HOST.to_string()
     } else {
         format!("{HOST}:{port}")
-    });
+    }];
+    if let Some(ip) = local_ip {
+        hosts.push(if port == 443 {
+            ip
+        } else {
+            format!("{ip}:{port}")
+        });
+    }
+    let hosts = Arc::new(hosts);
     let mut connections = JoinSet::new();
     let mut peers = HashMap::<IpAddr, (tokio::time::Instant, u8)>::new();
     loop {
@@ -187,13 +263,15 @@ pub(crate) async fn serve(
                 if *count >= 24 { continue; }
                 *count += 1;
                 let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
-                let (acceptor, handle, host) = (acceptor.clone(), handle.clone(), host.clone());
+                let (acceptor, handle, hosts) = (acceptor.clone(), handle.clone(), hosts.clone());
                 connections.spawn(async move {
                     let _permit = permit;
                     let _ = timeout(Duration::from_secs(5), async {
                         let Ok(stream) = acceptor.accept(stream).await else { return; };
                         let services = service_fn(|incoming| async {
-                            Ok::<_, std::convert::Infallible>(request(incoming, &host, &handle))
+                            Ok::<_, std::convert::Infallible>(request_for_hosts(
+                                incoming, &hosts, &handle,
+                            ))
                         });
                         let _ = http1::Builder::new().keep_alive(false).max_buf_size(16384)
                             .serve_connection(TokioIo::new(stream), services).await;
@@ -203,15 +281,6 @@ pub(crate) async fn serve(
             _ = connections.join_next(), if !connections.is_empty() => {}
         }
     }
-}
-
-#[cfg(test)]
-pub(super) async fn test_request(
-    request: Request<Incoming>,
-    host: &str,
-    handle: &Handle,
-) -> Response<Full<Bytes>> {
-    super::transport::request(request, host, handle)
 }
 
 pub fn client(address: SocketAddrV4, certificate: &str) -> Result<reqwest::Client, String> {

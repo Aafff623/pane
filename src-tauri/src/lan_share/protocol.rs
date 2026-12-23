@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 pub const HOST: &str = "pane-share.invalid";
 pub const INVITE_PATH: &str = "/share/v1/pair";
 pub const LIMITS_PATH: &str = "/share/v1/limits";
+pub const MOBILE_PATH: &str = "/share/v1/mobile";
 pub const SCHEMA: &str = "pane.share.v1";
 pub const MAX_BYTES: usize = 512 * 1024;
 pub const MAX_GRANTS: usize = 32;

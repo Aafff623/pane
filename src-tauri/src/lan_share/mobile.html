@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>Pane · 只读额度</title>
+<style>
+  :root {
+    --paper:#f5f6f8; --card:white; --ink:#191d24; --quiet:#596271; --line:#dee2e8;
+    --blue:#2671df; --yellow:#dba40c; --red:#da3943; --warn:#885500;
+  }
+  @media(prefers-color-scheme:dark) {
+    :root {
+      --paper:#0d0f12; --card:#191c21; --ink:#f3f4f6; --quiet:#adb6c5; --line:#303640;
+      --blue:#69a9ff; --yellow:#facc39; --red:#ff797e; --warn:#facc39;
+    }
+  }
+  * {box-sizing:border-box}
+  body {margin:auto;max-width:860px;padding:18px 16px;background:var(--paper);color:var(--ink);
+    font:14px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+  header,nav,.row {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+  h1,h2,p {margin:0}
+  h1 {font-size:25px;letter-spacing:-1px}
+  h2 {font-size:16px;font-weight:600}
+  small,p,footer {font-size:12px;color:var(--quiet)}
+  small {font-weight:400;margin-left:6px;letter-spacing:normal}
+  button,input {font:inherit;background:var(--card);color:inherit;border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+  button {cursor:pointer}
+  button:disabled {opacity:.55}
+  button[aria-pressed=true],form button {background:var(--ink);color:var(--paper)}
+  form,article,#summary {border-radius:16px;background:var(--card);border:1px solid var(--line);padding:13px 15px}
+  form {margin-top:26px;line-height:1.8}
+  form p {margin:12px 0}
+  input,form button {width:100%;margin-top:8px;font-size:16px}
+  #summary {display:flex;margin:14px 0;justify-content:space-around;color:var(--quiet)}
+  #summary strong {color:var(--ink);margin-left:8px;font-size:18px}
+  nav {margin:8px 0;justify-content:start;gap:4px}
+  nav button {padding:7px 10px;border-radius:20px;font-size:13px}
+  #windows button {flex:1;border-radius:9px}
+  #cards {display:grid;gap:10px;align-items:start;margin:14px 0}
+  @media(min-width:700px){#cards {grid-template-columns:repeat(2,minmax(0,1fr))}}
+  .metric {margin-top:8px;font-size:13px}
+  .bar {height:6px;border-radius:5px;background:var(--line);overflow:hidden;margin-top:6px}
+  .bar div {height:100%;border-radius:5px}
+  .warn,#message {color:var(--warn)}
+  #message:not(:empty){margin:12px 0}
+  .error {color:var(--red)}
+  button[hidden],form[hidden],main[hidden] {display:none}
+  footer {padding:12px 0;border-top:1px solid var(--line)}
+</style>
+<header>
+  <div><h1>Pane <small>只读额度</small></h1><p id="fresh"></p></div>
+  <div class="row"><button id="disconnect" hidden>断开</button><button id="refresh" disabled>↻ 刷新快照</button></div>
+</header>
+<p role="status" id="message"></p>
+<form id="pair" method="post">
+  <h2>连接电脑上的 Pane</h2>
+  <p>先在浏览器核对当前 HTTPS 证书的 SHA-256 指纹与电脑一致。无法确认时请停止配对。邀请仅可使用一次，关闭或重载本页后需重新邀请。</p>
+  <label>一次性邀请<input id="invite" type="password" maxlength="12000" autocomplete="off" required></label>
+  <label>电脑显示的 SHA-256 指纹<input id="pin" maxlength="95" autocomplete="off" spellcheck="false" required></label>
+  <button>配对并查看额度</button>
+</form>
+<main hidden>
+  <div id="summary"></div>
+  <nav id="categories" aria-label="服务分类"></nav>
+  <nav id="windows" aria-label="时间窗口"></nav>
+  <section id="cards"></section>
+  <footer id="sync"></footer>
+</main>
+<script>
+  "use strict";
+  const find = selector => document.querySelector(selector);
+  const form = find("#pair"), main = find("main"), refresh = find("#refresh"), disconnect = find("#disconnect");
+  const categories = ["全部","订阅","工具","搜索","MCP"];
+  const windows = ["所有周期","5h","7d","月"];
+  const secret = /^[A-Za-z0-9_-]{43}$/;
+  const number = new Intl.NumberFormat("zh-CN",{maximumFractionDigits:4});
+  let session = null, readings = null, synced = null, expiry = 0, offline = false;
+  let generation = 0, activeFetch = null, activePair = null, pairing = false;
+  let category = categories[0], period = windows[0];
+  if (location.search || location.hash) {
+    try { history.replaceState(null,"",location.pathname); } catch {}
+    find("#message").textContent = "已忽略并清除链接参数。请勿把邀请放在 URL 中，建议重新创建邀请后手动粘贴。";
+  }
+
+  function add(parent, tag, text, style) {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    if (style) node.className = style;
+    parent.append(node);
+    return node;
+  }
+  function filters(selector, labels, select) {
+    const group = find(selector);
+    for (const label of labels) {
+      const button = add(group,"button",label);
+      button.setAttribute("aria-pressed",String(label === labels[0]));
+      button.onclick = () => {
+        for (const child of group.children) child.setAttribute("aria-pressed",String(child === button));
+        select(label);
+        render();
+      };
+    }
+  }
+  filters("#categories",categories,value => category = value);
+  filters("#windows",windows,value => period = value);
+  function matches(provider) {
+    const family = provider.providerFamily;
+    const search = ["bocha","tavily","firecrawl","brave","serpapi"].includes(family);
+    const mcp = search || family === "giphy";
+    const tool = ["bibigpt","shandianshuo","deepl","stability","xfyun-speech"].includes(family);
+    return category === "全部" || (category === "搜索" && search) || (category === "MCP" && mcp)
+      || (category === "工具" && tool) || (category === "订阅" && !tool && !mcp && (provider.plan ||
+        ["claude","codex","antigravity","copilot","cursor","clinepass"].includes(family)));
+  }
+  function windowName(seconds) {
+    if (seconds === 18000) return "5h";
+    if (seconds === 604800) return "7d";
+    if (seconds >= 2419200 && seconds <= 2678400) return "月";
+    return seconds ? `${number.format(seconds/3600)}h` : "";
+  }
+  function ratio(resource) {
+    if (resource.unlimited || resource.kind === "balance") return null;
+    if (Number.isFinite(resource.utilization)) return resource.utilization;
+    if (Number.isFinite(resource.used) && resource.limit > 0) return Math.min(1,Math.max(0,resource.used/resource.limit));
+    return null;
+  }
+  function age(time) {
+    if (!Number.isFinite(time)) return "时间未知";
+    const minutes = Math.floor((Date.now()-time)/60000);
+    if (!Number.isFinite(minutes) || minutes < 0) return "时间未知";
+    return minutes ? `${minutes} 分钟前` : "刚刚";
+  }
+  function status(provider) {
+    if (offline) return "离线缓存";
+    if (!provider.observedAt || provider.cacheState === "unknown") return "采集时间未知";
+    if (provider.stale || provider.cacheState === "stale") return "旧快照";
+    return "";
+  }
+  function metric(card,resource) {
+    const row = add(card,"div",null,"row metric");
+    const used = ratio(resource);
+    const balance = resource.kind === "balance";
+    const name = resource.kind === "balance" ? "" : windowName(resource.windowSeconds) || resource.label;
+    const remaining = Number.isFinite(resource.remaining);
+    const unit = resource.unit === "percent" ? "%" : ` ${resource.unit}`;
+    const amount = value => number.format(value)+unit;
+    const details = [];
+    let label = balance ? "余额" : name;
+    let value = "";
+    if (resource.unlimited) value = "无限制";
+    else if (used != null) {
+      value = `已用 ${number.format(100*used)}%`;
+      if (resource.unit !== "percent" && Number.isFinite(resource.used)) label += ` · ${amount(resource.used)}`;
+    } else if (remaining) value = "剩余 "+amount(resource.remaining);
+    else if (Number.isFinite(resource.used)) value = "已用 "+amount(resource.used);
+    else value = resource.available === false ? "不可用" : "暂无读数";
+    if (Number.isFinite(resource.limit) && resource.unit !== "percent") details.push("上限 "+amount(resource.limit));
+    if (resource.estimated) details.push("估算");
+    if (resource.resetsAt) {
+      const minutes = Math.ceil((Date.parse(resource.resetsAt)-Date.now())/60000);
+      details.push(minutes <= 0 ? "已到重置时间" : `${Math.floor(minutes/60)}h ${minutes%60}m 后重置`);
+    }
+    add(row,"span",label);
+    add(row,"strong",value,resource.available === false ? "error" : "");
+    if (used != null) {
+      const bar = add(card,"div",null,"bar");
+      const fill = add(bar,"div");
+      fill.style.width = `${Math.max(0,Math.min(100,used*100))}%`;
+      fill.style.background = used >= .75 ? "var(--red)" : used >= .6 ? "var(--yellow)" : "var(--blue)";
+    }
+    if (details.length) add(card,"p",details.join(" · "));
+  }
+  function render() {
+    if (!session || !readings) return;
+    if (session.expiresAt <= Date.now()) return clear("授权已过期");
+    const cards = find("#cards"), summary = find("#summary");
+    cards.replaceChildren();
+    summary.replaceChildren();
+    const counts = {可用:0,耗尽:0,高峰:0};
+    const times = [];
+    for (const provider of readings.filter(matches)) {
+      const resources = provider.resources.filter(item => period === windows[0] || (item.kind !== "balance" && windowName(item.windowSeconds) === period));
+      if (!resources.length) continue;
+      const card = add(cards,"article");
+      const head = add(card,"div",null,"row");
+      const title = add(head,"h2",provider.productName);
+      add(title,"small",provider.accountLabel);
+      const stamp = Date.parse(provider.observedAt);
+      if (Number.isFinite(stamp)) times.push(stamp);
+      const warning = status(provider);
+      add(head,"p",warning || age(stamp),warning ? "warn" : "");
+      const values = resources.map(ratio);
+      const empty = resources.some(item => item.remaining <= 0 || ratio(item) === 1);
+      const unavailable = resources.some(item => item.available === false);
+      if (unavailable && !empty) add(card,"p","当前不可用，来源未提供原因","error");
+      if (!warning) {
+        if (empty) counts.耗尽++;
+        else if (!unavailable && resources.every(item => item.unlimited || item.remaining > 0 || item.available || ratio(item) != null)) {
+          if (values.some(value => value >= .6)) counts.高峰++;
+          else counts.可用++;
+        }
+      }
+      const ordered = [...resources].sort((first,second) => first.unit.localeCompare(second.unit));
+      for (const item of ordered) metric(card,item);
+    }
+    if (!cards.children.length) add(cards,"p",readings.length ? "当前筛选没有匹配项" : "暂无获授权的额度读数");
+    for (const [label,total] of Object.entries(counts)) add(add(summary,"span",label),"strong",offline ? "—" : total);
+    find("#fresh").textContent = offline ? "上次同步失败" : times.length ? "最早采集 · "+age(Math.min(...times)) : "暂无读数";
+    find("#sync").textContent = `同步于 ${age(synced)} · 高峰指已用 ≥60% 且未耗尽，旧值不计入`;
+  }
+  function resetView() {
+    for (const selector of ["#cards","#summary","#fresh","#sync"]) find(selector).replaceChildren();
+  }
+  function clear(reason) {
+    generation++;
+    clearTimeout(expiry);
+    expiry = 0;
+    if (activeFetch) { activeFetch.abort(); activeFetch = null; }
+    if (activePair) { activePair.abort(); activePair = null; }
+    pairing = false;
+    session = readings = synced = null;
+    offline = false;
+    form.reset();
+    form.hidden = false;
+    main.hidden = refresh.disabled = disconnect.hidden = true;
+    form.querySelector("button").disabled = false;
+    resetView();
+    find("#message").textContent = reason;
+  }
+  function request(path,method,key,parentSignal) {
+    const signal = parentSignal
+      ? AbortSignal.any([parentSignal,AbortSignal.timeout(8000)])
+      : AbortSignal.timeout(8000);
+    return fetch("/share/v1/"+path,{method,headers:{Authorization:"Bearer "+key},mode:"same-origin",
+      redirect:"error",credentials:"omit",cache:"no-store",signal});
+  }
+  function decodeBase64Url(value) {
+    const padded = value.replaceAll("-","+").replaceAll("_","/");
+    const pad = (4 - (padded.length % 4)) % 4;
+    return Uint8Array.from(atob(padded + "=".repeat(pad)),char => char.charCodeAt(0));
+  }
+  async function update(options) {
+    const force = Boolean(options && options.force);
+    const grant = session;
+    const gen = generation;
+    if (!grant) return;
+    if (activeFetch && !force) return;
+    if (activeFetch) { activeFetch.abort(); activeFetch = null; }
+    if (grant.expiresAt <= Date.now()) return clear("授权已过期");
+    const controller = new AbortController();
+    activeFetch = controller;
+    refresh.disabled = true;
+    try {
+      const response = await request("limits","GET",grant.credential,controller.signal);
+      if (generation !== gen || session !== grant || controller.signal.aborted) return;
+      if ([401,403,410].includes(response.status)) return clear("授权已失效，请重新邀请");
+      if (!response.ok) {
+        const code = response.status === 429 ? "刷新太频繁，请稍后再试" : response.status === 503 ? "电脑共享暂时不可用" : "共享服务返回错误";
+        const error = Error(code);
+        error.detail = code;
+        throw error;
+      }
+      const data = await response.json();
+      if (generation !== gen || session !== grant || controller.signal.aborted) return;
+      if (data.schema !== "openusage.limits.v2" || data.errors?.length !== 0 || !Array.isArray(data.providers)
+        || !data.providers.every(provider => Array.isArray(provider.resources))) throw Error();
+      readings = data.providers;
+      synced = Date.now();
+      offline = false;
+      find("#message").textContent = "";
+    } catch (error) {
+      if (generation !== gen || session !== grant || controller.signal.aborted) return;
+      offline = true;
+      find("#message").textContent = (error.detail || "暂时无法读取，请检查电脑分享状态") + (readings ? "；显示上次快照" : "");
+    } finally {
+      if (activeFetch === controller) activeFetch = null;
+      if (generation === gen && session === grant) {
+        refresh.disabled = false;
+        render();
+      }
+    }
+  }
+  function expire() {
+    clearTimeout(expiry);
+    if (!session) return;
+    const delay = session.expiresAt-Date.now();
+    if (delay <= 0) return clear("授权已过期");
+    expiry = setTimeout(expire,Math.min(delay,86400000));
+  }
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector("button");
+    if (pairing || button.disabled) return;
+    const rawInvite = find("#invite").value;
+    const rawPin = find("#pin").value;
+    clear("");
+    pairing = true;
+    button.disabled = true;
+    const myGen = generation;
+    const controller = new AbortController();
+    activePair = controller;
+    try {
+      let invite, pin;
+      try {
+        invite = JSON.parse(rawInvite);
+        pin = rawPin.replace(/[:\s-]/g,"").toLowerCase();
+      } catch {}
+      if (!invite || location.protocol !== "https:" || invite.schema !== "pane.share.v1" ||
+        (invite.address !== location.hostname+":"+(location.port || "443") &&
+          !(location.hostname === "pane-share.invalid" && invite.address.endsWith(":"+(location.port || "443")))) || !secret.test(invite.code) ||
+        !(invite.expiresAt > Date.now())) throw Error();
+      if (!pin || !/^[a-f0-9]{64}$/.test(pin) || !/^[A-Za-z0-9_-]{1,10923}$/.test(invite.certificate)) throw Error();
+      const der = decodeBase64Url(invite.certificate);
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",der));
+      if (Array.from(digest,byte => byte.toString(16).padStart(2,"0")).join("") !== pin) throw Error();
+      const response = await request("pair","POST",invite.code,controller.signal);
+      if (generation !== myGen || controller.signal.aborted) return;
+      if (!response.ok) {
+        const msg = response.status === 410 ? "邀请已过期，请在电脑重新创建"
+          : [401,403].includes(response.status) ? "邀请无效或已被使用"
+          : "配对失败，请检查电脑共享状态";
+        const err = Error(msg);
+        err.detail = msg;
+        throw err;
+      }
+      const grant = await response.json();
+      if (generation !== myGen || controller.signal.aborted) return;
+      if (grant.schema !== "pane.share.v1" || !secret.test(grant.credential) || !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= Date.now()) throw Error();
+      readings = null;
+      synced = null;
+      offline = false;
+      resetView();
+      session = grant;
+      form.hidden = true;
+      main.hidden = disconnect.hidden = refresh.disabled = false;
+      expire();
+      await update({ force: true });
+    } catch (error) {
+      if (generation !== myGen || controller.signal.aborted) return;
+      clear(error?.detail || "配对失败，请核对地址、证书指纹和邀请有效期");
+    } finally {
+      if (activePair === controller) activePair = null;
+      if (generation === myGen) {
+        pairing = false;
+        button.disabled = false;
+      }
+    }
+  };
+  disconnect.onclick = () => clear("已断开并清空当前快照");
+  refresh.onclick = () => update();
+  window.addEventListener("pagehide",() => clear(""));
+  window.addEventListener("pageshow",event => {
+    if (event.persisted) clear("页面已恢复，请重新配对");
+  });
+  document.addEventListener("visibilitychange",() => {
+    if (!document.hidden && session) update();
+  });
+  setInterval(() => {
+    if (session && !document.hidden) update();
+  },45000);
+</script>
+</html>
