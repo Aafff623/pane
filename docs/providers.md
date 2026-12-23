@@ -145,10 +145,15 @@ The probe is advisory. A missing hint is `unknown`, never a failure. See
   OAuth refresh is rejected with 401/400, Pane re-scans read-only local
   sources — `~/.codex/auth.json` (honors `CODEX_HOME`),
   `~/.config/magpie/logins.json` (`agent: "codex"` entries, email taken
-  from the `user` field before ` · `), and CC Switch's embedded Codex
-  profiles (`~/.cc-switch/config.json`) — and adopts a strictly newer
-  credential for the same account into Pane's own vault (`codex-accounts.json`
-  + secretstore, CAS-guarded) then retries once. Matching uses the ChatGPT
+  from the `user` field before ` · `), CC Switch's embedded Codex
+  profiles (`~/.cc-switch/config.json`), and Orca's managed Codex account
+  homes (`<userData>/orca/codex-accounts/<accountId>/home/auth.json`; on
+  Windows `%APPDATA%\orca\codex-accounts\<id>\home\auth.json`) — and adopts
+  a strictly newer credential for the same account into Pane's own vault (`codex-accounts.json`
+  + secretstore, CAS-guarded) then retries once. Orca homes are scanned by
+  directory, read only when the `.orca-managed-home` marker matches the
+  directory name (host homes only; WSL-managed homes are not scanned), and
+  must hold a plaintext Codex `auth.json` with `tokens`. Matching uses the ChatGPT
   account id (tokens field or id_token claim) first and the email only when
   the external `id_token` is absent/incomplete; a differing account id never
   matches. Newer means later access-token expiry (`exp`/`expires_at`), then

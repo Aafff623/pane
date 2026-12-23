@@ -1287,8 +1287,22 @@ changes.
   is a family registry (currently Codex) for OAuth refresh-token rotation
   across tools. Read-only sources: `~/.codex/auth.json` (honors
   `CODEX_HOME`), `~/.config/magpie/logins.json` (`agent: "codex"`, email
-  from the `user` field before ` · `), and `~/.cc-switch/config.json`'s
-  embedded Codex auth. Matching prefers the ChatGPT account id (field or
+  from the `user` field before ` · `), `~/.cc-switch/config.json`'s
+  embedded Codex auth, and Orca's managed Codex account homes:
+  `<Orca userData>/orca/codex-accounts/<accountId>/home/auth.json` (Windows:
+  `%APPDATA%\orca\codex-accounts\<id>\home\auth.json`). Orca source (2026-12-23,
+  reverse-engineered from installed `app.asar` `codex-accounts` / `codex-accounts-root`
+  helpers): managed accounts are stored as plaintext Codex `auth.json` in a
+  private home marked by `.orca-managed-home` containing the account id;
+  Orca does not encrypt it. Pane scans `codex-accounts/*/home` directory-wise,
+  requires the marker to match the directory name, and skips malformed or
+  unmarked homes. WSL-managed Orca homes (`~/.local/share/orca/codex-accounts`
+  inside WSL) are not scanned; the runtime-home mirror
+  (`codex-runtime-home/home/auth.json`) is not included (it mirrors the
+  system-default sign-in already covered by `~/.codex/auth.json`). This host had
+  zero Orca managed accounts at verification time, so real account files were
+  not sampled; coverage rests on the Orca bundle code and fixture tests.
+  Matching prefers the ChatGPT account id (field or
   id_token claim) and falls back to email only when the external id_token is
   missing/incomplete; expiry (`exp`/`expires_at`) decides newer first, then
   `last_refresh`/`iat`. A strictly newer credential is adopted into Pane's

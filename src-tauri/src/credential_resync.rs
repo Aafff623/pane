@@ -68,6 +68,9 @@ pub struct SourcePaths {
     pub codex_home: PathBuf,
     pub magpie_logins: PathBuf,
     pub cc_switch_config: PathBuf,
+    /// Per-account homes Orca creates for managed Codex accounts:
+    /// `<userData>/codex-accounts/<accountId>/home/auth.json`.
+    pub orca_codex_accounts: PathBuf,
 }
 
 impl SourcePaths {
@@ -76,10 +79,21 @@ impl SourcePaths {
         let codex_home = std::env::var("CODEX_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|_| home.join(".codex"));
+        // Electron's userData dir: %APPDATA% on Windows, Application Support
+        // on macOS, ~/.config on Linux.
+        let orca_data = if cfg!(windows) {
+            dirs::data_dir()
+        } else {
+            dirs::config_dir()
+        };
+        let orca_codex_accounts = orca_data
+            .map(|dir| dir.join("orca").join("codex-accounts"))
+            .unwrap_or_default();
         Self {
             codex_home,
             magpie_logins: home.join(".config").join("magpie").join("logins.json"),
             cc_switch_config: home.join(".cc-switch").join("config.json"),
+            orca_codex_accounts,
         }
     }
 }
