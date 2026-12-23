@@ -239,15 +239,10 @@ const snapshots = [
 const spendModels = [
   { model: 'gemini-3.8-flash-n', cost: 1.36, tokens: 136_300_000 },
   { model: 'MiniMax-M3.1-Flash-Preview', cost: 1.06, tokens: 106_000_000 },
-  { model: 'step-5-preview', cost: 0.87, tokens: 86_700_000 },
-  { model: 'GLM-5.3', cost: 0.32, tokens: 32_100_000 },
-  { model: 'gpt-6.1-sol', cost: 0.27, tokens: 26_700_000 },
-  { model: 'Other', cost: 0.02, tokens: 428_700 },
 ];
 const routedModels = [
   { model: 'Commandcode · deepseek/deepseek-v4.1-flash-fast', cost: 5.67, tokens: 567_000_000 },
   { model: 'OpenDesign · deepseek-v4.1-flash', cost: 1.27, tokens: 127_000_000 },
-  { model: 'deepseek/deepseek-v4.1-flash-1017', cost: 1.19, tokens: 119_000_000 },
 ];
 // Token proportions mirror the supplied floating-panel screenshot. Dollar
 // amounts are illustrative demo values, not model prices or live account data.
@@ -284,14 +279,10 @@ const nativeOnly = () => locale === 'zh'
 
 // Demo key-vault rows (masked) so the settings vault section is operable.
 let vaultRows = [
-  { id: 'kv-glm', service: 'Z.ai', label: 'Z.ai', masked: 'sk-…9f2a', note: 'CN 区' },
+  { id: 'kv-glm', service: 'Z.ai', label: 'Z.ai', masked: 'demo…0001', note: 'CN 区' },
   { id: 'kv-brave', service: 'Brave Search', label: 'Brave Search', masked: 'BSA…x7q', note: '' },
   { id: 'kv-tavily', service: 'Tavily', label: 'Tavily', masked: 'tvly…4c1', note: 'MCP 搜索' },
 ];
-const maskDemo = (key: unknown) => {
-  const s = String(key ?? '');
-  return s.length > 6 ? `${s.slice(0, 4)}…${s.slice(-4)}` : 'sk-…demo';
-};
 
 const demoRtkDaily = Array.from({ length: 48 }, (_, index) => {
   const day = new Date();
@@ -412,7 +403,7 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
     case 'update_progress': result = null; break;
     case 'list_system_fonts': result = ['Segoe UI', 'Arial', 'MV Boli']; break;
     case 'account_list': result = args.provider === 'clinepass'
-      ? Object.entries(POOL_NOTES).map(([id, note]) => ({ id, label: note, maskedKey: `sk-…${id.slice(-4)}`, baseUrl: null }))
+      ? Object.entries(POOL_NOTES).map(([id, note], index) => ({ id, label: note, maskedKey: `demo…000${index+1}`, baseUrl: null }))
       : args.provider === 'opendesign' ? designAccounts : []; break;
     case 'archived_accounts': case 'onenewapi_list_sites': case 'auth_center_list': result = []; break;
     // Key vault: a real in-memory list so add / remove / note / copy flows
@@ -422,13 +413,13 @@ export async function invoke<T>(command: string, args: Record<string, any> = {})
     case 'keyvault_lock': result = { has_password: false, unlocked: true, count: vaultRows.length }; break;
     case 'keyvault_list': result = vaultRows.map(r => ({ ...r })); break;
     case 'keyvault_add': {
-      vaultRows.push({ id: `kv-${Date.now()}`, service: String(args.service ?? ''), label: String(args.label ?? ''), masked: maskDemo(args.key), note: String(args.note ?? '') });
+      vaultRows.push({ id: `kv-${Date.now()}`, service: String(args.service ?? ''), label: String(args.label ?? ''), masked: '••••', note: String(args.note ?? '') });
       result = vaultRows.map(r => ({ ...r })); break;
     }
     case 'keyvault_remove': vaultRows = vaultRows.filter(r => r.id !== args.id); result = vaultRows.map(r => ({ ...r })); break;
     case 'keyvault_set_note': { const row = vaultRows.find(r => r.id === args.id); if (row) row.note = String(args.note ?? ''); result = vaultRows.map(r => ({ ...r })); break; }
     case 'keyvault_rename': { const row = vaultRows.find(r => r.id === args.id); if (row) row.label = String(args.label ?? '').trim(); result = vaultRows.map(r => ({ ...r })); break; }
-    case 'keyvault_copy': case 'keyvault_reveal': result = 'sk-demo-0000000000000000000000000000'; break;
+    case 'keyvault_copy': case 'keyvault_reveal': result = 'demo'; break;
     case 'test_provider': result = 'ok:0'; break;
     case 'test_api_key': case 'stepfun_plan_test': result = { ok: true, metrics: 2, message: '连接成功 · 2 个指标' }; break;
     case 'get_credential_status': result = { source: 'demo', hasKey: false }; break;

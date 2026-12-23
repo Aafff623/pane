@@ -10,7 +10,7 @@ import styles from "./hero-motion-stage.module.css";
 type ActId = "quota" | "spend" | "routing";
 
 const ACT_ORDER: readonly ActId[] = ["quota", "spend", "routing"];
-const ACT_DURATION = 6.8; // seconds per act before seamlessly advancing
+const ACT_DURATION = 7.2;
 
 const TABS: readonly { id: ActId; label: Record<Lang, string> }[] = [
   { id: "quota", label: { en: "Quota overview", zh: "额度总览" } },
@@ -28,7 +28,6 @@ type QuotaItem = {
   reset7d: { en: string; zh: string };
   sub: { en: string; zh: string };
   pool?: { active: number; total: number };
-  invertLogo?: boolean;
 };
 
 const QUOTA_ITEMS: readonly QuotaItem[] = [
@@ -57,7 +56,7 @@ const QUOTA_ITEMS: readonly QuotaItem[] = [
     name: "Firecrawl",
     logo: "/logos/providers/firecrawl.svg",
     pct5h: 68,
-    pct7d: 72,
+    pct7d: 68,
     reset5h: { en: "Resets in 14d", zh: "14 天后重置" },
     reset7d: { en: "Resets in 14d", zh: "14 天后重置" },
     sub: { en: "Credits · Key vault", zh: "Credits · 密钥库" },
@@ -67,7 +66,7 @@ const QUOTA_ITEMS: readonly QuotaItem[] = [
     name: "Qoder CN",
     logo: "/logos/providers/qodercn.svg",
     pct5h: 92,
-    pct7d: 88,
+    pct7d: 92,
     reset5h: { en: "Resets in 1d 2h", zh: "1d 2h 后重置" },
     reset7d: { en: "Resets in 1d 2h", zh: "1d 2h 后重置" },
     sub: { en: "Coding Plan", zh: "Coding Plan" },
@@ -77,11 +76,10 @@ const QUOTA_ITEMS: readonly QuotaItem[] = [
     name: "Tavily",
     logo: "/logos/providers/tavily.svg",
     pct5h: 14,
-    pct7d: 29,
+    pct7d: 14,
     reset5h: { en: "Resets in 24d", zh: "24 天后重置" },
     reset7d: { en: "Resets in 24d", zh: "24 天后重置" },
     sub: { en: "Search · Monthly", zh: "搜索额度 · 按月" },
-    invertLogo: true,
   },
   {
     id: "clinepass",
@@ -93,7 +91,6 @@ const QUOTA_ITEMS: readonly QuotaItem[] = [
     reset7d: { en: "Resets in 25d 21h", zh: "25d 21h 后重置" },
     sub: { en: "Pro · Account pool", zh: "Pro · 多账号池" },
     pool: { active: 4, total: 5 },
-    invertLogo: true,
   },
 ];
 
@@ -230,7 +227,7 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [activeId, setActiveId] = useState<ActId>("quota");
   const [entered, setEntered] = useState(false);
-  const [inView, setInView] = useState(true);
+  const [inView, setInView] = useState(false);
   const [paused, setPaused] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
   const [actTime, setActTime] = useState(0);
@@ -251,7 +248,6 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
     return () => mq.removeEventListener("change", sync);
   }, []);
 
-  // Trigger once when ~25% visible, pause clock off-screen (design-to-motion Website rules)
   useEffect(() => {
     const el = rootRef.current;
     if (!el || typeof IntersectionObserver === "undefined") {
@@ -267,33 +263,14 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
         setInView(visible);
         if (visible) setEntered(true);
       },
-      { threshold: 0.2 },
+      { threshold: [0, 0.3] },
     );
-    observer.observe(el);
+    observer.observe(el.querySelector("figure") ?? el);
     return () => observer.disconnect();
   }, []);
 
-  // Trigger CSS entrance stagger cleanly whenever active act switches
-  const [stageIn, setStageIn] = useState(false);
-  useEffect(() => {
-    if (reducedMotion) {
-      setStageIn(true);
-      return;
-    }
-    if (!entered) {
-      setStageIn(false);
-      return;
-    }
-    setStageIn(false);
-    let raf2 = 0;
-    const raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => setStageIn(true));
-    });
-    return () => {
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-    };
-  }, [activeId, entered, reducedMotion]);
+  const stageIn = entered || reducedMotion;
+  const sceneOpacity = 1 - easeInOut((actTime - ACT_DURATION + .4) / .4);
 
   // Single deterministic JS clock driving stories, wipes, pulses, and auto-advance
   useEffect(() => {
@@ -306,7 +283,7 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
       last = now;
       elapsedRef.current += dt;
       if (elapsedRef.current >= ACT_DURATION) {
-        elapsedRef.current = 0;
+        elapsedRef.current -= ACT_DURATION;
         const idx = ACT_ORDER.indexOf(actIdRef.current);
         const next = ACT_ORDER[(idx + 1) % ACT_ORDER.length];
         actIdRef.current = next;
@@ -323,10 +300,11 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
   }, [reducedMotion, entered, inView, paused]);
 
   const selectAct = (id: ActId) => {
-    elapsedRef.current = 0;
+    setEntered(true);
+    elapsedRef.current = paused ? 1.8 : 0.1;
     actIdRef.current = id;
     setActiveId(id);
-    setActTime(0);
+    setActTime(elapsedRef.current);
   };
 
   // Effective clock time for static/reduced-motion rest state
@@ -340,7 +318,7 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
   const quotaFocusId =
     t >= 3.7 && t < 6.0 ? "clinepass" : t >= 2.0 && t < 3.6 ? "firecrawl" : null;
   const quotaRefreshing = t >= 5.65 && t < 6.4;
-  const quotaBarReveal = reducedMotion ? 1 : easeInOut((t - 0.35) / 0.85);
+  const weekly = easeInOut((t - 2.1) / .85) - easeInOut((t - 5.7) / .85);
   // Percentage coordinates inside appFrame so cursor lands accurately across widths
   const quotaCursorPos = trackPoint(
     [
@@ -382,7 +360,7 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
   const routeFailover = !reducedMotion && t >= 3.8 && t < 6.15;
   const pulse1T = (t * 0.65) % 1;
   const pulse2T = ((t * 0.65) + 0.5) % 1;
-  const dashOffset = -(t * 28);
+  const backup = easeInOut((t - 3.55) / .5) - easeInOut((t - 5.9) / .5);
 
   // SVG routing curve coordinates (viewBox 0 0 960 368: left col 0..220, open channel 220..320, right card 320..960)
   const pathPrimary: [
@@ -418,7 +396,8 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
     [265, 304],
     [320, 304],
   ];
-  const dotA = cubicAt(...(routeFailover ? pathBackup : pathPrimary), pulse1T);
+  const dotA = cubicAt(...pathPrimary, pulse1T);
+  const rerouted = cubicAt(...pathBackup, pulse1T);
   const dotB = cubicAt(...pathSecondary, pulse2T);
 
   // Donut SVG math (radius 70, circumference ~439.82)
@@ -427,13 +406,14 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
   let donutAcc = 0;
 
   return (
-    <div ref={rootRef} className={`${styles.root} mt-12`} data-hero-showcase>
+    <div ref={rootRef} className={`${styles.root} mt-12`} data-hero-showcase data-frozen={!inView} data-paused={paused}>
       <div className="flex justify-center">
         <div
           className={styles.tabTrack}
           role="tablist"
           aria-label={lang === "zh" ? "产品界面切换" : "Product views"}
         >
+          <span className={styles.slider} aria-hidden="true" style={{transform:`translateX(${ACT_ORDER.indexOf(activeId)*100}%)`}} />
           {TABS.map((tab) => {
             const selected = tab.id === activeId;
             return (
@@ -472,7 +452,7 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
         >
           {/* ================= ACT 1: QUOTA OVERVIEW ================= */}
           {activeId === "quota" ? (
-            <div key="quota">
+            <div key="quota" className={styles.scene} style={{opacity: reducedMotion ? 1 : sceneOpacity}}>
               <div className={styles.winBar}>
                 <div className={styles.winTitleGroup}>
                   <span className={`${styles.winTitle} ${styles.uDown}`} style={{ ["--d" as string]: "40ms" }}>
@@ -545,7 +525,8 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
 
               <div className={styles.quotaGrid}>
                 {QUOTA_ITEMS.map((item, idx) => {
-                  const pct = quotaWindow === "7d" ? item.pct7d : item.pct5h;
+                  const reveal = reducedMotion ? 1 : easeInOut((t - .32 - idx * .085) / 1.1);
+                  const pct = Math.round((item.pct5h + weekly * (item.pct7d - item.pct5h)) * reveal);
                   const tone = toneForPct(pct);
                   const focused = quotaFocusId === item.id;
                   return (
@@ -562,7 +543,6 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                             width={20}
                             height={20}
                             className={styles.providerLogo}
-                            style={item.invertLogo ? { filter: "invert(0.92)" } : undefined}
                           />
                           <span className={styles.providerName}>{item.name}</span>
                           {item.pool ? (
@@ -581,21 +561,22 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                         <div
                           className={`${styles.barFill} ${tone.fill}`}
                           style={{
-                            transform: `scaleX(${(pct / 100) * quotaBarReveal})`,
+                            clipPath: `inset(0 ${100 - (item.pct5h + weekly * (item.pct7d - item.pct5h)) * reveal}% 0 0 round 4px)`,
                           }}
                         />
                       </div>
 
                       <div className={styles.cardFoot}>
                         <span>{item.sub[lang]}</span>
-                        <span>{quotaWindow === "7d" ? item.reset7d[lang] : item.reset5h[lang]}</span>
+                        <span key={item.pct5h === item.pct7d ? item.id : quotaWindow} className={styles.reset}>{quotaWindow === "7d" ? item.reset7d[lang] : item.reset5h[lang]}</span>
                       </div>
 
-                      {item.pool && quotaPoolOpen ? (
-                        <div className={styles.poolDrawer}>
+                      {item.pool ? (
+                        <div className={styles.poolDrawer} aria-hidden={!quotaPoolOpen}>
                           {POOL_ACCOUNTS.map((acct, aIdx) => (
                             <span
                               key={acct.id}
+                              style={{opacity:reducedMotion ? 1 : easeOutCubic((t-3.8-aIdx*.075)/.5)*(1-easeInOut((t-5.6)/.4)),transform:`translateY(${reducedMotion ? 0 : 10*(1-easeOutCubic((t-3.8-aIdx*.075)/.7))}px)`}}
                               className={`${styles.acctPill} ${aIdx === 0 ? styles.acctPillActive : ""}`}
                             >
                               <span
@@ -617,15 +598,14 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
               </div>
 
               {showQuotaCursor ? (
-                <svg
+                <div className={styles.pointerLayer} style={{transform:`translate(${quotaCursorPos[0]}%,${quotaCursorPos[1]}%)`}}><svg
                   width="20"
                   height="22"
                   viewBox="0 0 20 22"
                   className={styles.storyCursor}
                   style={{
-                    left: `${quotaCursorPos[0]}%`,
-                    top: `${quotaCursorPos[1]}%`,
-                    opacity: 0.92,
+                    opacity: .92 * easeInOut((t-1.2)/.35) * (1-easeInOut((t-6.1)/.4)),
+                    transform: `scale(${1-.22*Math.max(0,1-Math.abs(t-2.1)/.16)})`,
                   }}
                   aria-hidden="true"
                 >
@@ -636,14 +616,14 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                     strokeWidth="1.5"
                     strokeLinejoin="round"
                   />
-                </svg>
+                </svg></div>
               ) : null}
             </div>
           ) : null}
 
           {/* ================= ACT 2: LOCAL SPEND ================= */}
           {activeId === "spend" ? (
-            <div key="spend">
+            <div key="spend" className={styles.scene} style={{opacity: reducedMotion ? 1 : sceneOpacity}}>
               <div className={styles.winBar}>
                 <div className={styles.winTitleGroup}>
                   <span className={`${styles.winTitle} ${styles.uDown}`} style={{ ["--d" as string]: "40ms" }}>
@@ -690,8 +670,8 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                     />
                     {SPEND_SLICES.map((slice, idx) => {
                       const share = spendRange === "7d" ? slice.share7d : slice.shareToday;
-                      const segLen = Math.max(0, share * donutC * donutSweep - 4);
-                      const offset = -donutAcc * donutC * donutSweep;
+                      const segLen = Math.max(0, share * donutC - 4);
+                      const offset = -donutAcc * donutC;
                       donutAcc += share;
                       const isActive = idx === activeSliceIdx;
                       return (
@@ -702,14 +682,15 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                           r={donutR}
                           fill="none"
                           stroke={slice.color}
-                          strokeWidth={isActive ? 20 : 16}
+                          strokeWidth="16"
                           strokeLinecap="butt"
                           strokeDasharray={`${segLen} ${donutC}`}
                           strokeDashoffset={offset}
-                          transform="rotate(-90 90 90)"
                           style={{
-                            transition: "stroke-width 0.35s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s ease",
-                            opacity: isActive ? 1 : 0.72,
+                            transformOrigin: "90px 90px",
+                            transform: `rotate(-90deg) scale(${isActive ? 1.055 : 1})`,
+                            transition: reducedMotion ? "none" : "transform .65s var(--e), opacity .4s var(--e2)",
+                            opacity: (isActive ? 1 : .7) * easeOutCubic(donutSweep*2-idx*.3),
                           }}
                         />
                       );
@@ -766,7 +747,7 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
 
           {/* ================= ACT 3: LIVE ROUTING ================= */}
           {activeId === "routing" ? (
-            <div key="routing">
+            <div key="routing" className={styles.scene} style={{opacity: reducedMotion ? 1 : sceneOpacity}}>
               <div className={styles.winBar}>
                 <div className={styles.winTitleGroup}>
                   <span className={`${styles.winTitle} ${styles.uDown}`} style={{ ["--d" as string]: "40ms" }}>
@@ -798,15 +779,13 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
               <div className={styles.routingCanvas}>
                 <div className={styles.routingGrid}>
                   <svg viewBox="0 0 960 368" preserveAspectRatio="none" className={styles.routingSvg} aria-hidden="true">
-                    {/* Marching dashed Bezier connectors */}
+                    <g style={{clipPath:`inset(-4px ${(1-routeDraw)*100}% -4px -4px) fill-box`}}>
                     <path
                       d="M 220 110 C 270 110, 270 118, 320 118"
                       fill="none"
-                      stroke={routeFailover ? "rgba(148,163,184,0.28)" : "#3b82f6"}
-                      strokeWidth={routeFailover ? 1.5 : 2.2}
-                      strokeDasharray="6 5"
-                      strokeDashoffset={dashOffset}
-                      opacity={routeDraw}
+                      stroke="#60a5fa"
+                      strokeWidth="2.2"
+                      opacity={1-backup*.8}
                     />
                     <path
                       d="M 220 192 C 270 192, 270 212, 320 212"
@@ -814,36 +793,24 @@ export function HeroShowcase({ lang }: { lang: Lang }) {
                       stroke="rgba(148,163,184,0.45)"
                       strokeWidth="1.6"
                       strokeDasharray="5 5"
-                      strokeDashoffset={dashOffset * 0.7}
                       opacity={routeDraw}
                     />
                     <path
                       d="M 220 110 C 275 110, 265 304, 320 304"
                       fill="none"
-                      stroke={routeFailover ? "#eab308" : "rgba(148,163,184,0.25)"}
-                      strokeWidth={routeFailover ? 2.2 : 1.4}
-                      strokeDasharray="6 5"
-                      strokeDashoffset={dashOffset}
-                      opacity={routeDraw}
+                      stroke="#facc15"
+                      strokeWidth="2"
+                      opacity={.12+backup*.88}
                     />
+                    </g>
 
                     {/* Traveling pulses along Bezier curves */}
                     {!reducedMotion && routeDraw > 0.7 ? (
                       <>
-                        <circle
-                          cx={dotA[0]}
-                          cy={dotA[1]}
-                          r="7"
-                          fill={routeFailover ? "rgba(234,179,8,0.26)" : "rgba(59,130,246,0.28)"}
-                        />
-                        <circle
-                          cx={dotA[0]}
-                          cy={dotA[1]}
-                          r="3.5"
-                          fill={routeFailover ? "#facc15" : "#60a5fa"}
-                        />
-                        <circle cx={dotB[0]} cy={dotB[1]} r="5" fill="rgba(148,163,184,0.2)" />
-                        <circle cx={dotB[0]} cy={dotB[1]} r="2.6" fill="#cbd5e1" />
+                        {[dotA,rerouted,dotB].map(([horizontal,vertical],index) =>
+                          <g key={index} transform={`translate(${horizontal} ${vertical})`} fill={["#60a5fa","#facc15","#cbd5e1"][index]} opacity={[1-backup,backup,.65][index]}>
+                            <circle r="9" opacity=".2" /><circle r="3.8" />
+                          </g>)}
                       </>
                     ) : null}
                   </svg>

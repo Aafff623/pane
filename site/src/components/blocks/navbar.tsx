@@ -13,6 +13,7 @@ import styles from "./navbar.module.css";
 import { langFromPath, messages } from "@/components/i18n";
 import { LangToggle } from "@/components/lang-toggle";
 import { SmartDownload } from "@/components/smart-download";
+import { ThemeToggle } from "@/components/theme-toggle";
 
 
 const REPO_URL = "https://github.com/Aafff623/pane";
@@ -95,6 +96,7 @@ export const Navbar = () => {
             <GithubMark />
           </a>
           <LangToggle />
+          <ThemeToggle />
           <SmartDownload label={copy.download} macLabel={copy.download} className={styles.cta} />
           <button
             ref={menuButton}

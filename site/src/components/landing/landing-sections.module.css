@@ -124,7 +124,7 @@
 
 .visualWrap {
   display: flex;
-  align-items: flex-end;
+  align-items: flex-start;
   justify-content: center;
   height: 228px;
   padding: 24px 22px 0;
@@ -165,8 +165,16 @@
   font: 10px ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 
+.featureLabel {
+  display: block;
+  margin-top: 10px;
+  color: #747872;
+  font: 11px/1.35 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.01em;
+}
+
 .featureCopy h3 {
-  margin: 12px 0 7px;
+  margin: 8px 0 7px;
   font-size: 19px;
   letter-spacing: -0.03em;
 }
@@ -176,6 +184,29 @@
   color: #666963;
   font-size: 14px;
   line-height: 1.55;
+}
+
+.quotaCategories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.quotaCategories > span {
+  padding: 4px 9px;
+  border: 1px solid #deded9;
+  border-radius: 999px;
+  background: #f5f5f2;
+  color: #4d504b;
+  font: 11px/1.2 var(--font-mono, ui-monospace, monospace);
+}
+
+.quotaCategories > small {
+  flex-basis: 100%;
+  margin-top: 3px;
+  color: #7c807c;
+  font: 11px/1.4 var(--font-mono, ui-monospace, monospace);
 }
 
 .harnessSection {
@@ -190,6 +221,8 @@
   border-top: 1px solid #d8d8d2;
   border-left: 1px solid #d8d8d2;
   list-style: none;
+  border-radius: 18px;
+  overflow: hidden;
 }
 
 .harnessGrid li {
@@ -201,6 +234,7 @@
   border-right: 1px solid #d8d8d2;
   border-bottom: 1px solid #d8d8d2;
   transition: background-color 0.22s ease;
+  border-radius: 12px;
 }
 
 .harnessGrid li:hover {
@@ -213,7 +247,7 @@
   place-items: center;
   width: 30px;
   height: 30px;
-  border-radius: 8px;
+  border-radius: 11px;
   background: #efefeb;
   box-shadow: 0 0 0 1px transparent;
   transition:
@@ -335,12 +369,13 @@
 
 @keyframes landingMarquee {
   to {
-    transform: translateX(-50%);
+    transform: translateX(-100%);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .marqueeTrack {
+    flex: 1;
     flex-wrap: wrap;
     justify-content: center;
     animation: none;
@@ -422,4 +457,74 @@
   .harnessGrid small {
     display: none;
   }
+}
+
+:global(.dark) .sourcesSection,
+:global(.dark) .featureSection,
+:global(.dark) .harnessSection,
+:global(.dark) .updatesSection {
+  background: var(--background);
+  color: var(--foreground);
+  border-color: var(--border);
+}
+
+:global(.dark) .sourcesHead > p:last-child,
+:global(.dark) .sectionHead > p:last-child,
+:global(.dark) .featureCopy p,
+:global(.dark) .featureLabel,
+:global(.dark) .eyebrow,
+:global(.dark) .marqueeTrack li,
+:global(.dark) .harnessGrid small {
+  color: var(--muted-foreground);
+}
+
+:global(.dark) .featureCard,
+:global(.dark) .harnessGrid li {
+  background: var(--card);
+  border-color: var(--border);
+}
+
+:global(.dark) .visualWrap,
+:global(.dark) .latestCard {
+  background: #15181c;
+}
+
+:global(.dark) .harnessGrid li:hover {
+  background: #191d22;
+}
+
+:global(.dark) .agentMark {
+  background: #1d2126;
+}
+
+:global(.dark) .featureCopy h3,
+:global(.dark) .harnessGrid li > span:not(.agentMark),
+:global(.dark) .allSources {
+  color: var(--foreground);
+}
+
+:global(.dark) .marqueeTrack img,
+:global(.dark) .agentMark img {
+  filter: brightness(0) invert(1);
+  opacity:.85;
+}
+:global(.dark) .harnessGrid li:hover .agentMark {
+  background:#eee;
+}
+:global(.dark) .harnessGrid li:hover .agentMark img {
+  filter:none;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .harnessGrid li,.appWindow {transition:transform .45s var(--ease-out-soft)}
+  .featureCard:hover .appWindow,.harnessGrid li:hover {transform:translateY(-4px)}
+}
+
+:global(.dark) .quotaCategories > span {
+  border-color: var(--border);
+  background: #1a1e23;
+  color: #d1d5db;
+}
+
+:global(.dark) .quotaCategories > small {
+  color: var(--muted-foreground);
 }

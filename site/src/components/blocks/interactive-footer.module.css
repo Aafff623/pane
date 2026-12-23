@@ -51,6 +51,11 @@
   transform-origin: center;
   transition: opacity 0.16s ease;
   will-change: transform, opacity;
+  color: #17191d;
+}
+
+:global(.dark) .blowerCursor {
+  color: #f3f4f6;
 }
 
 .blowerVisible {

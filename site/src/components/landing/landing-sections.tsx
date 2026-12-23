@@ -66,22 +66,45 @@ const COPY = {
   },
 } as const;
 
-const FEATURES = {
+type FeatureItem = {
+  id: string;
+  title: string;
+  label: string;
+  body: string;
+  categories?: readonly string[];
+  unitNote?: string;
+};
+
+const FEATURES: Record<Lang, readonly FeatureItem[]> = {
   en: [
-    { id: "quota", title: "Quota pulse", body: "5-hour, weekly and monthly windows with reset timers, stale state and per-key detail." },
-    { id: "spend", title: "Spend attribution", body: "Read local CLI logs and break usage down by model, provider, tokens and dollars." },
-    { id: "accounts", title: "Account pools", body: "See every account behind a provider, which ones are healthy, and when capacity returns." },
-    { id: "routing", title: "Routing activity", body: "Follow live Harness requests through models, routes and the account that served them." },
-    { id: "reference", title: "Local credential vault", body: "Manage provider API keys and local sign-ins in one encrypted store. Keys never leave your machine." },
+    {
+      id: "quota",
+      title: "Quota overview",
+      label: "Model & subscription quotas",
+      body: "Track Claude, Codex and Antigravity over 5 hours, 7 days or a month. Check search credits for Firecrawl, Tavily, Brave Search and Bocha alongside tool and MCP quotas.",
+      categories: ["Models & subscriptions", "Tools", "Search", "MCP"],
+      unitNote: "Grouped by real units. Never mixed.",
+    },
+    { id: "spend", title: "Spend attribution", label: "", body: "Read local CLI logs and break usage down by model, provider, tokens and dollars." },
+    { id: "accounts", title: "Account pools", label: "", body: "See every account behind a provider, which ones are healthy, and when capacity returns." },
+    { id: "routing", title: "Routing activity", label: "", body: "Follow live Harness requests through models, routes and the account that served them." },
+    { id: "reference", title: "Local credential vault", label: "", body: "Manage provider API keys and local sign-ins in one encrypted store. Keys never leave your machine." },
   ],
   zh: [
-    { id: "quota", title: "额度脉搏", body: "5 小时、每周和每月窗口，带重置时间、过期状态和逐 Key 明细。" },
-    { id: "spend", title: "花费归因", body: "读取本地 CLI 日志，按模型、服务商、Token 和美元拆分使用量。" },
-    { id: "accounts", title: "账号池", body: "看到服务商背后的每个账号、哪些可用，以及何时恢复容量。" },
-    { id: "routing", title: "路由活动", body: "追踪 Harness 请求经过模型、路由和实际承接账号的过程。" },
-    { id: "reference", title: "本地凭据与密钥库", body: "在同一份本地加密存储中管理各家密钥与登录态，凭据始终不出本机。" },
+    {
+      id: "quota",
+      title: "额度总览",
+      label: "模型与订阅额度",
+      body: "按 5 小时、7 天或月查看 Claude、Codex、Antigravity 的订阅用量。工具和 MCP 服务单独列出，搜索额度涵盖 Firecrawl、Tavily、Brave Search 和 Bocha。",
+      categories: ["模型与订阅", "工具额度", "搜索额度", "MCP 服务"],
+      unitNote: "按真实计量单位分组，不混算。",
+    },
+    { id: "spend", title: "花费归因", label: "", body: "读取本地 CLI 日志，按模型、服务商、Token 和美元拆分使用量。" },
+    { id: "accounts", title: "账号池", label: "", body: "看到服务商背后的每个账号、哪些可用，以及何时恢复容量。" },
+    { id: "routing", title: "路由活动", label: "", body: "追踪 Harness 请求经过模型、路由和实际承接账号的过程。" },
+    { id: "reference", title: "本地凭据与密钥库", label: "", body: "在同一份本地加密存储中管理各家密钥与登录态，凭据始终不出本机。" },
   ],
-} as const;
+};
 
 const VISUALS: Record<string, { src: string; width: number; height: number }> = {
   quota: { src: "/img/pane-real/quota-overview.png", width: 1440, height: 840 },
@@ -144,6 +167,14 @@ export function FeatureGrid({ lang }: { lang: Lang }) {
                 <span>0{index + 1}</span>
                 <h3>{item.title}</h3>
                 <p>{item.body}</p>
+                {item.categories ? (
+                  <div className={styles.quotaCategories}>
+                    {item.categories.map((category) => (
+                      <span key={category}>{category}</span>
+                    ))}
+                    <small>{item.unitNote}</small>
+                  </div>
+                ) : null}
               </div>
             </article>
           );
@@ -171,8 +202,8 @@ export function HarnessGrid({ lang }: { lang: Lang }) {
       <div className={styles.sectionHead}>
         <p className={styles.eyebrow}>{copy.agentsEyebrow}</p>
         <h2 id="harness-title">
-          <span className="block text-[#7c807c]">{copy.agentsTitleMuted}</span>
-          <span className="block text-[#17191d]">{copy.agentsTitle}</span>
+          <span className="text-muted-foreground block">{copy.agentsTitleMuted}</span>
+          <span className="text-foreground block">{copy.agentsTitle}</span>
         </h2>
         <p>{copy.agentsBody}</p>
       </div>
@@ -183,7 +214,7 @@ export function HarnessGrid({ lang }: { lang: Lang }) {
               <img src={`/logos/providers/${slug}.svg`} alt="" width={24} height={24} />
             </span>
             <span>{name}</span>
-            <small>{index < 4 ? "route aware" : "supported"}</small>
+            <small>{lang === "zh" ? (index < 4 ? "支持路由" : "已支持") : (index < 4 ? "route aware" : "supported")}</small>
           </li>
         ))}
       </ul>

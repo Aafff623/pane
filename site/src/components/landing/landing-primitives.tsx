@@ -7,9 +7,9 @@ export function LandingContainer({ className, ...props }: ComponentProps<"div">)
 }
 
 export function LandingSection({ className, ...props }: ComponentProps<"section">) {
-  return <section className={cn("border-t border-[#deded9] bg-[#f7f7f5] py-20 text-[#17191d] lg:py-28", className)} {...props} />;
+  return <section className={cn("border-border bg-background text-foreground border-t py-20 lg:py-28", className)} {...props} />;
 }
 
 export function LandingEyebrow({ children }: { children: ReactNode }) {
-  return <p className="font-mono text-[11px] uppercase tracking-[.12em] text-[#70726d]">{children}</p>;
+  return <p className="font-mono text-[11px] uppercase tracking-[.12em] text-muted-foreground">{children}</p>;
 }

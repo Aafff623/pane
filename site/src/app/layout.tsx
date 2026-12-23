@@ -5,7 +5,7 @@ import { Navbar } from "@/components/blocks/navbar";
 import { BackToTop } from "@/components/site/back-to-top";
 import "@/styles/globals.css";
 
-const bootScript = `(function(){document.documentElement.classList.remove("dark");document.documentElement.style.colorScheme="light";document.documentElement.classList.add("js");})();`;
+const bootScript = `(function(){var key="pane-theme";var saved=null;try{saved=localStorage.getItem(key)}catch{}var dark=saved==="dark"||(saved!=="light"&&window.matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.classList.toggle("dark",dark);document.documentElement.style.colorScheme=dark?"dark":"light";document.documentElement.classList.add("js");})();`;
 
 export const viewport: Viewport = {
   themeColor: "#f7f7f5",

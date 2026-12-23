@@ -14,21 +14,21 @@ export function HomePage({ lang }: { lang: Lang }) {
   const demoHref = lang === "zh" ? "/zh/demo/" : "/demo/";
   return (
     <>
-      <section id="product" className="bg-[#f7f7f5] pb-16 pt-12 sm:pt-16 lg:pb-24 lg:pt-20">
+      <section id="product" className="bg-background text-foreground pb-16 pt-12 sm:pt-16 lg:pb-24 lg:pt-20">
         <LandingContainer>
           <div className="mx-auto max-w-[760px] text-center">
             <LandingEyebrow>{copy.hero.meta}</LandingEyebrow>
-            <h1 className="mt-5 font-display text-[clamp(2.35rem,4.4vw,3.5rem)] font-normal leading-[1.08] tracking-[-.035em] text-[#17191d]">
-              <span className="inline-block whitespace-nowrap">{copy.hero.lead}</span>{lang === "zh" ? "" : " "}<span className="inline-block whitespace-nowrap text-[#69706c]">{copy.hero.finish}</span>
+            <h1 className="text-foreground mt-5 font-display text-[clamp(2.35rem,4.4vw,3.5rem)] font-normal leading-[1.08] tracking-[-.035em]">
+              <span className="inline-block whitespace-nowrap">{copy.hero.lead}</span>{lang === "zh" ? "" : " "}<span className="text-muted-foreground inline-block whitespace-nowrap">{copy.hero.finish}</span>
             </h1>
-            <p className="mx-auto mt-5 max-w-[560px] text-[16px] leading-7 text-[#646761]">{copy.hero.description}</p>
+            <p className="text-muted-foreground mx-auto mt-5 max-w-[560px] text-[16px] leading-7">{copy.hero.description}</p>
             <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
-              <SmartDownload label={copy.hero.primary} macLabel={copy.hero.macPrimary} className="rounded-full bg-[#17191d] px-6 py-3 text-sm font-normal text-white transition-colors hover:bg-[#353734]" />
-              <Link href={demoHref} className="rounded-full border border-[#d2d2cc] bg-white px-6 py-3 text-sm font-normal text-[#17191d] transition-colors hover:border-[#a9aba4]">
+              <SmartDownload label={copy.hero.primary} macLabel={copy.hero.macPrimary} className="bg-primary text-primary-foreground rounded-full px-6 py-3 text-sm font-normal transition-colors hover:opacity-85" />
+              <Link href={demoHref} className="border-border bg-card text-foreground rounded-full border px-6 py-3 text-sm font-normal transition-colors hover:bg-accent">
                 {copy.hero.secondary}
               </Link>
             </div>
-            <p className="mt-3 font-mono text-[11px] tracking-[0.02em] text-[#7c807c]">
+            <p className="text-muted-foreground mt-3 font-mono text-[11px] tracking-[0.02em]">
               {lang === "zh" ? "Windows 正式版 · macOS Beta · MIT 开源" : "Windows release · macOS Beta · MIT licensed"}
             </p>
           </div>
@@ -43,13 +43,13 @@ export function HomePage({ lang }: { lang: Lang }) {
           <div className="grid items-start gap-10 lg:grid-cols-[minmax(0,1fr)_460px] lg:gap-16">
             <div>
               <LandingEyebrow>04 / Live front end</LandingEyebrow>
-              <h2 className="mt-3 max-w-[620px] font-display text-[clamp(2rem,2.8vw,2.5rem)] font-normal leading-[1.05] tracking-[-.03em] text-[#17191d]">
+              <h2 className="text-foreground mt-3 max-w-[620px] font-display text-[clamp(2rem,2.8vw,2.5rem)] font-normal leading-[1.05] tracking-[-.03em]">
                 {lang === "zh" ? "这不是截图，是真正会响应的 Pane。" : "Not a screenshot. The real Pane front end."}
               </h2>
-              <p className="mt-4 max-w-[560px] text-[16px] leading-7 text-[#646761]">
+              <p className="text-muted-foreground mt-4 max-w-[560px] text-[16px] leading-7">
                 {lang === "zh" ? "直接操作真实前端：切换标签、周期、账号、设置和外观。数据为固定样本，不会连接你的账号。" : "Open tabs, periods, accounts, settings and themes in the real front end. It runs on fixed sample data and never connects to your accounts."}
               </p>
-              <Link href={demoHref} className="mt-6 inline-flex items-center gap-2 text-sm font-normal text-[#17191d] underline decoration-[#b7b9b2] underline-offset-4 hover:decoration-[#17191d]">
+              <Link href={demoHref} className="text-foreground mt-6 inline-flex items-center gap-2 text-sm font-normal underline decoration-border underline-offset-4 hover:decoration-foreground">
                 {lang === "zh" ? "打开完整页面" : "Open the full demo"} ↗
               </Link>
             </div>

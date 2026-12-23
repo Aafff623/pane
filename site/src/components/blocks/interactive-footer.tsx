@@ -63,6 +63,7 @@ export function InteractiveFooter({ lang }: { lang: Lang }) {
     pressing: false,
     particles: [] as Particle[],
     reduceMotion: false,
+    darkMode: false,
     revealProgress: 0,
     revealed: false,
     cursorAngleDeg: 0,
@@ -77,6 +78,10 @@ export function InteractiveFooter({ lang }: { lang: Lang }) {
 
     const st = stateRef.current;
     st.reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const syncTheme = () => { st.darkMode = document.documentElement.classList.contains("dark"); };
+    syncTheme();
+    const themes = new MutationObserver(syncTheme);
+    themes.observe(document.documentElement,{attributes:true,attributeFilter:["class"]});
     if (st.reduceMotion) {
       st.revealProgress = 1;
       st.revealed = true;
@@ -147,10 +152,11 @@ export function InteractiveFooter({ lang }: { lang: Lang }) {
       c.save();
       c.translate(x, y);
       c.rotate(angle);
-      // Mix between light slate gray (#dcdcd8) and ink black (#17191d)
-      const ch = Math.round(218 - darken * 195);
-      const cg = Math.round(218 - darken * 193);
-      const cb = Math.round(214 - darken * 185);
+      const base = st.darkMode ? 110 : 218;
+      const target = st.darkMode ? 245 : 23;
+      const ch = Math.round(base + darken * (target - base));
+      const cg = Math.round(base + darken * (target - base));
+      const cb = Math.round((st.darkMode ? 116 : 214) + darken * ((st.darkMode ? 250 : 29) - (st.darkMode ? 116 : 214)));
       c.fillStyle = `rgb(${ch}, ${cg}, ${cb})`;
       const rays = 8;
       for (let i = 0; i < rays; i++) {
@@ -292,7 +298,7 @@ export function InteractiveFooter({ lang }: { lang: Lang }) {
             dark = k * k * (st.pressing ? 1.0 : 0.92);
           }
         }
-        const gray = Math.round(222 - dark * 199); // #dedede -> #17191d
+        const gray = Math.round((st.darkMode ? 118 : 222) + dark * ((st.darkMode ? 240 : 23) - (st.darkMode ? 118 : 222)));
         const alpha = cell.baseAlpha * (0.85 + dark * 0.15);
         ctx!.fillStyle = `rgba(${gray}, ${gray}, ${Math.max(0, gray - (dark > 0.15 ? 4 : 3))}, ${alpha.toFixed(3)})`;
         ctx!.fillRect(cell.x, cell.y, cell.size, cell.size);
@@ -332,6 +338,7 @@ export function InteractiveFooter({ lang }: { lang: Lang }) {
 
     return () => {
       window.cancelAnimationFrame(rafId);
+      themes.disconnect();
       ro.disconnect();
       io.disconnect();
     };
@@ -429,14 +436,14 @@ export function InteractiveFooter({ lang }: { lang: Lang }) {
         <svg viewBox="0 0 56 30" width="56" height="30" fill="none">
           <path
             d="M17 18.5 L12.5 28.5 L18.5 28.5 L22.5 18.5 Z"
-            fill="#17191d"
+            fill="currentColor"
           />
-          <rect x="6" y="7" width="24" height="13" rx="6.5" fill="#17191d" />
-          <path d="M29 10.5 L49 12 L49 15 L29 16.5 Z" fill="#17191d" />
+          <rect x="6" y="7" width="24" height="13" rx="6.5" fill="currentColor" />
+          <path d="M29 10.5 L49 12 L49 15 L29 16.5 Z" fill="currentColor" />
           <circle cx="13" cy="13.5" r="2.6" fill="#464b52" />
           <path
             d="M50 11 L54.5 9.5 M50 13.5 L55.5 13.5 M50 16 L54.5 17.5"
-            stroke="#17191d"
+            stroke="currentColor"
             strokeWidth="1.2"
             strokeLinecap="round"
             opacity={blowing ? "0.9" : "0.45"}
