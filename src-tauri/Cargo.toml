@@ -91,6 +91,7 @@ rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 zstd = "0.13"
 toml = "0.8"
 regex = "1"
+rquickjs = "0.8"
 prost = "0.13" # Grok GetRemainingResets protobuf codec
 # Settings font picker: enumerate installed family names (DirectWrite on
 # Windows). Cross-platform, so it stays out of the windows-only block.

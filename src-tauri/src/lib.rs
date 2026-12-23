@@ -68,6 +68,7 @@ mod qoder_sessions;
 mod spend;
 mod tray_projection;
 mod usage_history;
+pub mod usage_script;
 mod usage_units;
 mod spend_history;
 mod rtk_savings;
