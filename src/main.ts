@@ -25,6 +25,7 @@ import { uiIcon, type UiIconName } from "./uiIcons";
 import { createMagpieRoutingPanel, type RoutingQuotaPresentation } from "./ui/magpieRoutingPanel";
 import { linkedRoutingAccount, type RoutingAccount } from "./magpieRouting";
 import { isNewerVersion } from "./versions";
+import { parseUpdateNotes } from "./updateNotes";
 import { fitDashboardTypography, observeDashboardTypography } from "./responsiveTypography";
 import { overviewResetAt, overviewTextReading } from "./overviewTextMetrics";
 import { placeContextSubmenu } from "./ui/contextMenuPlacement";
@@ -7316,12 +7317,14 @@ let buildText = "";
 let updateVersion: string | null = null;
 let updateNotes: string | null = null;
 let updateNotesFor: string | null = null;
+let updateNotesLoading: string | null = null;
 let aboutUpdateSync: (() => void) | null = null;
 type UpdateProgress =
   | { phase: "checking" | "verifying" | "installing" }
   | { phase: "downloading"; percent: number | null }
   | { phase: "failed"; error: string };
 let updateProgress: UpdateProgress | null = null;
+let updateDialogSync: (() => void) | null = null;
 
 function updateBusy(): boolean {
   return updateProgress !== null && updateProgress.phase !== "failed";
@@ -7365,6 +7368,7 @@ function applyUpdateProgress(progress: UpdateProgress): void {
   updateProgress = progress;
   renderUpdateProgress();
   aboutUpdateSync?.();
+  updateDialogSync?.();
   const push = document.querySelector<HTMLButtonElement>("[data-update-push]");
   if (push) push.disabled = updateBusy();
   renderBuildInfo();
@@ -7383,6 +7387,7 @@ function startUpdate(): void {
     });
 }
 let checkingUpdate = false;
+let updateCheckTask: Promise<void> | null = null;
 
 function renderBuildInfo(): void {
   const el = document.querySelector<HTMLElement>("#build-info");
@@ -7393,7 +7398,9 @@ function renderBuildInfo(): void {
       btn = document.createElement("button");
       btn.id = "update-btn";
       btn.type = "button";
-      btn.addEventListener("click", startUpdate);
+      btn.addEventListener("click", () => {
+        if (updateVersion) maybePromptUpdate(updateVersion, true);
+      });
       el.replaceChildren(btn);
     }
     btn.textContent = t("update.to", { version: updateVersion });
@@ -7404,44 +7411,56 @@ function renderBuildInfo(): void {
 }
 
 /// The updater already parses the release body; ask for it once per version
-/// so the About page can show a short summary without a second network API.
+/// so the About page and the update card can show notes without a second
+/// network API.
 async function loadAboutUpdateNotes(version: string): Promise<void> {
-  if (updateNotesFor === version) return;
-  updateNotesFor = version;
+  if (updateNotesFor === version || updateNotesLoading === version) return;
+  updateNotesLoading = version;
+  if (updateNotesFor !== version) updateNotes = null;
+  updateDialogSync?.();
+  aboutUpdateSync?.();
   try {
     const info = await invoke<{ version: string; notes: string | null } | null>(
       "check_update_details",
     );
-    if (info?.version === version) {
-      updateNotes = info.notes?.trim() || null;
-      aboutUpdateSync?.();
-    }
+    if (info?.version === version) updateNotes = info.notes?.trim() || null;
   } catch {
-    // The version line and update button are still usable without notes.
+    // The version line, download entry and dialog stay usable without notes.
+  } finally {
+    if (updateNotesLoading === version) updateNotesLoading = null;
+    updateNotesFor = version;
+    updateDialogSync?.();
+    aboutUpdateSync?.();
   }
 }
 
-async function checkForUpdate(): Promise<void> {
-  if (checkingUpdate || updateVersion) return;
-  checkingUpdate = true;
-  renderBuildInfo();
-  try {
-    // Only ever upgrade knowledge: a null result must not erase a version
-    // the background checker announced while this check was in flight.
-    const v = await invoke<string | null>("check_update");
-    if (v) {
-      updateVersion = v;
-      syncPanelNavBadge();
-      // The Total Spend header carries the push indicator — repaint so the
-      // green arrow appears the moment a version is announced.
-      requestRender();
+function checkForUpdate(): Promise<void> {
+  if (updateCheckTask) return updateCheckTask;
+  if (updateVersion) return Promise.resolve();
+  updateCheckTask = Promise.resolve().then(async () => {
+    checkingUpdate = true;
+    renderBuildInfo();
+    try {
+      // Only ever upgrade knowledge: a null result must not erase a version
+      // the background checker announced while this check was in flight.
+      const v = await invoke<string | null>("check_update");
+      if (v) {
+        updateVersion = v;
+        syncPanelNavBadge();
+        // The Total Spend header carries the push indicator — repaint so the
+        // green arrow appears the moment a version is announced.
+        requestRender();
+      }
+    } catch {
+      // Offline or GitHub unreachable — the stamp just returns; the
+      // 4-hourly background checker will try again anyway.
+    } finally {
+      checkingUpdate = false;
+      updateCheckTask = null;
+      renderBuildInfo();
     }
-  } catch {
-    // Offline or GitHub unreachable — the stamp just returns; the
-    // 4-hourly background checker will try again anyway.
-  }
-  checkingUpdate = false;
-  renderBuildInfo();
+  });
+  return updateCheckTask;
 }
 
 /// Updater failures arrive as raw reqwest strings. A transport-level
@@ -7452,6 +7471,283 @@ function updateErrorText(err: unknown): string {
   const raw = String(err);
   if (/error sending request/i.test(raw)) return t("update.networkHint", { err: raw });
   return raw;
+}
+
+// ---------------------------------------------------------------------------
+// Update card — one compact dialog opened from every update entry: the
+// footer stamp, the Total Spend arrow, the About button and a manual check.
+// It stays a thin presentation layer over check_update_details/install_update
+// so the download, verification, installer and restart logic never forks.
+// ---------------------------------------------------------------------------
+
+const UPDATE_SKIP_STORAGE = "pane.update.skippedVersion";
+const UPDATE_FEATURED_NOTES = 3;
+let updatePromptedFor: string | null = null;
+let updateDialogVersion: string | null = null;
+let updateDialogNotesHtml = "";
+let dismissUpdateDialog: (() => void) | null = null;
+
+function skippedUpdateVersion(): string {
+  try {
+    return localStorage.getItem(UPDATE_SKIP_STORAGE) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function skipUpdateVersion(version: string): void {
+  try {
+    localStorage.setItem(UPDATE_SKIP_STORAGE, version);
+  } catch {
+    // Storage unavailable: the in-memory prompt guard still covers this run.
+  }
+}
+
+function updateNoteInline(text: string): string {
+  // Release bodies occasionally link the download table or a PR; the card
+  // renders the label, not raw markdown brackets.
+  return changelogInline(text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, "$1"));
+}
+
+function updateNotesHtml(version: string): string {
+  if (updateNotesFor !== version) {
+    return `<p class="update-notes-state">${escapeHtml(t("update.notesLoading"))}</p>`;
+  }
+  const { featured, more } = parseUpdateNotes(updateNotes, UPDATE_FEATURED_NOTES);
+  if (!featured.length && !more.length) {
+    return `<p class="update-notes-state">${escapeHtml(t("update.notesEmpty"))}</p>`;
+  }
+  const list = (items: string[]) =>
+    `<ul class="update-notes-list">${items.map((item) => `<li>${updateNoteInline(item)}</li>`).join("")}</ul>`;
+  const featuredHtml = featured.length
+    ? `<div class="update-notes-featured"><div class="update-notes-label">${escapeHtml(t("update.whatsNew"))}</div>${list(featured)}</div>`
+    : "";
+  const moreHtml = more.length
+    ? `<div class="update-notes-more"><div class="update-notes-label">${escapeHtml(t("update.moreChanges"))}</div>${list(more)}</div>`
+    : "";
+  return `${featuredHtml}${moreHtml}`;
+}
+
+function syncUpdateDialog(): void {
+  const card = document.querySelector<HTMLElement>("#update-card");
+  if (!card || !updateDialogVersion) return;
+  const box = card.querySelector<HTMLElement>("#update-notes-box");
+  if (box) {
+    const html = updateNotesHtml(updateDialogVersion);
+    // Byte progress repaints often; re-writing the list would throw away the
+    // user's scroll position inside the notes box.
+    if (updateDialogNotesHtml !== html) {
+      box.innerHTML = html;
+      updateDialogNotesHtml = html;
+    }
+  }
+  const progressRow = card.querySelector<HTMLElement>(".update-progress");
+  const meter = progressRow?.querySelector<HTMLProgressElement>("progress");
+  const status = progressRow?.querySelector<HTMLElement>(".update-progress-text");
+  const install = card.querySelector<HTMLButtonElement>(".update-install");
+  const progress = updateProgress;
+  const phase = progress?.phase ?? null;
+  if (progressRow && meter && status) {
+    progressRow.hidden = phase === null;
+    if (progress) {
+      const percent = progress.phase === "downloading" ? progress.percent : null;
+      meter.hidden = progress.phase === "failed";
+      if (percent !== null) meter.value = percent;
+      else meter.removeAttribute("value");
+      meter.setAttribute("aria-label", t("update.downloading"));
+      status.textContent = progress.phase === "failed"
+        ? t("footer.updateFailed", { err: updateErrorText(progress.error) })
+        : percent !== null
+          ? t("update.downloadPercent", { percent })
+          : t(`update.${progress.phase === "checking" ? "check" : progress.phase}`);
+      progressRow.dataset.phase = progress.phase;
+    }
+  }
+  if (install) {
+    install.disabled = updateBusy();
+    install.textContent = phase === "failed" ? t("update.retry") : t("update.install");
+  }
+}
+
+function maybePromptUpdate(version: string, manual = false): void {
+  if (!version) return;
+  if (!manual && (updatePromptedFor === version || skippedUpdateVersion() === version)) return;
+  if (document.querySelector("#update-overlay")) return;
+  updatePromptedFor = version;
+  updateDialogVersion = version;
+  updateDialogNotesHtml = "";
+  const unlockScroll = lockBackgroundScroll();
+  const from = appVersion ? `v${appVersion}` : "";
+  const shell = mountDialogShell({
+    overlayId: "update-overlay",
+    overlayClass: "update-overlay",
+    onClose: () => {
+      unlockScroll();
+      updateDialogSync = null;
+      updateDialogVersion = null;
+      dismissUpdateDialog = null;
+    },
+  });
+  const overlay = shell.host;
+  overlay.innerHTML = `
+    <div id="update-card" role="dialog" aria-modal="true" aria-labelledby="update-card-title">
+      <button type="button" class="update-close" aria-label="${escapeHtml(t("update.close"))}">${uiIcon("x")}</button>
+      <div class="update-head">
+        <img class="update-app-icon" src="${paneLogo}" alt="" />
+        <div class="update-head-text">
+          <h3 id="update-card-title" class="update-title">${escapeHtml(t("update.dialogTitle"))}</h3>
+          <span class="update-versions">
+            ${from ? `<span class="update-version-old">${escapeHtml(from)}</span><span class="update-version-arrow" aria-hidden="true">→</span>` : ""}
+            <span class="update-version-new">${escapeHtml(`v${version}`)}</span>
+          </span>
+        </div>
+      </div>
+      <div class="update-body">
+        <div class="update-notes-box" id="update-notes-box" tabindex="0" aria-label="${escapeHtml(t("update.whatsNew"))}"></div>
+        <div class="update-progress" hidden>
+          <progress max="100"></progress>
+          <span class="update-progress-text" role="status"></span>
+        </div>
+        <p class="update-hint">${escapeHtml(t("update.restartNote"))}</p>
+        <div class="update-actions">
+          <button type="button" class="mini-btn update-later">${escapeHtml(t("update.later"))}</button>
+          <button type="button" class="mini-btn primary update-install">${escapeHtml(t("update.install"))}</button>
+        </div>
+        <div class="update-links">
+          <button type="button" class="update-link" data-update-skip>${escapeHtml(t("update.skipVersion"))}</button>
+          <span class="update-link-sep" aria-hidden="true">·</span>
+          <button type="button" class="update-link" data-update-url="https://gitee.com/fan-tengda/pane/releases">${escapeHtml(t("update.linkGitee"))}</button>
+          <span class="update-link-sep" aria-hidden="true">·</span>
+          <button type="button" class="update-link" data-update-url="https://pane.threetwoa.live/#download">${escapeHtml(t("update.linkBrowser"))}</button>
+          <span class="update-link-sep" aria-hidden="true">·</span>
+          <button type="button" class="update-link" data-update-url="https://github.com/Aafff623/pane/releases/tag/v${escapeHtml(version)}">${escapeHtml(t("update.releaseNotes"))}</button>
+        </div>
+      </div>
+    </div>`;
+  const close = () => shell.close();
+  dismissUpdateDialog = close;
+  updateDialogSync = syncUpdateDialog;
+  overlay.querySelector(".update-close")?.addEventListener("click", close);
+  overlay.querySelector(".update-later")?.addEventListener("click", close);
+  overlay.querySelector(".update-install")?.addEventListener("click", () => startUpdate());
+  overlay.querySelector("[data-update-skip]")?.addEventListener("click", () => {
+    skipUpdateVersion(version);
+    close();
+  });
+  overlay.querySelectorAll<HTMLButtonElement>("[data-update-url]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const url = button.dataset.updateUrl;
+      if (url) void invoke("open_link", { url }).catch(() => {});
+    });
+  });
+  syncUpdateDialog();
+  if (updateNotesFor !== version) void loadAboutUpdateNotes(version);
+  shell.focusFirst(overlay.querySelector<HTMLElement>(".update-install"));
+}
+
+// ---------------------------------------------------------------------------
+// DEV-only update card preview. Never reachable in production builds: every
+// entry point is guarded by import.meta.env.DEV (replaced with false at build
+// time). Triggers:
+//   - URL: ?update-preview=1 (default sample), long, empty
+//   - localStorage "pane.update.preview" = {"version":"0.13.9","notes":"..."}
+//   - shortcut: Ctrl+Alt+Shift+U cycles default → long → empty
+// The fixture feeds the real update state and opens the real card/sync path.
+// ---------------------------------------------------------------------------
+const UPDATE_PREVIEW_STORAGE = "pane.update.preview";
+const UPDATE_PREVIEW_ORDER = ["default", "long", "empty"] as const;
+type UpdatePreviewPreset = (typeof UPDATE_PREVIEW_ORDER)[number];
+let updatePreviewCursor = 0;
+
+function updatePreviewFixture(preset: UpdatePreviewPreset): { version: string; notes: string } {
+  const version = "0.13.9";
+  if (preset === "empty") return { version, notes: "" };
+  const bullets = [
+    "- **单卡片更新提示**：打开更新入口即可查看本次更新、下载入口和发布说明。",
+    "- **跳过此版本**：跳过之后不再自动提醒同一个版本，手动入口仍然可用。",
+    "- **更新说明离线降级**：没有附带说明时只保留版本号、下载按钮和备用链接。",
+    "- 下载进度、校验和安装状态都在卡片内实时显示。",
+    "- 更新失败时保留原始原因，可以直接重试。",
+    "- 底部链接在窄浮窗里自动换行，不再挤压按钮。",
+    "- 弹窗打开时只在说明框内部滚动，卡片不越界。",
+    "- 修复长更新说明撑开卡片导致底部按钮越界的问题。",
+    "- 修复暗色主题下图标边缘对比度不足的问题。",
+  ];
+  if (preset === "long") {
+    for (let i = 1; i <= 24; i += 1) {
+      bullets.push(`- **示例条目 ${i}**：用于检查长更新说明只在框内滚动，卡片和底部按钮不被撑出视口。`);
+    }
+  }
+  const notes = `# Pane v${version} — 更新提示预览
+
+| 系统 \\ 架构 | x86_64 |
+| --- | --- |
+| Windows | exe |
+
+## 新增
+${bullets.slice(0, 3).join("\n")}
+
+## 变更
+${bullets.slice(3).join("\n")}
+`;
+  return { version, notes };
+}
+
+function devUpdatePreviewFromQuery(search: string): { version: string; notes: string } | null {
+  if (!import.meta.env.DEV) return null;
+  const preset = new URLSearchParams(search).get("update-preview");
+  if (preset === null) return null;
+  return updatePreviewFixture(preset === "long" || preset === "empty" ? preset : "default");
+}
+
+function devUpdatePreviewFromStorage(): { version: string; notes: string } | null {
+  if (!import.meta.env.DEV) return null;
+  try {
+    const raw = localStorage.getItem(UPDATE_PREVIEW_STORAGE);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const { version, notes } = parsed as { version?: unknown; notes?: unknown };
+    if (typeof version !== "string" || !version.trim()) return null;
+    return {
+      version: version.trim().replace(/^v/i, ""),
+      notes: typeof notes === "string" ? notes : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function openDevUpdatePreview(preview: { version: string; notes: string }): void {
+  if (!import.meta.env.DEV) return;
+  dismissUpdateDialog?.();
+  updateVersion = preview.version;
+  updateNotes = preview.notes.trim() || null;
+  updateNotesFor = preview.version;
+  updateNotesLoading = null;
+  syncPanelNavBadge();
+  aboutUpdateSync?.();
+  renderBuildInfo();
+  requestRender();
+  maybePromptUpdate(preview.version, true);
+}
+
+function startDevUpdatePreview(): void {
+  if (!import.meta.env.DEV) return;
+  const bootPreview = devUpdatePreviewFromQuery(location.search) ?? devUpdatePreviewFromStorage();
+  if (bootPreview) window.setTimeout(() => openDevUpdatePreview(bootPreview), 160);
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (!event.ctrlKey || !event.altKey || !event.shiftKey || event.code !== "KeyU") return;
+      event.preventDefault();
+      event.stopPropagation();
+      const preset = UPDATE_PREVIEW_ORDER[updatePreviewCursor % UPDATE_PREVIEW_ORDER.length];
+      updatePreviewCursor += 1;
+      openDevUpdatePreview(devUpdatePreviewFromStorage() ?? updatePreviewFixture(preset));
+    },
+    true,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -20918,6 +21214,7 @@ async function panelCheckForUpdate(btn: HTMLButtonElement): Promise<void> {
       syncPanelNavBadge();
       aboutUpdateSync?.();
       renderBuildInfo();
+      maybePromptUpdate(v, true);
     } else {
       setText(t("settings.updateLatest"));
     }
@@ -22207,7 +22504,7 @@ function buildPanelShell(): void {
   };
   checkBtn.addEventListener("click", () => {
     if (updateVersion) {
-      startUpdate();
+      maybePromptUpdate(updateVersion, true);
       return;
     }
     void panelCheckForUpdate(checkBtn);
@@ -24257,6 +24554,7 @@ window.addEventListener("DOMContentLoaded", () => {
     buildText = `v${v} · build ${__BUILD_STAMP__}`;
     renderBuildInfo();
     void checkForUpdate();
+    if (import.meta.env.DEV) startDevUpdatePreview();
   });
   document.querySelector("#refresh")!.addEventListener("click", () => void refresh(true, false, true));
 
@@ -24440,7 +24738,7 @@ async function openSettingsPanel(): Promise<void> {
     }
     const pushBtn = (e.target as Element).closest<HTMLElement>("[data-update-push]");
     if (pushBtn) {
-      if (updateVersion) startUpdate();
+      if (updateVersion) maybePromptUpdate(updateVersion, true);
       return;
     }
   });
@@ -25236,16 +25534,25 @@ async function openSettingsPanel(): Promise<void> {
     applyCodeFont();
     syncAppearanceSettingsControls();
   });
-  void listen("popover-hidden", () => magpieRoutingPanel.visibility(true));
+  void listen("popover-hidden", () => {
+    magpieRoutingPanel.visibility(true);
+    dismissUpdateDialog?.();
+  });
   const popoverShown = listen("popover-shown", () => {
     magpieRoutingPanel.visibility(false);
-    void checkForUpdate();
+    void checkForUpdate().then(() => {
+      // Silent checks only light up the indicator; the prompt appears once
+      // per version per run when the user actually opens the popover, and
+      // never for a version they chose to skip.
+      if (!IS_PANEL_FORM && updateVersion) maybePromptUpdate(updateVersion);
+    });
     // Land back on the surface the popover was dismissed on: copying an API
     // key in another window and coming back should not cost the user their
     // place. Stale dialogs still go — only the view is remembered.
     restorePopoverView();
     dismissConfirm?.();
     dismissProviderHelp?.();
+    dismissUpdateDialog?.();
     dismissWhatsNew?.(pendingFontGuide !== "skip");
     userSelectedAccountFor.clear();
     // Release notes + configuration notice present on the first open after

@@ -38,7 +38,9 @@ happens when the network path fails. Release *content* rules live in
    Settings button, and from the 4-hourly background loop
    (`spawn_update_checker`, emits `update-available`). When a version is
    available, the footer, Total Spend header, and About page offer an update
-   action. An unsuccessful background check leaves the current build stamp.
+   action that opens the compact update card (release notes via
+   `check_update_details`); a skipped version stays quiet until a newer one
+   arrives. An unsuccessful background check leaves the current build stamp.
 2. **Install** — `install_update` re-runs the check first (the promised
    version may have been yanked; `None` becomes an explicit error so the
    button never sticks). The update action starts the download immediately.

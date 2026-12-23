@@ -7837,6 +7837,304 @@ body.party .trail-tick.active {
 }
 
 /* ---------------------------------------------------------------------------
+   Update card — compact single-card prompt for a new version. One border,
+   a recessed notes box that scrolls inside itself, left-secondary /
+   right-primary actions, and a quiet link row. No gradients or glass.
+--------------------------------------------------------------------------- */
+#update-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 12px;
+  background: rgb(0 0 0 / 0.45);
+  animation: confirm-fade 0.16s ease;
+}
+#update-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 500px);
+  max-height: 100%;
+  box-sizing: border-box;
+  padding: 16px 18px 14px;
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow: 0 24px 60px var(--floating-shadow);
+  animation: confirm-pop 0.18s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+.update-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.update-close:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.update-close:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.update-close svg {
+  display: block;
+  width: 13px;
+  height: 13px;
+}
+.update-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding-right: 26px;
+}
+.update-app-icon {
+  flex: none;
+  display: block;
+  width: 42px;
+  height: 42px;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.update-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.update-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+.update-versions {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  max-width: 100%;
+  padding: 1px 9px;
+  border: 1px solid var(--row-line);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--secondary-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.update-version-arrow {
+  color: var(--muted-foreground);
+}
+.update-version-new {
+  color: var(--link-text);
+  font-weight: 600;
+}
+.update-body {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  min-height: 0;
+  margin-top: 13px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.update-notes-box {
+  flex: none;
+  box-sizing: border-box;
+  max-height: clamp(
+    calc(110px / var(--ui-scale, 1)),
+    calc(38vh / var(--ui-scale, 1)),
+    calc(280px / var(--ui-scale, 1))
+  );
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px;
+  border: 1px solid var(--row-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--foreground) 6%, var(--card));
+  color: var(--secondary-foreground);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.update-notes-box:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.update-notes-box::-webkit-scrollbar,
+.update-body::-webkit-scrollbar {
+  width: 5px;
+}
+.update-notes-box::-webkit-scrollbar-thumb,
+.update-body::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+.update-notes-box::-webkit-scrollbar-track,
+.update-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+.update-notes-label {
+  margin: 0 0 5px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--foreground);
+}
+.update-notes-more {
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px solid var(--row-line);
+}
+.update-notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.update-notes-list li {
+  position: relative;
+  padding-left: 13px;
+  overflow-wrap: anywhere;
+}
+.update-notes-list li::before {
+  content: "";
+  position: absolute;
+  top: 0.68em;
+  left: 1px;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--muted-foreground);
+}
+.update-notes-list strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.update-notes-list code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  font-family: var(--mono-font, ui-monospace, Consolas, monospace);
+  font-size: 11.5px;
+}
+.update-notes-state {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.update-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.update-progress[hidden] {
+  display: none;
+}
+.update-progress progress {
+  flex: 1 1 90px;
+  min-width: 0;
+  height: 8px;
+  accent-color: var(--primary);
+}
+.update-progress-text {
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.update-progress[data-phase="failed"] .update-progress-text {
+  color: var(--destructive);
+}
+.update-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+.update-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.update-actions .mini-btn {
+  min-height: 34px;
+  height: auto;
+  padding: 6px 12px;
+  justify-content: center;
+  border-radius: var(--radius-btn);
+  font-size: 12.5px;
+  line-height: 1.25;
+  white-space: normal;
+}
+.update-later {
+  flex: 0 0 auto;
+  min-width: 72px;
+}
+.update-install {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.update-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 2px;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.update-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--muted-foreground);
+  text-align: left;
+  cursor: pointer;
+}
+.update-link:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.update-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.update-link-sep {
+  margin: 0 5px;
+  color: var(--border);
+  user-select: none;
+}
+
+/* ---------------------------------------------------------------------------
    Reduced effects ("Liquid glass effects" off): flat, opaque surfaces and no
    displacement/blur filters. !important beats the inline backdrop-filter
    applyLens() sets, so toggling needs no JS style cleanup. The win is real
@@ -8787,7 +9085,9 @@ body.no-glass .cust-dock {
 @media (prefers-reduced-motion: reduce) {
   #confirm-overlay,
   #import-overlay,
+  #update-overlay,
   #confirm-box,
+  #update-card,
   .import-box {
     animation: none;
   }
