@@ -17,7 +17,7 @@ import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding }
 import { providerVisual } from "./providerVisuals";
 import { lockBackgroundScroll, mountDialogShell, type DialogShell } from "./ui/dialogShell";
 import { placeFixedTip, setupHelpTips, setupTooltips } from "./ui/tooltips";
-import { isModelDialQuotaMetric, modelDialOptions, modelDialReferenceFresh, modelDialRemaining, modelDialWindowId, quotaRange, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
+import { isModelDialQuotaMetric, modelDialAutoPlan, modelDialOptions, modelDialReferenceFresh, modelDialRemaining, modelDialWindowId, quotaRange, supportsModelDial, WORKSPACE_SPENDING_LIMIT, type ModelDialQuotaReference, type QuotaAmount } from "./modeldialQuota";
 import { modelDialDiagnostics, mountModelDialStats } from "./settings/modeldial";
 import { mountLanShare, refreshLanShare } from "./settings/lanShare";
 import { oneNewApiCards, type OneNewApiKeyDto, type OneNewApiSiteDto } from "./oneNewApiCards";
@@ -135,7 +135,6 @@ import {
   type SettingsSearchEntry,
 } from "./settings/search";
 import { mountSettingsControls } from "./settings/controls";
-import { estimateStepfunCredits } from "./stepfunEstimate";
 import {
   aggregateModelDayTokens,
   aggregateModelTotals,
@@ -1580,7 +1579,6 @@ type TrendSource = {
   /// A local-only estimate, never a vendor reading. The row carries the
   /// "estimated" badge and the help popover explains the assumptions.
   estimated?: boolean;
-  estimateCredits?: number;
 };
 
 /// Credit counts are small whole numbers (38 of 2000), so no k/M suffix.
@@ -1619,12 +1617,16 @@ function trendSourceFor(id: string): TrendSource | undefined {
   if (local) return { id, trend: metricCost ? local.trend_cost : local.trend, fmt: metricCost ? fmtMoney : fmtTokens };
   const meter = primaryMeterTrend(id, lastMeterTrend);
   if (meter) {
-    return {
-      ...meter,
-      credits: meter.unit === "credits",
-      unit: meter.unit,
-      fmt: value => formatUsageQuantity(value, meter.unit),
-    };
+    // ModelDial families publish token estimates instead of credit meters;
+    // never surface a points/credits trend where a token reference exists.
+    if (!(supportsModelDial(providerFamily(id)) && meter.unit === "credits")) {
+      return {
+        ...meter,
+        credits: meter.unit === "credits",
+        unit: meter.unit,
+        fmt: value => formatUsageQuantity(value, meter.unit),
+      };
+    }
   }
   const credits = lastCreditTrend[id];
   if (credits?.some((v) => v != null && v > 0)) {
@@ -1634,16 +1636,12 @@ function trendSourceFor(id: string): TrendSource | undefined {
 }
 
 /// A fallback-mode card has no vendor quota; its trend comes from local
-/// token facts. StepFun additionally gets an estimated Credits figure from
-/// the official rates; the badge says "estimated" so it can never be read as
-/// a vendor balance.
+/// measured quantities only. It never fabricates a credit/point estimate —
+/// the badge says "estimated" so local-only coverage is never read as a
+/// vendor reading.
 function limitedTrendSource(shown: Snapshot): TrendSource | undefined {
   const base = trendSourceFor(shown.id);
-  if (!base) return undefined;
-  if (providerFamily(shown.id) !== "stepfun-plan") return { ...base, estimated: true };
-  const spend = localSpendFor(shown.id);
-  const estimate = spend ? estimateStepfunCredits(spend.last30.models) : null;
-  return { ...base, estimated: true, estimateCredits: estimate?.credits ?? 0 };
+  return base ? { ...base, estimated: true } : undefined;
 }
 
 function formatUsageQuantity(value: number, unit: UsageUnit): string {
@@ -2786,10 +2784,14 @@ function windowTokenEstimate(
   const family = providerId ? providerFamily(providerId) : "";
   const windowId = modelDialWindowId(m.label, m.period_ms);
   const bindings = providerId ? providerLayout(providerId).modelDialReferences : undefined;
-  const selected = windowId && bindings && bindings.reportedPlan === (plan ?? null) ? bindings.windows?.[windowId] : undefined;
+  let selected = windowId && bindings && bindings.reportedPlan === (plan ?? null) ? bindings.windows?.[windowId] : undefined;
+  const freshReference = modelDialQuota && modelDialReferenceFresh(modelDialQuota) ? modelDialQuota : null;
+  if (!selected && freshReference && providerId && supportsModelDial(family) && isModelDialQuotaMetric(family, m)) {
+    selected = modelDialAutoPlan(freshReference, family, m.period_ms, plan);
+  }
   const reference = providerId && supportsModelDial(family) && isModelDialQuotaMetric(family, m)
-    && modelDialQuota && modelDialReferenceFresh(modelDialQuota)
-    ? modelDialRemaining(modelDialQuota, family, m.period_ms, m.used_percent, selected)
+    && freshReference
+    ? modelDialRemaining(freshReference, family, m.period_ms, m.used_percent, selected)
     : null;
   if (reference) {
     const amount = reference.standard !== undefined
@@ -3097,9 +3099,11 @@ function renderTrend(source: TrendSource): string {
   // available, tokens from the measured local ledger. WorkBuddy can have
   // both; a card with neither keeps the chart-only row.
   const snapshot = trendSnapshotFor(source.id);
-  const snapshotCredit = snapshot?.metrics.find(
-    (m) => m.usage?.unit === "credits" && (m.usage.used ?? 0) > 0,
-  )?.usage?.used;
+  const snapshotCredit = supportsModelDial(providerFamily(source.id))
+    ? undefined
+    : snapshot?.metrics.find(
+        (m) => m.usage?.unit === "credits" && (m.usage.used ?? 0) > 0,
+      )?.usage?.used;
   const creditUsed =
     snapshotCredit ??
     (source.unit === "credits"
@@ -3110,9 +3114,6 @@ function renderTrend(source: TrendSource): string {
     ? localSpend.trend.reduce<number>((sum, v) => sum + (v ?? 0), 0)
     : 0;
   const spendBits: string[] = [];
-  if (source.estimated && (source.estimateCredits ?? 0) > 0) {
-    spendBits.push(t("card.estimatedCredits", { n: fmtTokens(source.estimateCredits!) }));
-  }
   if (source.unit === "percent") {
     spendBits.push(t("card.quotaPeak", { n: formatUsageQuantity(
       Math.max(...source.trend.map((value) => value ?? 0)),

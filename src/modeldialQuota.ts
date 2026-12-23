@@ -63,6 +63,7 @@ export function modelDialQuotaOutcome(
 const catalogPrefixes = new Map([
   ["claude", "Claude · "], ["antigravity", "Antigravity · "], ["zai", "GLM · "],
   ["kimi", "Kimi CN · "], ["minimax", "MiniMax · "], ["mimo", "MiMo · "],
+  ["stepfun-plan", "StepFun · "], ["opendesign", "OpenDesign · "],
 ]);
 
 export function supportsModelDial(family: string): boolean {
@@ -92,6 +93,23 @@ export function modelDialOptions(reference: ModelDialQuotaReference, family: str
 export function modelDialWindowId(label: string, period: number | null): string | null {
   const window = referenceWindow(period);
   return window ? `${window}|${label}` : null;
+}
+
+/// Resolve a third-party plan only when the vendor-reported plan name matches
+/// exactly one ModelDial option for this window (e.g. OpenDesign's single Go
+/// tier). Ambiguous or unknown plans still require an explicit binding.
+export function modelDialAutoPlan(
+  reference: ModelDialQuotaReference,
+  family: string,
+  period: number | null,
+  plan: string | null | undefined,
+): string | undefined {
+  const wanted = plan?.trim().toLowerCase();
+  if (!wanted) return undefined;
+  const matches = modelDialOptions(reference, family, period).filter((option) =>
+    option.split(" · ").some((part) => part.trim().toLowerCase() === wanted),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function isModelDialQuotaMetric(

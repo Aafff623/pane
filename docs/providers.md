@@ -33,10 +33,18 @@ Ground rules that apply to every provider:
   endpoint and written back to the CLI's credential file, keeping the CLI
   signed in — identical to what the CLI does itself.
 - ModelDial and similar catalogs are third-party references, not vendor
-  quota APIs. Pane shows them only when explicitly bound to one account
-  window, labels them with their publication date/sample count, and falls
-  back to unknown or a labelled local projection when the source is stale,
-  changed or unreadable.
+  quota APIs. Pane shows them when explicitly bound to one account window,
+  or when the vendor-reported plan name matches exactly one ModelDial
+  option for that window (OpenDesign Go); ambiguous or unknown plans still
+  need an explicit binding. Every reference carries its publication
+  date/sample count and falls back to unknown when stale or unreadable.
+- **OpenDesign · Go** exists only on ModelDial's plan-level budget list:
+  5,871,850,000 tokens/month (median of two published samples). ModelDial
+  derives that monthly figure as four weekly periods, so Pane stores the
+  weekly window as monthly/4 (1,467,962,500) and scales the `7 天额度`
+  remaining percentage; there is no five-hour reference, and OpenDesign's
+  credit meter is never rendered as a trend/estimate while that token
+  reference is available.
 
 ---
 
@@ -530,14 +538,13 @@ The probe is advisory. A missing hint is `unknown`, never a failure. See
   stores the key instead and marks the snapshot `limited:
   "api_key_estimate"`.
   - No balance or progress/quota row is drawn.
-  - Pane monitors local token usage only and shows the usage trend.
-  - A Credits figure is estimated from the official StepFun CNY prices
-    (1M Credits = ¥1; Step 5 Preview 7/0.7/20, Step 3.7 Flash
-    1.35/0.27/8.1, Step 3.5 Flash 0.7/0.14/2.1 per 1M input/cache/output
-    tokens). Because local rows lack the input/output/cache split, the
-    estimate assumes 70% input / 30% output and charges input at the
-    cache-miss rate; cache hits and Step 5 peak hours (2×) are not
-    itemised. The row is always badged **estimated**.
+  - Pane monitors local token usage only and shows the usage trend,
+    badged **estimated** because it covers local logs, not the whole
+    account. It never converts that usage into a Credits/points estimate.
+  - Full mode's monthly Credit window can bind a **ModelDial** StepFun
+    reference (`StepFun · Plus/Pro/Max`, monthly token pool) to show an
+    estimated remaining token figure; without a fresh ModelDial reference
+    or explicit binding no token estimate is shown.
   - A question-mark next to the plan explains why the balance is missing
     and that web login is required for exact quota/reset.
   - The two channels coexist in one credential file. Saving an API key

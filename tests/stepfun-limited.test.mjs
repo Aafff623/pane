@@ -22,7 +22,7 @@ test('the StepFun account form offers web login and API key with an explicit war
   assert.match(styles, /\.cred-mode-btn\.on\s*\{/);
 });
 
-test('a limited snapshot draws only the trend, its estimate, and the help button', () => {
+test('a limited snapshot draws only the token trend and the help button', () => {
   assert.ok(source.includes('if (shown.limited)'), 'limited cards take a dedicated branch');
   assert.ok(source.includes('limitedTrendSource(shown)'));
   assert.ok(source.includes('data-help-title="${escapeHtml(t("card.limitedHelpTitle"))}"'));
@@ -32,4 +32,20 @@ test('a limited snapshot draws only the trend, its estimate, and the help button
   assert.ok(source.includes('source.estimated ?'), 'the trend row carries the estimated badge');
   assert.match(styles, /\.limited-help\s*\{/);
   assert.match(styles, /\.trend-estimated\s*\{/);
+});
+
+test('limited cards never show a credit or point estimate in the quota trend', () => {
+  const main = source;
+  assert.doesNotMatch(main, /estimateStepfunCredits|stepfunEstimate/);
+  assert.doesNotMatch(main, /estimateCredits/);
+  assert.equal(/card\.estimatedCredits/.test(main), false);
+  const i18n = readFileSync(new URL('../src/i18n.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(i18n, /"card\.estimatedCredits"/);
+});
+
+test('the limited-mode help text no longer promises an estimated Credits figure', () => {
+  const i18n = readFileSync(new URL('../src/i18n.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(i18n, /estimates Credits/);
+  assert.doesNotMatch(i18n, /估算 Credits/);
+  assert.doesNotMatch(i18n, /оценивает кредиты/);
 });

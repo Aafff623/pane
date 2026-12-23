@@ -622,6 +622,23 @@
       },
       "monthly": null
     },
+    "OpenDesign · Go": {
+      "five_hour": null,
+      "weekly": {
+        "low": 1467962500.0,
+        "high": 1467962500.0,
+        "standard": 1467962500.0,
+        "high_known": false,
+        "samples": 2
+      },
+      "monthly": {
+        "low": 5871850000.0,
+        "high": 5871850000.0,
+        "standard": 5871850000.0,
+        "high_known": false,
+        "samples": 2
+      }
+    },
     "Plus": {
       "five_hour": {
         "low": 7115135.834411384,
@@ -671,6 +688,39 @@
         "samples": 1
       },
       "monthly": null
+    },
+    "StepFun · Max": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 20964360587.002094,
+        "high": 20964360587.002094,
+        "standard": 20964360587.002094,
+        "high_known": false,
+        "samples": 1
+      }
+    },
+    "StepFun · Plus": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 1677148846.9601676,
+        "high": 1677148846.9601676,
+        "standard": 1677148846.9601676,
+        "high_known": false,
+        "samples": 1
+      }
+    },
+    "StepFun · Pro": {
+      "five_hour": null,
+      "weekly": null,
+      "monthly": {
+        "low": 8385744234.800839,
+        "high": 8385744234.800839,
+        "standard": 8385744234.800839,
+        "high_known": false,
+        "samples": 1
+      }
     }
   }
 }
