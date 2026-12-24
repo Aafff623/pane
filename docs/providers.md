@@ -291,9 +291,13 @@ The probe is advisory. A missing hint is `unknown`, never a failure. See
 
 ## Antigravity
 
-- **Reads:** the running IDE's local language server (loopback; CSRF token
-  from process flags or `~/.gemini/antigravity/daemon/hub_<port>.json`), or the
-  `gemini:antigravity-unified` token (legacy: `gemini:antigravity`) in Windows Credential Manager.
+- **Reads:** the running IDE's local language server, or the Antigravity
+  CLI (`agy acp`) daemon that Orca launches under
+  `<config>/orca/agy-sessions/<slot>/daemon/cli_<port>.json` (loopback;
+  CSRF token from process flags or `daemon/hub_<port>.json` /
+  `daemon/cli_<port>.json`, matched by process id — both underscore and
+  hyphenated CLI flags are recognized), or the `gemini:antigravity-unified`
+  token (legacy: `gemini:antigravity`) in Windows Credential Manager.
 - **Calls:** the local language-server RPC when the IDE runs; otherwise
   Google's Cloud Code quota API (`cloudcode-pa.googleapis.com`) with
   Google's own token refresh.

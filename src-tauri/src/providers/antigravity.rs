@@ -128,6 +128,43 @@ fn flag_value(tokens: &[&str], flag: &str) -> Option<String> {
     None
 }
 
+fn flag_value_any(tokens: &[&str], flags: &[&str]) -> Option<String> {
+    flags.iter().find_map(|flag| flag_value(tokens, flag))
+}
+
+/// Antigravity's desktop language server uses underscored flags, while the
+/// `agy acp` CLI (and the sessions Orca launches) uses hyphenated ones and
+/// `--app-data-dir ...\orca\agy-sessions\<id>` — which never names
+/// "antigravity", so the old app-data check rejected it.
+fn is_antigravity_process(tokens: &[&str], executable: Option<&std::path::Path>) -> bool {
+    let ide_name = flag_value_any(
+        tokens,
+        &["--ide_name", "--ide-name", "--override_ide_name", "--override-ide-name"],
+    )
+    .unwrap_or_default()
+    .to_lowercase();
+    if ide_name == "antigravity" || ide_name == "antigravity-ide" {
+        return true;
+    }
+    let app_data = flag_value_any(tokens, &["--app_data_dir", "--app-data-dir"])
+        .unwrap_or_default()
+        .to_lowercase();
+    if app_data.contains("antigravity") || app_data.contains("agy-sessions") {
+        return true;
+    }
+    let exe_is_agy = executable
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| {
+            let n = n.to_lowercase();
+            n == "agy" || n == "agy.exe"
+        });
+    exe_is_agy
+        || tokens
+            .iter()
+            .any(|t| *t == "--gemini-dir" || t.starts_with("--gemini-dir="))
+}
+
 fn hub_discovery_dirs() -> Vec<std::path::PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = dirs::home_dir() {
@@ -241,21 +278,17 @@ fn discover_language_servers() -> Vec<LanguageServer> {
 
         // Only Antigravity's own language server — Windsurf ships the same
         // binary with a different --ide_name.
-        let ide_name = flag_value(&tokens, "--ide_name")
-            .or_else(|| flag_value(&tokens, "--override_ide_name"))
-            .unwrap_or_default()
-            .to_lowercase();
-        let app_data = flag_value(&tokens, "--app_data_dir").unwrap_or_default().to_lowercase();
-        let is_antigravity = ide_name == "antigravity"
-            || ide_name == "antigravity-ide"
-            || app_data.contains("antigravity");
-        if !is_antigravity {
+        if !is_antigravity_process(&tokens, p.executable.as_deref()) {
             continue;
         }
 
-        let mut csrf_token = flag_value(&tokens, "--csrf_token").unwrap_or_default();
-        let extension_port = flag_value(&tokens, "--extension_server_port")
-            .and_then(|v| v.parse::<u16>().ok());
+        let mut csrf_token = flag_value_any(&tokens, &["--csrf_token", "--csrf-token"])
+            .unwrap_or_default();
+        let extension_port = flag_value_any(
+            &tokens,
+            &["--extension_server_port", "--extension-server-port"],
+        )
+        .and_then(|v| v.parse::<u16>().ok());
 
         let mut ports = ports_by_pid.get(&p.pid).cloned().unwrap_or_default();
         if csrf_token.is_empty() {
@@ -955,6 +988,98 @@ mod tests {
         })
         .expect("token");
         assert_eq!(token.access_token, "test-access-new");
+    }
+
+    #[test]
+    fn orca_agy_acp_cli_is_recognized_as_antigravity() {
+        let cmdline = r#"C:\Users\Lenovo\AppData\Local\agy\bin\agy.exe acp --dangerously-skip-permissions --add-dir C:\Users\Lenovo\AppData\Roaming\orca\chat-scratch\a9fc --gemini-dir C:\Users\Lenovo\.gemini --app-data-dir ..\AppData\Roaming\orca\agy-sessions\a9fc23fcc573c04dca23ccb258088a1d"#;
+        let tokens: Vec<&str> = cmdline.split_whitespace().collect();
+        assert!(is_antigravity_process(
+            &tokens,
+            Some(std::path::Path::new(r"C:\Users\Lenovo\AppData\Local\agy\bin\agy.exe"))
+        ));
+        // Even without the executable path (e.g. platforms that omit it).
+        assert!(is_antigravity_process(&tokens, None));
+    }
+
+    #[test]
+    fn hyphenated_orca_app_data_flag_alone_is_recognized() {
+        let tokens = vec!["agy", "--app-data-dir", r"..\AppData\Roaming\orca\agy-sessions\abc"];
+        assert!(is_antigravity_process(&tokens, None));
+    }
+
+    #[test]
+    fn desktop_language_server_underscore_flags_are_recognized() {
+        let tokens = vec![
+            "language_server.exe",
+            "--ide_name",
+            "antigravity",
+            "--app_data_dir",
+            "C:\\Users\\x\\.gemini\\antigravity",
+        ];
+        assert!(is_antigravity_process(&tokens, None));
+    }
+
+    #[test]
+    fn windsurf_language_server_is_rejected() {
+        let tokens = vec![
+            "language_server.exe",
+            "--ide_name",
+            "windsurf",
+            "--app_data_dir",
+            "C:\\Users\\x\\.codeium\\windsurf",
+        ];
+        assert!(!is_antigravity_process(
+            &tokens,
+            Some(std::path::Path::new("C:\\Program Files\\Windsurf\\language_server.exe"))
+        ));
+    }
+
+    #[test]
+    fn quota_buckets_fixture_maps_five_hour_and_weekly_windows() {
+        let doc = json!({
+            "groups": [
+                {
+                    "displayName": "Gemini Models",
+                    "buckets": [
+                        {
+                            "bucketId": "gemini-weekly",
+                            "window": "weekly",
+                            "remainingFraction": 0.099252366,
+                            "resetTime": "2026-12-29T05:48:09Z"
+                        },
+                        {
+                            "bucketId": "gemini-5h",
+                            "window": "5h",
+                            "remainingFraction": 0.8028857,
+                            "resetTime": "2026-12-24T05:01:31Z"
+                        }
+                    ]
+                },
+                {
+                    "displayName": "Claude and GPT models",
+                    "buckets": [
+                        { "bucketId": "3p-5h", "window": "5h", "remainingFraction": 1 },
+                        { "bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 1 }
+                    ]
+                }
+            ]
+        });
+        let metrics = parse_quota_buckets(&doc);
+        let labels: Vec<&str> = metrics.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels, vec!["Session", "Weekly", "Claude", "Claude Weekly"]);
+        let used = |label: &str| {
+            metrics
+                .iter()
+                .find(|m| m.label == label)
+                .and_then(|m| m.used_percent)
+                .expect("used percent")
+        };
+        assert!((used("Session") - 19.71143).abs() < 0.01);
+        assert!((used("Weekly") - 90.0747634).abs() < 0.01);
+        assert_eq!(metrics[0].period_ms, Some(FIVE_HOURS_MS));
+        assert_eq!(metrics[1].period_ms, Some(ONE_WEEK_MS));
+        assert!(metrics[0].resets_at.is_some());
     }
 
     #[test]

@@ -359,13 +359,13 @@
     "adapterRef": "src-tauri/src/providers/antigravity.rs",
     "adapterNeedle": "snapshot",
     "testRef": "src-tauri/src/providers/antigravity.rs",
-    "contractHash": "0b19c708d694fff4",
+    "contractHash": "d788f5633b241cfe",
     "sourceRef": "docs/provider-truth-audit-2026-12-05.md",
     "apiRef": "docs/provider-api-verification.md",
     "estimatePolicy": "third_party_manual_binding",
     "modelDialSourceUrl": "https://modeldial.com/subscriptions",
-    "updatedAt": "2026-12-22",
-    "notes": "本地语言服务（hub_*.json + Orca/CLI cli_*.json 按 PID 匹配）+ Cloud Code OAuth（gemini:antigravity-unified / gemini:antigravity）；精确识别 UNSUPPORTED_CLIENT 与 403 SUBSCRIPTION_REQUIRED；消费扫描覆盖 ~/.gemini/antigravity*、Orca agy-sessions、~/.gemini/sessions 与 T3 Code，并纳入 -wal 缓存新鲜度。"
+    "updatedAt": "2026-12-24",
+    "notes": "本地语言服务（hub_*.json + Orca/CLI cli_*.json 按 PID 匹配；识别 agy acp 连字符参数与 Orca agy-sessions 的 --app-data-dir）+ Cloud Code OAuth（gemini:antigravity-unified / gemini:antigravity）；精确识别 UNSUPPORTED_CLIENT 与 403 SUBSCRIPTION_REQUIRED；消费扫描覆盖 ~/.gemini/antigravity*、Orca agy-sessions、~/.gemini/sessions 与 T3 Code，并纳入 -wal 缓存新鲜度。"
   },
   {
     "family": "deepseek",
