@@ -1,8 +1,8 @@
 {
-  "version": "0.14.1",
+  "version": "0.14.2",
   "files": {
     "index.html": "cb8af5af3495d11af1906079db0391a683eb8a6839699bb7e610b13d5e3e0955",
-    "package.json": "1bb01dd54365393526046d44d8e306c7ae0817604914243fd274b24a5a349509",
+    "package.json": "8ee5955d8abf8957461cc1eb3e048fdf1197ed0846c510ed958ba7bfb492c9c0",
     "pnpm-lock.yaml": "ef76ede7d7aa3c92fe3f3568f9151ddcebeaf584caf9dfdbced540adf4564fce",
     "src/accountDiscovery.ts": "ed66526effbab5337e1087af1db0caeedcc3f8018f6f6468224c7511ee0e4c34",
     "src/appearancePreferences.ts": "916eb71484cf5b61bc19e446f4cc98710605c2143c09e87b2f88a10b997e6d6c",
@@ -191,7 +191,7 @@
     "src/keyAvailability.ts": "075240b3eed6b1e5a6ad04dff0122c7426a8c78117ee3bde5c912a9b67d6e48f",
     "src/liquidGlass.ts": "4ef28b1933a47f7d1941c8792fb72e83305dcfdd2db8cdcfcd55da4c413a8869",
     "src/magpieRouting.ts": "9ce396ab6d602fbb263b63905549c5b7060cd97af76ed5f95040ab34f651818f",
-    "src/main.ts": "674c40f1c8f13f3d287b550bc7e1bc0b98084c3eedb5d24c1167a7a70ac2f540",
+    "src/main.ts": "c93c68858c80adbba7348ccd4dc39dd729d7b8c1fefa8100c470d8895b75adcf",
     "src/modelCatalog.ts": "a0704f592e7ee00386b0af1ba5e006a1aa441fee6f904606d9b6e62f734731f6",
     "src/modeldialQuota.ts": "2119caf74504977b586e649340c56f0cb421d5c39475b92a0d6e258ec434076a",
     "src/onboardingState.ts": "fefb3586d3a51da530ae097f6ceec6719d6ee7efc24ba8697775ce2a5828302b",

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.14.2 — 2026-12-24
+
+Antigravity 本地额度 / Codex 凭据再同步扩展 / 子账号归档
+
+### 新增
+
+- **Codex 凭据再同步覆盖 Orca 托管账号**：再同步的只读来源加入 Orca 托管账号目录 `%APPDATA%\orca\codex-accounts\<accountId>\home\auth.json`（带 `.orca-managed-home` 标记）；仍按账号 id 优先、邮箱兜底匹配，只采用严格更新的令牌，不写回其他工具的文件，也不记录令牌。
+
+### 修复
+
+- **Antigravity 显示「暂不支持读取」**：Pane 原先只识别 `language_server` 的 `--app_data_dir`（下划线）参数，漏掉 Orca 启动的 `agy.exe acp --app-data-dir`（连字符）本地进程，只能退回 Cloud Code 接口并被 403 拒绝；现在识别连字符参数，并按 PID 匹配 `hub_*.json` / `cli_*.json` 调用本地 `RetrieveUserQuotaSummary`，实测可读出 Pro 套餐的 5h 与周额度。
+- **Claude 子账号右键菜单没有归档/移除**：Claude 子账号来自外部配置目录与 Claude Desktop token cache 自动发现，不在 Pane 的账号缓存中，菜单解析不到归档目标所以整个归档项不显示；现在从选中快照合成子账号条目，后端补上 Claude 账号的归档/恢复能力：归档后停止轮询、本机凭据与历史保留、可在设置 → 密钥与额度中恢复，并补齐前后端测试。
+
 ## 0.14.1 — 2026-12-23
 
 Codex 凭据再同步 / OAuth 刷新恢复 / CI 修复
