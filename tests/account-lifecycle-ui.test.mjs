@@ -739,3 +739,66 @@ test('deleting a One/New API key removes its live card immediately', () => {
   assert.deepEqual(accountsCache.get('onenewapi').map((row) => row.id), ['onenewapi@api1']);
   assert.equal(context.userSelectedAccountFor.has('onenewapi'), false);
 });
+
+test('Claude pill right-click resolves an archive target even without a Pane account store', () => {
+  const context = load(
+    ['discoveredAccountEntry', 'managedAccountForCard', 'cardMenuShownAccount', 'archiveTargetFor', 'canArchiveAccount'],
+    {
+      providerDefinition: family => providerCatalog.find(p => p.familyId === family),
+      isWebSessionFamily: family => providerCatalog.find(p => p.familyId === family)?.webSession === true,
+    },
+  );
+  const snapshot = { id: 'claude@aaw09671', name: 'Claude — aaw09671@example.test' };
+  const pill = context.cardMenuShownAccount('claude', 'claude@aaw09671', 'claude', [], snapshot);
+  assert.equal(pill?.id, 'claude@aaw09671');
+  assert.equal(pill?.label, 'Claude — aaw09671@example.test');
+  assert.equal(context.archiveTargetFor(pill)?.id, 'claude@aaw09671');
+
+  const barePill = context.cardMenuShownAccount('claude', 'claude', 'claude', [], { id: 'claude', name: 'Claude' });
+  assert.equal(context.archiveTargetFor(barePill)?.id, 'claude');
+
+  // Parent-card right-click keeps the old behaviour: no archive item when the
+  // family has nothing in accountsCache.
+  const parent = context.cardMenuShownAccount('claude', undefined, 'claude', [], { id: 'claude', name: 'Claude' });
+  assert.equal(context.archiveTargetFor(parent), undefined);
+
+  // Other families only get archive through their Pane account store.
+  const foreign = context.cardMenuShownAccount('deepseek', 'deepseek@x', 'deepseek', [], { id: 'deepseek@x', name: 'x' });
+  assert.equal(foreign, undefined);
+
+  // The bare Codex CLI login stays non-archivable.
+  const codex = context.cardMenuShownAccount('codex', 'codex', 'codex', [{ id: 'codex', label: 'CLI' }], { id: 'codex', name: 'Codex' });
+  assert.equal(context.archiveTargetFor(codex), undefined);
+});
+
+test('card menu wires the archive item and click handler to the resolved sub-account', () => {
+  const text = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+  assert.ok(text.includes('const archiveAccountId = archiveTargetFor(shownAccount)?.id;'));
+  assert.ok(text.includes('${archiveAccountId ? menuButton("archive-account", t("card.menu.archiveAccount"), "archive") : ""}'));
+  assert.match(text, /else if \(action === "archive-account" && archiveAccountId\) \{\s*void archiveAccountById\(family, archiveAccountId, archiveAccountLabel\)/);
+  assert.ok(text.includes('t("card.menu.archiveAccount")'));
+});
+
+test('archiving a Claude sub-account confirms, calls account_archive, and clears the card', async () => {
+  const calls = [];
+  let confirm = false;
+  const context = load(['archiveAccountById'], {
+    accountsCache: new Map([['claude', [{ id: 'claude@aaw09671', label: 'Claude — aaw' }]]]),
+    t: key => key,
+    appConfirm: async (opts) => { calls.push({ confirm: opts.message }); return confirm; },
+    invoke: async (command, args) => { calls.push({ command, ...args }); },
+    forgetAccountFromBoard: (family, cardId) => calls.push({ forget: `${family}|${cardId}` }),
+    afterCredentialMutation: async (family) => calls.push({ after: family }),
+    renderSettingsProviderKeys: () => calls.push({ render: true }),
+  });
+  assert.equal(await context.archiveAccountById('claude', 'claude@aaw09671', 'Claude — aaw'), false);
+  assert.equal(calls.filter(call => call.command).length, 0, 'cancel must not archive');
+  calls.length = 0;
+  confirm = true;
+  assert.equal(await context.archiveAccountById('claude', 'claude@aaw09671', 'Claude — aaw'), true);
+  const invokeCall = calls.find(call => call.command === 'account_archive');
+  assert.equal(invokeCall?.provider, 'claude');
+  assert.equal(invokeCall?.cardId, 'claude@aaw09671');
+  assert.ok(calls.some(call => call.forget === 'claude|claude@aaw09671'));
+  assert.ok(calls.some(call => call.after === 'claude'));
+});

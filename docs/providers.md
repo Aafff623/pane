@@ -106,7 +106,14 @@ The probe is advisory. A missing hint is `unknown`, never a failure. See
   its account is skipped; the same account in two places stays one card).
   Extra cards are named from the account's organization or email; the
   default login keeps the plain `claude` id. Each account's spend comes
-  from its own dir's logs.
+  from its own dir's logs. **Archiving:** a `claude` / `claude@<hash8>`
+  card can be archived from its sub-account pill menu; Pane stores an
+  archive tombstone (`archived_external_accounts.json`) that stops the
+  card from being polled while leaving the Claude Code config dir and
+  Claude Desktop token cache untouched. Restore from Settings → Keys &
+  quota drops the tombstone and the next refresh picks the login up
+  again; history stays under the same stable card id. Pane never
+  deletes those external credentials.
 - **Calls:** `api.anthropic.com/api/oauth/usage` (usage windows);
   `platform.claude.com/v1/oauth/token` (refresh, written back; Desktop
   refreshes with the client id from its cache key and re-encrypts the

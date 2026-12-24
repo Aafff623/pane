@@ -9197,6 +9197,30 @@ function managedAccountForCard(family: string, cardId: string, accounts: Account
   return accounts.find((entry, index) => entry.id === cardId || (cardId === family && index === 0 && (providerDefinition(family)?.supportsApiKey || isWebSessionFamily(family))));
 }
 
+/// Claude's extra/default accounts are discovered from Claude Code config
+/// dirs and the Claude Desktop token cache — Pane has no credential store for
+/// them, so their pill ids are not in accountsCache. Synthesize the menu entry
+/// from the selected snapshot's name so right-click can archive that exact
+/// card id (the backend keeps the credential files and stores a tombstone).
+function discoveredAccountEntry(family: string, cardId: string, label: string | undefined): AccountEntry | undefined {
+  if (family !== "claude") return undefined;
+  if (cardId !== "claude" && !cardId.startsWith("claude@")) return undefined;
+  return { id: cardId, label: label?.trim() || "Claude", maskedKey: "" };
+}
+
+function cardMenuShownAccount(
+  family: string,
+  contextAccount: string | undefined,
+  shownId: string,
+  familyAccounts: AccountEntry[],
+  shownSnapshot: Snapshot | undefined,
+): AccountEntry | undefined {
+  return contextAccount
+    ? familyAccounts.find((entry) => entry.id === contextAccount)
+      ?? discoveredAccountEntry(family, contextAccount, shownSnapshot?.name)
+    : managedAccountForCard(family, shownId, familyAccounts);
+}
+
 /// The bare `codex` row is the official CLI's own local login; the backend
 /// refuses to archive it (`account_archive` in lib.rs).
 function canArchiveAccount(cardId: string | undefined): cardId is string {
@@ -9303,11 +9327,13 @@ function openGroupMenu(
   const noteId = isOverview ? family : cardId;
   const name = notedName(noteId, providerDisplayName(family));
   const familyAccounts = accountsCache.get(family) ?? [];
-  const shownAccount = contextAccount
-    ? familyAccounts.find((entry) => entry.id === contextAccount)
-    : managedAccountForCard(family, shownId, familyAccounts);
+  const shownAccount = cardMenuShownAccount(family, contextAccount, shownId, familyAccounts, shownSnapshot);
   const archiveAccountId = archiveTargetFor(shownAccount)?.id;
-  const archiveAccountLabel = archiveAccountId ? labelForAccount(archiveAccountId, familyAccounts, name) : "";
+  const archiveAccountLabel = archiveAccountId
+    ? (familyAccounts.some((entry) => entry.id === archiveAccountId)
+        ? labelForAccount(archiveAccountId, familyAccounts, name)
+        : (shownAccount?.label?.trim() || labelForAccount(archiveAccountId, familyAccounts, name)))
+    : "";
   const serviceDisabled = isCardDisabled(family);
   const menuButton = (action: string, title: string, icon: UiIconName, submenu = false, danger = false) =>
     `<button type="button" class="group-menu-item${danger ? " danger" : ""}" role="menuitem" data-card-menu-action="${action}"${
@@ -18690,7 +18716,7 @@ async function refreshSettingsProviderKey(family: string): Promise<void> {
   } catch {
     // A failed probe must not blank a row into a wrong "not set" state.
   }
-  if (supportsExtraAccounts(family)) await loadFamilyAccounts(family);
+  if (supportsExtraAccounts(family) || family === "claude") await loadFamilyAccounts(family);
 }
 
 const SPEND_SOURCE_STATE_ORDER = [
@@ -19050,7 +19076,7 @@ async function loadSettingsProviderKeys(): Promise<void> {
     // the cache keeps whatever the last successful read produced.
   }
   await Promise.all(
-    families.filter((family) => supportsExtraAccounts(family)).map((family) => loadFamilyAccounts(family)),
+    families.filter((family) => supportsExtraAccounts(family) || family === "claude").map((family) => loadFamilyAccounts(family)),
   );
   renderSettingsProviderKeys();
 }
@@ -19288,6 +19314,10 @@ function settingsKeyRow(family: string): HTMLElement {
   head.append(icon, name, state, actions);
   item.append(head);
   if (detail) item.append(detail);
+  // Claude has no Pane-owned account store, but archived Claude tombstones
+  // still need the restore entry in Settings → Keys & quota.
+  const archived = archivedAccountsCache.get(family) ?? [];
+  if (archived.length) item.append(settingsArchivedAccounts(family, archived));
 
   // "?" first: it sits left of the row's own buttons (查看 / 添加 …) and is
   // the only control a non-key family has.
@@ -19424,8 +19454,6 @@ function settingsKeyRow(family: string): HTMLElement {
       item.append(list);
     }
     if (skeyAddingAccount.has(family)) item.append(settingsAccountEditor(family));
-    const archived = archivedAccountsCache.get(family) ?? [];
-    if (archived.length) item.append(settingsArchivedAccounts(family, archived));
   }
   return item;
 }
@@ -19495,7 +19523,11 @@ function settingsArchivedAccounts(family: string, archived: ArchivedAccountRow[]
     remove.type = "button"; remove.className = "mini-btn danger";
     remove.textContent = t("customize.acctDelConfirm");
     remove.addEventListener("click", () => void doArchivedDelete(family, account.card_id));
-    actions.append(restore, remove);
+    // Claude credentials belong to Claude Code / Claude Desktop, not Pane:
+    // there is nothing Pane may delete, and dropping the tombstone alone
+    // would resurrect the card. Restore is the only action there.
+    actions.append(restore);
+    if (family !== "claude") actions.append(remove);
     row.append(name, status, actions);
     list.append(row);
   }

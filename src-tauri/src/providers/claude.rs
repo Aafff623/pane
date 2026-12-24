@@ -111,8 +111,9 @@ fn identity_from(doc: &Value) -> Option<(String, Option<String>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::identity_from;
+    use super::*;
     use serde_json::json;
+    use std::collections::HashSet;
 
     #[test]
     fn claude_identity_extraction_is_validation() {
@@ -127,6 +128,108 @@ mod tests {
         // account never becomes one).
         assert_eq!(identity_from(&json!({"oauthAccount": {}})), None);
         assert_eq!(identity_from(&json!({})), None);
+    }
+
+    fn extra_fixture(id: &str) -> ClaudeAccount {
+        ClaudeAccount {
+            id: id.into(),
+            name: "Claude — aaw09671@example.test".into(),
+            dir: PathBuf::from("C:/synthetic/claude-a"),
+            uuid: "11111111-aaaa".into(),
+        }
+    }
+
+    fn desktop_fixture(id: &str) -> ClaudeDesktopAccount {
+        ClaudeDesktopAccount {
+            id: id.into(),
+            name: "Claude Desktop @22222222".into(),
+            dir: PathBuf::from("C:/synthetic/claude-desktop"),
+            account_uuid: "22222222-bbbb".into(),
+        }
+    }
+
+    #[test]
+    fn archive_payload_matches_the_discovered_account_kind() {
+        let extra = [extra_fixture("claude@11111111")];
+        let desktop = [desktop_fixture("claude@22222222")];
+
+        let (label, payload) =
+            archive_payload_from(ID, true, "Claude — default@example.test".into(), &extra, &desktop)
+                .expect("default");
+        assert_eq!(label, "Claude — default@example.test");
+        assert_eq!(payload["kind"], "default");
+        assert_eq!(payload["id"], ID);
+
+        let (label, payload) =
+            archive_payload_from("claude@11111111", true, "Claude".into(), &extra, &desktop)
+                .expect("config dir");
+        assert_eq!(label, "Claude — aaw09671@example.test");
+        assert_eq!(payload["kind"], "config_dir");
+        assert_eq!(payload["uuid"], "11111111-aaaa");
+
+        let (_, payload) =
+            archive_payload_from("claude@22222222", true, "Claude".into(), &extra, &desktop)
+                .expect("desktop");
+        assert_eq!(payload["kind"], "desktop");
+        assert_eq!(payload["uuid"], "22222222-bbbb");
+
+        // No credential behind the id → refuse, never tombstone a phantom card.
+        assert!(archive_payload_from(ID, false, "Claude".into(), &extra, &desktop).is_none());
+        assert!(archive_payload_from("claude@missing", true, "Claude".into(), &extra, &desktop).is_none());
+    }
+
+    #[test]
+    fn listed_accounts_hide_only_archived_claude_cards() {
+        let extra = [extra_fixture("claude@11111111")];
+        let desktop = [desktop_fixture("claude@22222222")];
+        let archived: HashSet<String> = ["claude@11111111".to_string()].into_iter().collect();
+        let rows = listed_accounts_from(true, "Claude", &extra, &desktop, &archived);
+        assert_eq!(
+            rows,
+            vec![
+                (ID.to_string(), "Claude".to_string()),
+                ("claude@22222222".to_string(), "Claude Desktop @22222222".to_string()),
+            ]
+        );
+        let all_archived: HashSet<String> = [
+            ID.to_string(),
+            "claude@11111111".to_string(),
+            "claude@22222222".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        assert!(listed_accounts_from(true, "Claude", &extra, &desktop, &all_archived).is_empty());
+    }
+
+    #[test]
+    fn claude_archive_tombstone_roundtrips_without_touching_credentials() {
+        let base = std::env::temp_dir().join(format!(
+            "pane-claude-archive-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let id = "claude@11111111";
+        let (label, payload) =
+            archive_payload_from(id, false, "Claude".into(), &[extra_fixture(id)], &[]).unwrap();
+        crate::accounts::archive_external_to(
+            &base,
+            crate::accounts::ArchivedExternalAccount {
+                provider: ID.into(),
+                card_id: id.into(),
+                label,
+                archived_at: 1,
+                payload,
+            },
+        )
+        .unwrap();
+        assert!(archived_ids_from(&base).contains(id));
+        restore_account_from(&base, id).unwrap();
+        assert!(!archived_ids_from(&base).contains(id));
+        assert!(restore_account_from(&base, id).is_err(), "restoring twice must fail honestly");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
@@ -558,6 +661,152 @@ fn desktop_has_sign_in() -> bool {
 /// not be served the previous account's cached card.
 pub fn default_identity() -> Option<String> {
     dir_identity(&default_dir()).map(|(uuid, _)| uuid)
+}
+
+fn default_account_label_at(dir: &Path) -> String {
+    dir_identity(dir)
+        .and_then(|(_, label)| label)
+        .map(|label| format!("Claude — {label}"))
+        .unwrap_or_else(|| NAME.to_string())
+}
+
+fn default_account_present_at(dir: &Path) -> bool {
+    dir.join(".credentials.json").exists()
+}
+
+/// Claude cards are backed by external Claude Code config dirs and Claude
+/// Desktop's token cache — Pane never owns those credentials. Archiving hides
+/// the card (stopping polling) through a tombstone in the shared external
+/// archive store; the credential files stay untouched, so restore only has to
+/// drop the tombstone.
+pub fn archived_ids_from(base: &Path) -> std::collections::HashSet<String> {
+    crate::accounts::load_archived_external_from(base)
+        .into_iter()
+        .filter(|row| row.provider == ID)
+        .map(|row| row.card_id)
+        .collect()
+}
+
+pub fn archived_ids() -> std::collections::HashSet<String> {
+    archived_ids_from(&super::config_dir())
+}
+
+pub fn is_archived(id: &str) -> bool {
+    archived_ids().contains(id)
+}
+
+fn archive_payload_from(
+    id: &str,
+    default_present: bool,
+    default_label: String,
+    extra: &[ClaudeAccount],
+    desktop: &[ClaudeDesktopAccount],
+) -> Option<(String, Value)> {
+    if id == ID {
+        return default_present.then(|| {
+            (
+                default_label.clone(),
+                json!({ "kind": "default", "id": ID, "label": default_label }),
+            )
+        });
+    }
+    if let Some(acct) = extra.iter().find(|acct| acct.id == id) {
+        return Some((
+            acct.name.clone(),
+            json!({
+                "kind": "config_dir",
+                "id": id,
+                "label": acct.name,
+                "dir": acct.dir.to_string_lossy(),
+                "uuid": acct.uuid,
+            }),
+        ));
+    }
+    if let Some(acct) = desktop.iter().find(|acct| acct.id == id) {
+        return Some((
+            acct.name.clone(),
+            json!({
+                "kind": "desktop",
+                "id": id,
+                "label": acct.name,
+                "dir": acct.dir.to_string_lossy(),
+                "uuid": acct.account_uuid,
+            }),
+        ));
+    }
+    None
+}
+
+pub fn archive_account_from(base: &Path, id: &str) -> Result<(), String> {
+    let dir = default_dir();
+    let extra = discover_extra_accounts();
+    let desktop = discover_desktop_accounts();
+    let (label, payload) = archive_payload_from(
+        id,
+        default_account_present_at(&dir),
+        default_account_label_at(&dir),
+        &extra,
+        &desktop,
+    )
+    .ok_or_else(|| format!("no claude account {id}"))?;
+    crate::accounts::archive_external_with(
+        base,
+        crate::accounts::ArchivedExternalAccount {
+            provider: ID.into(),
+            card_id: id.into(),
+            label,
+            archived_at: chrono::Utc::now().timestamp_millis(),
+            payload,
+        },
+        || Ok(()),
+    )
+}
+
+pub fn restore_account_from(base: &Path, id: &str) -> Result<(), String> {
+    let exists = crate::accounts::load_archived_external_from(base)
+        .iter()
+        .any(|row| row.provider == ID && row.card_id == id);
+    if !exists {
+        return Err(format!("no archived claude account {id}"));
+    }
+    crate::accounts::remove_archived_external_from(base, id)
+}
+
+fn listed_accounts_from(
+    default_present: bool,
+    default_label: &str,
+    extra: &[ClaudeAccount],
+    desktop: &[ClaudeDesktopAccount],
+    archived: &std::collections::HashSet<String>,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if default_present && !archived.contains(ID) {
+        out.push((ID.to_string(), default_label.to_string()));
+    }
+    for acct in extra {
+        if !archived.contains(&acct.id) {
+            out.push((acct.id.clone(), acct.name.clone()));
+        }
+    }
+    for acct in desktop {
+        if !archived.contains(&acct.id) {
+            out.push((acct.id.clone(), acct.name.clone()));
+        }
+    }
+    out
+}
+
+/// Active (non-archived) Claude cards as `(card_id, label)` for Settings →
+/// Keys & quota. Never returns token material.
+pub fn active_cards() -> Vec<(String, String)> {
+    let dir = default_dir();
+    listed_accounts_from(
+        default_account_present_at(&dir),
+        &default_account_label_at(&dir),
+        &discover_extra_accounts(),
+        &discover_desktop_accounts(),
+        &archived_ids(),
+    )
 }
 
 /// Pure local probe for the Customize gear panel (existence only, no

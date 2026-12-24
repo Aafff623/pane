@@ -2336,6 +2336,9 @@ async fn fetch_provider_snapshot_unchecked(provider_id: String, allow_disabled: 
     {
         return Err(format!("{family} is disabled"));
     }
+    if family == "claude" && providers::claude::is_archived(&provider_id) {
+        return Err(format!("claude account {provider_id} is archived"));
+    }
 
     // The bare card is accounts[0] whenever this family has pasted accounts.
     if provider_id == family && provider_catalog::provider_definition(&family)
@@ -2598,6 +2601,7 @@ async fn run_usage_fetch_inner_mode(
             definition.family_id.into(), definition.display_name.into(), future,
         )) as BoxedSnap)
     }).collect();
+    let archived_claude = providers::claude::archived_ids();
     // Skip the leftover Moonshot fetch only when the last Kimi card
     // actually painted — a credentials file alone is not enough (expired
     // login / network blip would otherwise hide the wallet with nothing
@@ -2639,6 +2643,7 @@ async fn run_usage_fetch_inner_mode(
                 || !providers::kimi::has_credentials()
                 || disabled.iter().any(|d| d == "kimi")
                 || !kimi_card_live)
+                && !(*id == "claude" && archived_claude.contains("claude"))
                 && !multi_account_families.contains(*id)
         })
         .map(|(id, fut)| (id.to_string(), fut))
@@ -2647,6 +2652,9 @@ async fn run_usage_fetch_inner_mode(
     // dir renders its own card under a claude@<hash8> id, running the same
     // provider flow scoped to its dir. The default login keeps the bare id.
     for acct in providers::claude::discover_extra_accounts() {
+        if archived_claude.contains(&acct.id) {
+            continue;
+        }
         let (id, name, dir) = (acct.id, acct.name, acct.dir);
         futs.push((
             id.clone(),
@@ -2658,6 +2666,9 @@ async fn run_usage_fetch_inner_mode(
         ));
     }
     for acct in providers::claude::discover_desktop_accounts() {
+        if archived_claude.contains(&acct.id) {
+            continue;
+        }
         let (id, name, dir, uuid) = (acct.id, acct.name, acct.dir, acct.account_uuid);
         futs.push((
             id.clone(),
@@ -3994,6 +4005,21 @@ fn account_delete(
     let _account_mutation = account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
     if family_of(&card_id) != provider { return Err("account does not belong to this provider".into()); }
     let base = crate::providers::config_dir();
+    if provider == "claude" {
+        // Archived Claude entries are tombstones over credentials Pane does
+        // not own (Claude Code config dirs / Claude Desktop cache). Deleting
+        // the tombstone forgets the archive; the local login stays untouched.
+        accounts::remove_archived_external_from(&base, &card_id)?;
+        let _ = forget_provider_snapshot(&card_id);
+        if card_id == "claude" {
+            let _ = forget_provider_snapshot(&provider);
+        }
+        if !keep_usage {
+            usage_history::remove_card_history(&card_id);
+        }
+        let _ = forget_account_layout(&card_id);
+        return Ok(None);
+    }
     if provider == "antigravity" {
         let mut slots = antigravity_accounts::load_slots();
         let index = slots
@@ -4107,6 +4133,27 @@ fn account_archive(provider: String, index: Option<usize>, card_id: Option<Strin
         if id == "codex" { return Err("默认 CLI 账号由本地环境管理，无法归档".into()); } // provider-specific: the bare Codex row is the external CLI account
         let removed = account_lifecycle::archive_from(&base, &provider, &id)?;
         finish_account_removal(&provider, &id, removed, true);
+        return Ok(());
+    }
+    if provider == "claude" {
+        // Claude cards come from external Claude Code config dirs / Claude
+        // Desktop's token cache, not a Pane-owned credential store. The
+        // tombstone hides the card and stops polling; the credential stays in
+        // place so restore only drops the tombstone.
+        let id = match card_id {
+            Some(id) => id,
+            None => {
+                let index = account_action_index(&provider, index, None)?;
+                let rows = account_list_unlocked(provider.clone())?;
+                rows.get(index).and_then(|row| row["id"].as_str()).ok_or("account no longer exists")?.to_string()
+            }
+        };
+        providers::claude::archive_account_from(&base, &id)?;
+        let _ = forget_provider_snapshot(&id);
+        if id == "claude" {
+            let _ = forget_provider_snapshot(&provider);
+        }
+        let _ = forget_account_layout(&id);
         return Ok(());
     }
     let index = account_action_index(&provider, index, card_id.as_deref())?;
@@ -4283,6 +4330,14 @@ fn account_restore(provider: String, card_id: String) -> Result<(), String> {
                 .is_some_and(|row| login_accounts::card_id_for_account(&provider, row) == card_id) {
                 usage_history::migrate_card_id(&card_id, &provider);
             }
+        }
+        return Ok(());
+    }
+    if provider == "claude" {
+        providers::claude::restore_account_from(&base, &card_id)?;
+        let _ = forget_provider_snapshot(&card_id);
+        if card_id == "claude" {
+            let _ = forget_provider_snapshot(&provider);
         }
         return Ok(());
     }
@@ -4548,6 +4603,23 @@ fn account_list_unlocked(provider: String) -> Result<Vec<Value>, String> {
                     "id": antigravity_accounts::card_id_for_slot(slot),
                     "label": slot.label,
                     "maskedKey": secret_identity::mask_login_token(&slot.refresh_token),
+                    "baseUrl": null,
+                })
+            })
+            .collect());
+    }
+    if provider == "claude" {
+        // Claude accounts are discovered from Claude Code config dirs and the
+        // Claude Desktop token cache, not a Pane-owned store. Expose the live
+        // ones so Settings → Keys & quota can list archived tombstones and
+        // restore them.
+        return Ok(providers::claude::active_cards()
+            .into_iter()
+            .map(|(id, label)| {
+                json!({
+                    "id": id,
+                    "label": label,
+                    "maskedKey": "local sign-in",
                     "baseUrl": null,
                 })
             })
