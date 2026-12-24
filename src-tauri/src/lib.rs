@@ -2340,6 +2340,9 @@ async fn fetch_provider_snapshot_unchecked(provider_id: String, allow_disabled: 
     if family == "claude" && providers::claude::is_archived(&provider_id) {
         return Err(format!("claude account {provider_id} is archived"));
     }
+    if accounts::archived_external_card_ids(&providers::config_dir()).contains(&provider_id) {
+        return Err(format!("account {provider_id} is archived"));
+    }
 
     // The bare card is accounts[0] whenever this family has pasted accounts.
     if provider_id == family && provider_catalog::provider_definition(&family)
@@ -2964,6 +2967,8 @@ async fn run_usage_fetch_inner_mode(
     let onenewapi_active_before = commands::active_mutations();
     if !disabled.iter().any(|d| d == "onenewapi") {
         if let Ok(cards) = providers::onenewapi::prepare_key_cards().await {
+            let archived_cards = accounts::archived_external_card_ids(&providers::config_dir());
+            let cards: Vec<_> = cards.into_iter().filter(|card| !archived_cards.contains(&card.id)).collect();
             expected_onenewapi_generations =
                 commands::snapshot_generations(cards.iter().map(|card| card.id.clone()));
             let onenewapi_generation_after = commands::mutation_generation();
@@ -4285,6 +4290,7 @@ fn account_archive(provider: String, index: Option<usize>, card_id: Option<Strin
             }
         };
         if id == "codex" { return Err("默认 CLI 账号由本地环境管理，无法归档".into()); } // provider-specific: the bare Codex row is the external CLI account
+        let id = account_lifecycle::resolve_card_id(&base, &provider, &id)?;
         let removed = account_lifecycle::archive_from(&base, &provider, &id)?;
         finish_account_removal(&provider, &id, removed, true);
         return Ok(());
@@ -4356,6 +4362,32 @@ fn account_archive(provider: String, index: Option<usize>, card_id: Option<Strin
     }
     let mut entries = accounts::load_accounts(&provider);
     if index >= entries.len() {
+        // Custom account stores keep their credentials outside accounts.json
+        // (One/New API sites/keys). A tombstone hides the card and stops
+        // polling while the store stays untouched, the same external-archive
+        // mechanism discovered accounts use.
+        let target_id = match card_id.as_deref() {
+            Some(id) => Some(id.to_string()),
+            None => account_list_unlocked(provider.clone()).ok()
+                .and_then(|rows| rows.get(index).and_then(|row| row["id"].as_str().map(str::to_string))),
+        };
+        if let Some(id) = target_id {
+            let label = account_list_unlocked(provider.clone()).ok()
+                .and_then(|rows| rows.into_iter().find(|row| row["id"].as_str() == Some(id.as_str())))
+                .and_then(|row| row["label"].as_str().map(str::to_string));
+            if let Some(label) = label {
+                accounts::archive_external_with(&base, accounts::ArchivedExternalAccount {
+                    provider: provider.clone(),
+                    card_id: id.clone(),
+                    label,
+                    payload: Value::Null,
+                    archived_at: chrono::Utc::now().timestamp_millis(),
+                }, || Ok(()))?;
+                let _ = forget_provider_snapshot(&id);
+                let _ = forget_account_layout(&id);
+                return Ok(());
+            }
+        }
         return Err(format!("no account #{index} for {provider}"));
     }
     let entry = entries.remove(index);
@@ -4543,6 +4575,16 @@ fn account_restore(provider: String, card_id: String) -> Result<(), String> {
         return Err(format!("unknown multi-account provider: {provider}"));
     }
     let base = crate::providers::config_dir();
+    if accounts::load_archived_external_from(&base)
+        .iter()
+        .any(|a| a.provider == provider && a.card_id == card_id && a.payload.is_null())
+    {
+        // Tombstone-only archive: the credential stayed in its custom store,
+        // so restore only drops the tombstone and the next refresh lists it.
+        accounts::remove_archived_external_from(&base, &card_id)?;
+        let _ = forget_provider_snapshot(&card_id);
+        return Ok(());
+    }
     let archived = accounts::load_archived_from(&base)
         .into_iter()
         .find(|a| a.provider == provider && a.card_id == card_id)
@@ -4713,7 +4755,9 @@ fn account_list_unlocked(provider: String) -> Result<Vec<Value>, String> {
         // token. Ids mirror onenewapi::key_cards_at exactly, and store
         // order is the merged card's tab order.
         let sites = providers::onenewapi::list_sites().unwrap_or_default();
-        return Ok(sites
+        return Ok(accounts::filter_archived_external_rows(
+            &providers::config_dir(),
+            sites
             .iter()
             .flat_map(|site| {
                 let live_keys: Vec<_> = site.keys.iter().filter(|k| k.has_api_key).collect();
@@ -4745,7 +4789,8 @@ fn account_list_unlocked(provider: String) -> Result<Vec<Value>, String> {
                 }
                 Vec::new()
             })
-            .collect());
+            .collect(),
+        ));
     }
     if provider == "antigravity" {
         // Antigravity has no API-key accounts file; its "accounts" are the

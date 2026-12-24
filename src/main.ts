@@ -38,6 +38,7 @@ import { placeContextSubmenu } from "./ui/contextMenuPlacement";
 import { enabledOverviewQuotaPools, hiddenOverviewPoolsAfterChange, overviewQuotaPools } from "./overviewQuotaPools";
 import type { OverviewQuotaPool } from "./overviewQuotaPools";
 import { foldSpendLegend, groupSpendModels, type ModelSpend, type SpendModelChannel, type SpendWindow } from "./spendModels";
+import { archiveBlockReason, cardMenuArchiveTarget, menuAccountContext } from "./accountMenu";
 import { buildUsageReport, type UsageReportInput } from "./usageReport";
 import { renderShareCardHtml, SHARE_THEMES, type ShareTheme } from "./shareCardThemes";
 import { ensurePixelFontLoaded, pixelFontFaceCss, renderSnapshot } from "./shareSnapshot";
@@ -9268,38 +9269,10 @@ function managedAccountForCard(family: string, cardId: string, accounts: Account
   return accounts.find((entry, index) => entry.id === cardId || (cardId === family && index === 0 && (providerDefinition(family)?.supportsApiKey || isWebSessionFamily(family))));
 }
 
-/// Claude's extra/default accounts are discovered from Claude Code config
-/// dirs and the Claude Desktop token cache — Pane has no credential store for
-/// them, so their pill ids are not in accountsCache. Synthesize the menu entry
-/// from the selected snapshot's name so right-click can archive that exact
-/// card id (the backend keeps the credential files and stores a tombstone).
-function discoveredAccountEntry(family: string, cardId: string, label: string | undefined): AccountEntry | undefined {
-  if (family !== "claude") return undefined; // provider-specific: Claude accounts are discovered from local CLI/Desktop credential files, not Pane's account store
-  if (cardId !== "claude" && !cardId.startsWith("claude@")) return undefined; // provider-specific: Claude card ids are bare default or claude@hash8 discovery lanes
-  return { id: cardId, label: label?.trim() || "Claude", maskedKey: "" };
-}
-
-function cardMenuShownAccount(
-  family: string,
-  contextAccount: string | undefined,
-  shownId: string,
-  familyAccounts: AccountEntry[],
-  shownSnapshot: Snapshot | undefined,
-): AccountEntry | undefined {
-  return contextAccount
-    ? familyAccounts.find((entry) => entry.id === contextAccount)
-      ?? discoveredAccountEntry(family, contextAccount, shownSnapshot?.name)
-    : managedAccountForCard(family, shownId, familyAccounts);
-}
-
-/// The bare `codex` row is the official CLI's own local login; the backend
-/// refuses to archive it (`account_archive` in lib.rs).
+/// True when the backend can archive this card id. The block reasons live in
+/// accountMenu.ts (bare Codex CLI login, custom-store families, local logins).
 function canArchiveAccount(cardId: string | undefined): cardId is string {
-  return !!cardId && cardId !== "codex"; // provider-specific: bare codex is the official CLI login; backend account_archive refuses it
-}
-
-function archiveTargetFor(shownAccount: AccountEntry | undefined): AccountEntry | undefined {
-  return shownAccount && canArchiveAccount(shownAccount.id) ? shownAccount : undefined;
+  return !!cardId && archiveBlockReason(providerFamily(cardId), cardId) === undefined;
 }
 
 function refreshCardQuota(id: string, btn?: HTMLElement): void {
@@ -9388,8 +9361,7 @@ function openGroupMenu(
   const assigned = cardGroupId(cardId);
   const current = groups.some((group) => group.id === assigned) ? assigned : "";
   const accountAnchor = contextPoint?.target?.closest<HTMLElement>("[data-card-account], [data-card-pin]");
-  const contextAccount = accountAnchor?.dataset.cardAccount?.split("|")[1]
-    ?? accountAnchor?.dataset.cardPin?.split("|")[1];
+  const contextAccount = menuAccountContext(family, contextPoint?.target);
   const shownId = contextAccount ?? anchor.closest<HTMLElement>("[data-shown-account]")?.dataset.shownAccount ?? cardId;
   const shownSnapshot = lastSnapshots.find((snapshot) => snapshot.id === shownId);
   const hasSavedReference = Object.keys(providerLayout(shownId).modelDialReferences?.windows ?? {}).length > 0;
@@ -9398,12 +9370,12 @@ function openGroupMenu(
   const noteId = isOverview ? family : cardId;
   const name = notedName(noteId, providerDisplayName(family));
   const familyAccounts = accountsCache.get(family) ?? [];
-  const shownAccount = cardMenuShownAccount(family, contextAccount, shownId, familyAccounts, shownSnapshot);
-  const archiveAccountId = archiveTargetFor(shownAccount)?.id;
+  const archiveTarget = cardMenuArchiveTarget(family, contextAccount, shownId, familyAccounts, shownSnapshot);
+  const archiveAccountId = archiveTarget?.id;
   const archiveAccountLabel = archiveAccountId
     ? (familyAccounts.some((entry) => entry.id === archiveAccountId)
         ? labelForAccount(archiveAccountId, familyAccounts, name)
-        : (shownAccount?.label?.trim() || labelForAccount(archiveAccountId, familyAccounts, name)))
+        : (archiveTarget?.label || labelForAccount(archiveAccountId, familyAccounts, name)))
     : "";
   const serviceDisabled = isCardDisabled(family);
   const menuButton = (action: string, title: string, icon: UiIconName, submenu = false, danger = false) =>
