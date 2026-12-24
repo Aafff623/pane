@@ -104,3 +104,32 @@ export function groupSpendModels(
   }
   return [...groups.values()];
 }
+
+/** Top-level legend items shown before the "show all" fold (2 columns × 2 rows). */
+export const SPEND_LEGEND_FOLD_LIMIT = 4;
+
+export interface FoldedSpendLegend<T> {
+  visible: T[];
+  total: number;
+  hidden: number;
+  expanded: boolean;
+  foldable: boolean;
+}
+
+/** Fold a legend list to its first four top-level entries. Channel rows live
+ * inside their parent model entry, so they follow it automatically and never
+ * count toward the threshold. */
+export function foldSpendLegend<T>(entries: readonly T[], expanded: boolean): FoldedSpendLegend<T> {
+  const total = entries.length;
+  const foldable = total > SPEND_LEGEND_FOLD_LIMIT;
+  if (!foldable || expanded) {
+    return { visible: [...entries], total, hidden: 0, expanded: foldable && expanded, foldable };
+  }
+  return {
+    visible: entries.slice(0, SPEND_LEGEND_FOLD_LIMIT),
+    total,
+    hidden: total - SPEND_LEGEND_FOLD_LIMIT,
+    expanded: false,
+    foldable: true,
+  };
+}
