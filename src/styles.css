@@ -16038,3 +16038,84 @@ details[open]:not(.kv-vault-options, .skey-archives) > summary::before {
 .sw-activity { background: #0ea5e9; }
 .sw-minimax { background: #ff5a1f; }
 .sw-editorial { background: #d7263d; }
+
+/* ---------------------------------------------------- discovery prompt */
+/* One aggregate "services ready to add" card pinned to the top-right of the
+   main floating panel. It never renders in Customize or the settings form. */
+#discovery-prompt {
+  position: fixed;
+  top: 10px;
+  right: 14px;
+  z-index: 64;
+  max-width: min(380px, calc(100vw - 60px));
+  pointer-events: auto;
+}
+body.panel-form #discovery-prompt,
+body.drawer-open #discovery-prompt {
+  display: none;
+}
+.discovery-prompt {
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 10px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);
+  backdrop-filter: blur(18px) saturate(1.35);
+  -webkit-backdrop-filter: blur(18px) saturate(1.35);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.discovery-prompt-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.discovery-prompt-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--primary);
+  flex: 0 0 auto;
+}
+.discovery-prompt-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 190px;
+  overflow: auto;
+}
+.discovery-prompt-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+.discovery-prompt-name {
+  font-weight: 500;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+.discovery-prompt-detail {
+  color: var(--muted-foreground);
+  flex: 1 1 110px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.discovery-prompt-enable {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+.discovery-prompt-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.discovery-prompt-dismiss {
+  color: var(--muted-foreground);
+}

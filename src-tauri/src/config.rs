@@ -377,6 +377,11 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     // summon lands back on it instead of the card list.
     obj.entry("lastView")
         .or_insert(json!({ "kind": "main", "id": null }));
+    // Discovery prompts for whitelisted services detected locally but not yet
+    // enabled. Rust-owned (commands in lib.rs); seeded so the key survives
+    // config rewrites and the Settings/card flows can clear it.
+    obj.entry("discoveryPrompts")
+        .or_insert(json!({ "prompted": [], "dismissed": [], "closed": [], "active": [] }));
     cfg
 }
 
@@ -481,6 +486,8 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     "popoverLock",
     "popoverPos",
     "lastView",
+    // Rust-owned discovery prompt state (prompted/dismissed/closed/active).
+    "discoveryPrompts",
 ];
 
 static CONFIG_WRITE: Mutex<()> = Mutex::new(());

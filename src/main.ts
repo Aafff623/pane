@@ -12,6 +12,11 @@ import {
   supportsExtraAccounts,
 } from "./providerCatalog";
 import { PEAK_RULES, isProviderInPeak, type PeakRule } from "./peakHours";
+import {
+  discoveryCandidateDetail,
+  visibleDiscoveryCandidates,
+  type DiscoveryCandidate,
+} from "./discoveryPrompts";
 import { DISPLAY_CURRENCIES, normalizeDisplayCurrency, resolveEffectiveRate, type ExchangeRatesSnapshot } from "./exchangeRates";
 import { onboardingFor, onboardingMethods, type AccountAction, type Onboarding } from "./providerOnboarding";
 import { providerVisual } from "./providerVisuals";
@@ -2422,6 +2427,58 @@ function providerLayout(id: string): ProviderLayout {
       expanded: false,
     }
   );
+}
+
+let discoveryCandidates: DiscoveryCandidate[] = [];
+
+function renderDiscoveryPromptHtml(candidates: readonly DiscoveryCandidate[]): string {
+  const list = visibleDiscoveryCandidates(candidates);
+  if (!list.length) return "";
+  const title = t("discovery.title", { n: list.length });
+  const rows = list.map((candidate) => {
+    const detail = discoveryCandidateDetail(candidate);
+    const name = candidate.name || providerDisplayName(candidate.family);
+    return `<div class="discovery-prompt-row" data-discovery-row="${escapeHtml(candidate.family)}">
+        <span class="discovery-prompt-name">${escapeHtml(name)}</span>
+        <span class="discovery-prompt-detail">${escapeHtml(detail)}</span>
+        <button type="button" class="mini-btn discovery-prompt-enable" data-discovery-enable="${escapeHtml(candidate.family)}">${escapeHtml(t("discovery.enable"))}</button>
+      </div>`;
+  }).join("");
+  return `<section class="discovery-prompt" role="region" aria-label="${escapeHtml(title)}">
+      <div class="discovery-prompt-head"><span class="discovery-prompt-dot" aria-hidden="true"></span><strong>${escapeHtml(title)}</strong></div>
+      <div class="discovery-prompt-rows">${rows}</div>
+      <div class="discovery-prompt-actions">
+        <button type="button" class="mini-btn discovery-prompt-all" data-discovery-enable-all>${escapeHtml(t("discovery.enableAll"))}</button>
+        <button type="button" class="mini-btn discovery-prompt-dismiss" data-discovery-dismiss>${escapeHtml(t("discovery.dismiss"))}</button>
+      </div>
+    </section>`;
+}
+
+function renderDiscoveryPrompt(): void {
+  const host = document.querySelector<HTMLElement>("#discovery-prompt");
+  if (!host) return;
+  const html = customizeOpen ? "" : renderDiscoveryPromptHtml(discoveryCandidates);
+  host.innerHTML = html;
+  host.hidden = !html;
+}
+
+async function loadDiscoveryPromptState(): Promise<void> {
+  try {
+    const active = await invoke<DiscoveryCandidate[]>("discovery_prompts_state");
+    discoveryCandidates = visibleDiscoveryCandidates(active);
+    renderDiscoveryPrompt();
+  } catch {
+    // Prompt state is optional; a failed read must never disturb the board.
+  }
+}
+
+async function enableDiscoveryFamilies(families: string[]): Promise<void> {
+  for (const family of families) void setProviderEnabled(family, true);
+}
+
+async function dismissDiscoveryFamilies(families: string[]): Promise<DiscoveryCandidate[]> {
+  const active = await invoke<DiscoveryCandidate[]>("discovery_prompts_dismiss", { families });
+  return visibleDiscoveryCandidates(active);
 }
 
 // ── Card groups ─────────────────────────────────────────────────────────────
@@ -14704,6 +14761,7 @@ function renderDashboard(): void {
   // (the card-reorder grips) have to be re-armed on every render.
   if (config.popoverLock === false) applyPopoverDragRegion(false);
   rebuildTrail();
+  renderDiscoveryPrompt();
   requestAnimationFrame(fitProviderNames);
 }
 
@@ -14891,6 +14949,7 @@ function setDrawer(open: boolean): void {
   }
   document.body.classList.toggle("drawer-open", open);
   document.querySelector("#customize-btn")?.classList.toggle("active", open);
+  renderDiscoveryPrompt();
   rememberPopoverView();
 }
 
@@ -16551,6 +16610,14 @@ function withPendingToggles(base: string[]): string[] {
 
 function setProviderEnabled(id: string, enable: boolean): Promise<unknown> {
   const enableGeneration = enable ? markProviderEnablePending(id) : null;
+  const promptFamily = providerFamily(id);
+  if (enable) {
+    discoveryCandidates = discoveryCandidates.filter((candidate) => candidate.family !== promptFamily);
+    renderDiscoveryPrompt();
+    void invoke("discovery_prompts_accept", { families: [promptFamily] }).catch(() => {});
+  } else {
+    void invoke("discovery_prompts_mark_closed", { families: [promptFamily] }).catch(() => {});
+  }
   if (!enable) {
     pendingProviderEnables.delete(id);
     recentlyKeyed.delete(id);
@@ -25072,6 +25139,39 @@ async function openSettingsPanel(): Promise<void> {
   });
   setupCustomizeDnD(drawerBody);
 
+  const discoveryHost = document.querySelector<HTMLElement>("#discovery-prompt");
+  discoveryHost?.addEventListener("click", (event) => {
+    const target = event.target as HTMLElement;
+    const single = target.closest<HTMLElement>("[data-discovery-enable]");
+    if (single) {
+      const family = single.dataset.discoveryEnable!;
+      discoveryCandidates = discoveryCandidates.filter((candidate) => candidate.family !== family);
+      renderDiscoveryPrompt();
+      void enableDiscoveryFamilies([family]);
+      return;
+    }
+    if (target.closest("[data-discovery-enable-all]")) {
+      const families = discoveryCandidates.map((candidate) => candidate.family);
+      discoveryCandidates = [];
+      renderDiscoveryPrompt();
+      void enableDiscoveryFamilies(families);
+      return;
+    }
+    if (target.closest("[data-discovery-dismiss]")) {
+      const families = discoveryCandidates.map((candidate) => candidate.family);
+      const previous = discoveryCandidates;
+      discoveryCandidates = [];
+      renderDiscoveryPrompt();
+      void dismissDiscoveryFamilies(families).then((active) => {
+        discoveryCandidates = active;
+        renderDiscoveryPrompt();
+      }).catch(() => {
+        discoveryCandidates = previous;
+        renderDiscoveryPrompt();
+      });
+    }
+  });
+
   const providersEl = document.querySelector<HTMLElement>("#providers")!;
   setupOverviewGroupDrag(providersEl);
   // WebView2 can swallow wheel input before it reaches a nested flex
@@ -25969,6 +26069,11 @@ async function openSettingsPanel(): Promise<void> {
     magpieRoutingPanel.visibility(true);
     dismissUpdateDialog?.();
   });
+  void listen<DiscoveryCandidate[]>("discovery-prompts-updated", (event) => {
+    discoveryCandidates = visibleDiscoveryCandidates(event.payload);
+    renderDiscoveryPrompt();
+  });
+  void loadDiscoveryPromptState();
   const popoverShown = listen("popover-shown", () => {
     magpieRoutingPanel.visibility(false);
     void checkForUpdate().then(() => {

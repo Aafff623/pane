@@ -2,6 +2,7 @@ mod account_lifecycle;
 mod accounts;
 mod adaptive_interval;
 mod account_token_lock;
+mod discovery_prompts;
 mod identity_guard;
 mod limits;
 mod lan_share;
@@ -85,7 +86,7 @@ use platform::{hide_window_border, screen_is_being_shared};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2550,6 +2551,156 @@ fn provider_polls() -> &'static Mutex<HashMap<String, ProviderPoll>> {
     POLLS.get_or_init(Default::default)
 }
 
+// ---------------------------------------------------------------------------
+// Discovery prompts: one-time "we found a service you can already read"
+// ---------------------------------------------------------------------------
+
+fn archived_family_names(base: &std::path::Path) -> HashSet<String> {
+    accounts::load_archived_from(base)
+        .into_iter()
+        .map(|entry| entry.provider)
+        .chain(
+            accounts::load_archived_external_from(base)
+                .into_iter()
+                .map(|entry| entry.provider),
+        )
+        .collect()
+}
+
+fn save_discovery_state(state: &discovery_prompts::DiscoveryState) -> Result<(), String> {
+    config::set_config_in(
+        &providers::config_dir(),
+        json!({ "discoveryPrompts": discovery_prompts::state_to_value(state) }),
+    )
+    .map(|_| ())
+}
+
+fn emit_discovery_state(app: &tauri::AppHandle, state: &discovery_prompts::DiscoveryState) {
+    let _ = app.emit("discovery-prompts-updated", &state.active);
+}
+
+/// Probe whitelisted, currently-off families once: local clue + a real
+/// read-only quota read. State updates are persisted and a single aggregate
+/// notification fires only for families never surfaced before. Failures are
+/// swallowed so discovery can never disturb the normal refresh flow.
+async fn scan_discovery_prompts(app: &tauri::AppHandle) {
+    let cfg = config_with_defaults(load_config());
+    let previous = discovery_prompts::state_from_config(&cfg);
+    let mut state = previous.clone();
+    let base = providers::config_dir();
+    let stored: HashSet<String> = discovery_prompts::WHITELIST
+        .iter()
+        .filter(|family| source_probe::has_stored_credentials(family))
+        .map(|family| (*family).to_string())
+        .collect();
+    let archived = archived_family_names(&base);
+    let probes = source_probe::probe_families(discovery_prompts::WHITELIST.iter().copied());
+    let clues = discovery_prompts::pre_candidates(&cfg, &state, &probes, &stored, &archived);
+    let mut candidates = Vec::new();
+    for mut clue in clues {
+        // Same read path as a card refresh, but without touching config or
+        // starting login flows; any failure (401/403/429/network/no plan)
+        // simply drops this family from the prompt.
+        match fetch_provider_snapshot(clue.family.clone(), true).await {
+            Ok(snapshot) if discovery_prompts::reading_is_valid(&snapshot) => {
+                clue.plan = snapshot.plan.filter(|plan| !plan.trim().is_empty());
+                candidates.push(clue);
+            }
+            _ => {}
+        }
+    }
+    discovery_prompts::prune_prompted(&mut state, &cfg, &stored, &archived);
+    let (next_state, newly) = discovery_prompts::apply_scan(state, candidates);
+    if next_state != previous {
+        if let Err(error) = save_discovery_state(&next_state) {
+            eprintln!("[pane] discovery prompts: save state failed: {error}");
+        }
+    }
+    if !newly.is_empty() {
+        use tauri_plugin_notification::NotificationExt;
+        let names = newly
+            .iter()
+            .map(|candidate| candidate.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (title, body) = i18n::discovery_prompt_notification(&cfg, &names);
+        if let Err(error) = app.notification().builder().title(title).body(body).show() {
+            eprintln!("[pane] discovery prompt notification: {error}");
+        }
+    }
+    emit_discovery_state(app, &next_state);
+}
+
+fn maybe_spawn_discovery_scan(app: &tauri::AppHandle) {
+    // Scanning hits the network for every detected candidate, so throttle it
+    // to once per six hours per process — normally just the first refresh.
+    static LAST_SCAN_MS: AtomicU64 = AtomicU64::new(0);
+    let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    let last = LAST_SCAN_MS.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < 6 * 60 * 60 * 1000 {
+        return;
+    }
+    if LAST_SCAN_MS
+        .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        scan_discovery_prompts(&app).await;
+    });
+}
+
+fn discovery_prompts_snapshot() -> Vec<discovery_prompts::DiscoveryCandidate> {
+    let cfg = config_with_defaults(load_config());
+    discovery_prompts::state_from_config(&cfg).active
+}
+
+#[tauri::command]
+fn discovery_prompts_state() -> Vec<discovery_prompts::DiscoveryCandidate> {
+    discovery_prompts_snapshot()
+}
+
+#[tauri::command]
+fn discovery_prompts_accept(
+    app: tauri::AppHandle,
+    families: Vec<String>,
+) -> Result<Vec<discovery_prompts::DiscoveryCandidate>, String> {
+    let cfg = config_with_defaults(load_config());
+    let mut state = discovery_prompts::state_from_config(&cfg);
+    discovery_prompts::accept_families(&mut state, &families);
+    save_discovery_state(&state)?;
+    emit_discovery_state(&app, &state);
+    Ok(state.active)
+}
+
+#[tauri::command]
+fn discovery_prompts_dismiss(
+    app: tauri::AppHandle,
+    families: Vec<String>,
+) -> Result<Vec<discovery_prompts::DiscoveryCandidate>, String> {
+    let cfg = config_with_defaults(load_config());
+    let mut state = discovery_prompts::state_from_config(&cfg);
+    discovery_prompts::dismiss_families(&mut state, &families);
+    save_discovery_state(&state)?;
+    emit_discovery_state(&app, &state);
+    Ok(state.active)
+}
+
+#[tauri::command]
+fn discovery_prompts_mark_closed(
+    app: tauri::AppHandle,
+    families: Vec<String>,
+) -> Result<Vec<discovery_prompts::DiscoveryCandidate>, String> {
+    let cfg = config_with_defaults(load_config());
+    let mut state = discovery_prompts::state_from_config(&cfg);
+    discovery_prompts::close_families(&mut state, &families);
+    save_discovery_state(&state)?;
+    emit_discovery_state(&app, &state);
+    Ok(state.active)
+}
+
 /// `probe_all` ignores the config's own disabled list and probes every
 /// provider that is not in `extra_disabled`. It exists for the first-run
 /// detection pass, which must see providers the static default-disabled
@@ -3218,6 +3369,9 @@ async fn run_usage_fetch_inner_mode(
             .show();
     }
 
+    if !probe_all {
+        maybe_spawn_discovery_scan(app);
+    }
     all
 }
 
@@ -5487,6 +5641,10 @@ pub fn run() {
             get_credential_status,
             get_credential_statuses,
             source_probe,
+            discovery_prompts_state,
+            discovery_prompts_accept,
+            discovery_prompts_dismiss,
+            discovery_prompts_mark_closed,
             login_commands::oauth_start,
             login_commands::oauth_poll,
             login_commands::oauth_cancel,

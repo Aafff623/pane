@@ -104,6 +104,9 @@ pub mod import_sources;
 #[path = "../../src-tauri/src/source_probe.rs"]
 pub mod source_probe;
 
+#[path = "../../src-tauri/src/discovery_prompts.rs"]
+pub mod discovery_prompts;
+
 #[path = "../../src-tauri/src/httpapi.rs"]
 pub mod httpapi;
 

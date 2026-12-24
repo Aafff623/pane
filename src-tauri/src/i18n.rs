@@ -54,6 +54,26 @@ pub fn refresh_failed_notification(cfg: &Value, providers: &str) -> (&'static st
     }
 }
 
+/// Aggregate toast for newly discovered services Pane can already read.
+/// Names are provider display names joined by the caller; no credential
+/// values ever appear here.
+pub fn discovery_prompt_notification(cfg: &Value, services: &str) -> (&'static str, String) {
+    match resolved_locale(cfg) {
+        "zh" => (
+            "Pane · 发现可用服务",
+            format!("{services} 已在本机检测到凭据并可读取额度。打开 Pane 一键开启。"),
+        ),
+        "ru" => (
+            "Pane · Найдены доступные сервисы",
+            format!("{services}: найдены локальные учётные данные и квоты. Откройте Pane, чтобы включить их одним нажатием."),
+        ),
+        _ => (
+            "Pane · Services ready to add",
+            format!("{services} have local credentials Pane can read. Open Pane to enable them in one click."),
+        ),
+    }
+}
+
 pub fn tray_left_label(cfg: &Value, n: i64) -> String {
     match resolved_locale(cfg) {
         "zh" => format!("剩余 {n}%"),
