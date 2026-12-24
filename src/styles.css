@@ -8529,29 +8529,73 @@ body.no-glass .cust-dock {
 .total-spend .spend-model-channel .legend-val {
   color: var(--secondary-foreground);
 }
-/* Wide panels put the tool/model breakdown and the measured-usage meters in
-   two balanced columns instead of a full-width single stack; narrow floating
-   windows keep the single column. */
+/* The tool/model breakdown and measured-usage meters default to two balanced
+   columns. A named inline-size container switches back to one column only when
+   the card is truly too narrow — the old min-width: 480px query never fired in
+   the floating popover, whose logical width (~400-450px after body.ui-scaled
+   width division and the 0.2625× work-area default) leaves a smaller content
+   box than the threshold. Model entries stay whole grid items, so a model head
+   and its channel rows never split across columns. */
 .spend-panel {
-  container-type: inline-size;
+  container: spend-panel / inline-size;
 }
-@container (min-width: 480px) {
+.spend-panel .legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 22px;
+  row-gap: 3px;
+  align-items: start;
+}
+.spend-panel .legend > .spend-model + .spend-model { margin-top: 0; }
+.spend-panel .legend > .legend-row { margin-inline: 0; }
+.spend-panel .spend-credits {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 22px;
+  row-gap: 2px;
+}
+.spend-panel .spend-credits-label { grid-column: 1 / -1; }
+@container spend-panel (max-width: 300px) {
   .spend-panel .legend {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: 28px;
-    row-gap: 1px;
-    align-items: start;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
   }
-  .spend-panel .legend > .spend-model + .spend-model { margin-top: 0; }
-  .spend-panel .legend > .legend-row { margin-inline: 0; }
+  .spend-panel .legend > .spend-model + .spend-model { margin-top: 4px; }
   .spend-panel .spend-credits {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: 28px;
-    row-gap: 2px;
+    display: flex;
+    flex-direction: column;
   }
-  .spend-panel .spend-credits-label { grid-column: 1 / -1; }
+}
+.spend-legend-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-btn, 9px);
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.spend-legend-toggle:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.spend-legend-toggle:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 1px;
+}
+.spend-legend-toggle .ui-icon {
+  width: 12px;
+  height: 12px;
+  flex: none;
 }
 .donut-sub {
   fill: var(--muted-foreground);

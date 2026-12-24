@@ -37,7 +37,7 @@ import { overviewResetAt, overviewTextReading } from "./overviewTextMetrics";
 import { placeContextSubmenu } from "./ui/contextMenuPlacement";
 import { enabledOverviewQuotaPools, hiddenOverviewPoolsAfterChange, overviewQuotaPools } from "./overviewQuotaPools";
 import type { OverviewQuotaPool } from "./overviewQuotaPools";
-import { groupSpendModels, type ModelSpend, type SpendModelChannel, type SpendWindow } from "./spendModels";
+import { foldSpendLegend, groupSpendModels, type ModelSpend, type SpendModelChannel, type SpendWindow } from "./spendModels";
 import { buildUsageReport, type UsageReportInput } from "./usageReport";
 import { renderShareCardHtml, SHARE_THEMES, type ShareTheme } from "./shareCardThemes";
 import { ensurePixelFontLoaded, pixelFontFaceCss, renderSnapshot } from "./shareSnapshot";
@@ -4667,6 +4667,30 @@ function legendRowHtml(e: DonutEntry): string {
         </div>`;
 }
 
+/// Per grouping + period + column expansion state. Default collapsed: a
+/// legend with more than four top-level entries shows four in a 2×2 grid and
+/// a single "show all" toggle; model channel rows stay inside their parent.
+const expandedSpendLegends = new Set<string>();
+
+function spendLegendKey(scope: "live" | "range", period: string): string {
+  return `${config.spendGrouping}:${scope}:${period}`;
+}
+
+function toggleSpendLegend(key: string): void {
+  if (expandedSpendLegends.has(key)) expandedSpendLegends.delete(key);
+  else expandedSpendLegends.add(key);
+  requestRender();
+}
+
+function renderSpendLegend(entries: DonutEntry[], scope: "live" | "range", period: string): string {
+  const key = spendLegendKey(scope, period);
+  const folded = foldSpendLegend(entries, expandedSpendLegends.has(key));
+  const toggle = folded.foldable
+    ? `<button type="button" class="spend-legend-toggle" data-spend-legend-toggle="${escapeHtml(key)}" aria-expanded="${folded.expanded}">${uiIcon(folded.expanded ? "caretUp" : "caretDown")}<span>${escapeHtml(folded.expanded ? t("spend.legendCollapse") : t("spend.legendExpand", { n: folded.total }))}</span></button>`
+    : "";
+  return `<div class="legend">${folded.visible.map(legendRowHtml).join("")}</div>${toggle}`;
+}
+
 /// Hover detail for donut wedges and legend rows: brand icon + full name +
 /// both exact metrics. Native <title> can't render icons, so the popup is
 /// drawn; "Others" additionally lists its folded-in providers with icons.
@@ -5977,8 +6001,6 @@ function renderTotalSpend(): string {
       (acc, e) => ({ cost: acc.cost + e.w.cost, tokens: acc.tokens + e.w.tokens }),
       { cost: 0, tokens: 0 },
     );
-    const shown = colEntries.slice(0, 9);
-    const overflow = colEntries.length - shown.length;
     return `
       <div class="spend-col spend-range-col">
         <div class="col-head-row">
@@ -5986,10 +6008,7 @@ function renderTotalSpend(): string {
         </div>
         ${colTotalHtml({ ...emptyWindow(), ...totals, models: [] }, estimatedTokensFor(colEntries))}
         ${monthProjectionHtml(rtkMode)}
-        <div class="legend">
-          ${shown.map(legendRowHtml).join("")}
-          ${overflow > 0 ? `<div class="legend-row more">+${overflow}</div>` : ""}
-        </div>
+        ${renderSpendLegend(colEntries, "range", rangeTab)}
         ${rangeSelected && rangeTab !== "d30" ? `<p class="spend-scope-note">${escapeHtml(t(config.wslMode === "running" ? "spend.wslScopeOn" : "spend.wslScopeOff"))}</p>` : ""}
       </div>`;
   };
@@ -6003,8 +6022,6 @@ function renderTotalSpend(): string {
     (acc, e) => ({ cost: acc.cost + e.w.cost, tokens: acc.tokens + e.w.tokens }),
     { cost: 0, tokens: 0 },
   );
-  const leftShown = leftEntries.slice(0, 10);
-  const leftOverflow = leftEntries.length - leftShown.length;
   const leftEstTokens = estimatedTokensFor(leftEntries);
   const leftColHtml = `
       <div class="spend-col">
@@ -6012,10 +6029,7 @@ function renderTotalSpend(): string {
           ${periodControls}
         </div>
         ${colTotalHtml({ ...emptyWindow(), ...leftTotals, models: [] }, leftEstTokens)}
-        <div class="legend">
-          ${leftShown.map(legendRowHtml).join("")}
-          ${leftOverflow > 0 ? `<div class="legend-row more">+${leftOverflow}</div>` : ""}
-        </div>
+        ${renderSpendLegend(leftEntries, "live", leftTab)}
       </div>`;
 
   const center = spendCenter(entries);
@@ -25575,6 +25589,11 @@ async function openSettingsPanel(): Promise<void> {
       config.layout.spendCollapsed = !isSpendFolded();
       saveLayout(false);
       requestRender();
+      return;
+    }
+    const legendToggle = target.closest<HTMLElement>("[data-spend-legend-toggle]");
+    if (legendToggle) {
+      toggleSpendLegend(legendToggle.dataset.spendLegendToggle!);
       return;
     }
     if (target.closest("[data-rtk-check-update]")) {
