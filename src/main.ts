@@ -9203,8 +9203,8 @@ function managedAccountForCard(family: string, cardId: string, accounts: Account
 /// from the selected snapshot's name so right-click can archive that exact
 /// card id (the backend keeps the credential files and stores a tombstone).
 function discoveredAccountEntry(family: string, cardId: string, label: string | undefined): AccountEntry | undefined {
-  if (family !== "claude") return undefined;
-  if (cardId !== "claude" && !cardId.startsWith("claude@")) return undefined;
+  if (family !== "claude") return undefined; // provider-specific: Claude accounts are discovered from local CLI/Desktop credential files, not Pane's account store
+  if (cardId !== "claude" && !cardId.startsWith("claude@")) return undefined; // provider-specific: Claude card ids are bare default or claude@hash8 discovery lanes
   return { id: cardId, label: label?.trim() || "Claude", maskedKey: "" };
 }
 
@@ -18716,7 +18716,7 @@ async function refreshSettingsProviderKey(family: string): Promise<void> {
   } catch {
     // A failed probe must not blank a row into a wrong "not set" state.
   }
-  if (supportsExtraAccounts(family) || family === "claude") await loadFamilyAccounts(family);
+  if (supportsExtraAccounts(family) || family === "claude") await loadFamilyAccounts(family); // provider-specific: Claude archived tombstones restore through Settings without a Pane account store
 }
 
 const SPEND_SOURCE_STATE_ORDER = [
@@ -19076,7 +19076,7 @@ async function loadSettingsProviderKeys(): Promise<void> {
     // the cache keeps whatever the last successful read produced.
   }
   await Promise.all(
-    families.filter((family) => supportsExtraAccounts(family) || family === "claude").map((family) => loadFamilyAccounts(family)),
+    families.filter((family) => supportsExtraAccounts(family) || family === "claude").map((family) => loadFamilyAccounts(family)), // provider-specific: Claude archived tombstones need loading for restore rows
   );
   renderSettingsProviderKeys();
 }
@@ -19527,7 +19527,7 @@ function settingsArchivedAccounts(family: string, archived: ArchivedAccountRow[]
     // there is nothing Pane may delete, and dropping the tombstone alone
     // would resurrect the card. Restore is the only action there.
     actions.append(restore);
-    if (family !== "claude") actions.append(remove);
+    if (family !== "claude") actions.append(remove); // provider-specific: Claude credentials live in external CLI/Desktop files, so Pane must not delete them
     row.append(name, status, actions);
     list.append(row);
   }

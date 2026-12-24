@@ -2643,7 +2643,7 @@ async fn run_usage_fetch_inner_mode(
                 || !providers::kimi::has_credentials()
                 || disabled.iter().any(|d| d == "kimi")
                 || !kimi_card_live)
-                && !(*id == "claude" && archived_claude.contains("claude"))
+                && !(archived_claude.contains(*id) && providers::claude::is_family(id))
                 && !multi_account_families.contains(*id)
         })
         .map(|(id, fut)| (id.to_string(), fut))
@@ -4005,13 +4005,13 @@ fn account_delete(
     let _account_mutation = account_lifecycle::mutation_lock().lock().unwrap_or_else(|e| e.into_inner());
     if family_of(&card_id) != provider { return Err("account does not belong to this provider".into()); }
     let base = crate::providers::config_dir();
-    if provider == "claude" {
+    if providers::claude::is_family(&provider) {
         // Archived Claude entries are tombstones over credentials Pane does
         // not own (Claude Code config dirs / Claude Desktop cache). Deleting
         // the tombstone forgets the archive; the local login stays untouched.
         accounts::remove_archived_external_from(&base, &card_id)?;
         let _ = forget_provider_snapshot(&card_id);
-        if card_id == "claude" {
+        if providers::claude::is_default_card(&card_id) {
             let _ = forget_provider_snapshot(&provider);
         }
         if !keep_usage {
@@ -4135,7 +4135,7 @@ fn account_archive(provider: String, index: Option<usize>, card_id: Option<Strin
         finish_account_removal(&provider, &id, removed, true);
         return Ok(());
     }
-    if provider == "claude" {
+    if providers::claude::is_family(&provider) {
         // Claude cards come from external Claude Code config dirs / Claude
         // Desktop's token cache, not a Pane-owned credential store. The
         // tombstone hides the card and stops polling; the credential stays in
@@ -4150,7 +4150,7 @@ fn account_archive(provider: String, index: Option<usize>, card_id: Option<Strin
         };
         providers::claude::archive_account_from(&base, &id)?;
         let _ = forget_provider_snapshot(&id);
-        if id == "claude" {
+        if providers::claude::is_default_card(&id) {
             let _ = forget_provider_snapshot(&provider);
         }
         let _ = forget_account_layout(&id);
@@ -4333,10 +4333,10 @@ fn account_restore(provider: String, card_id: String) -> Result<(), String> {
         }
         return Ok(());
     }
-    if provider == "claude" {
+    if providers::claude::is_family(&provider) {
         providers::claude::restore_account_from(&base, &card_id)?;
         let _ = forget_provider_snapshot(&card_id);
-        if card_id == "claude" {
+        if providers::claude::is_default_card(&card_id) {
             let _ = forget_provider_snapshot(&provider);
         }
         return Ok(());
@@ -4608,7 +4608,7 @@ fn account_list_unlocked(provider: String) -> Result<Vec<Value>, String> {
             })
             .collect());
     }
-    if provider == "claude" {
+    if providers::claude::is_family(&provider) {
         // Claude accounts are discovered from Claude Code config dirs and the
         // Claude Desktop token cache, not a Pane-owned store. Expose the live
         // ones so Settings → Keys & quota can list archived tombstones and
