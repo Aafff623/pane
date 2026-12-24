@@ -74,13 +74,44 @@ fn active_position(rows: &[LoginAccount], index: usize) -> Option<usize> {
     })
 }
 
+/// Resolve a UI card id to the stable account-row id. For families whose first
+/// account publishes under the bare family id (web sessions and API-key
+/// stores), the bare id names the first active account; archive always records
+/// the stable `<family>@<hash>` id so restore and list stay identity-exact.
+fn stable_card_id(rows: &[LoginAccount], family: &str, id: &str) -> String {
+    if rows.iter().any(|row| row.has_credential() && card_id(family, row) == id) {
+        return id.to_string();
+    }
+    if id == family
+        && (crate::provider_catalog::is_web_session(family) || crate::provider_catalog::supports_api_key(family))
+    {
+        if let Some(row) = rows.iter().find(|row| row.has_credential()) {
+            return card_id(family, row);
+        }
+    }
+    id.to_string()
+}
+
+/// Public identity check for callers that act on a UI-supplied card id (for
+/// example the merged card's first-tab bare family id).
+pub fn resolve_card_id(base: &Path, family: &str, id: &str) -> Result<String, String> {
+    let rows = load(base, family)?;
+    let resolved = stable_card_id(&rows, family, id);
+    if rows.iter().any(|row| row.has_credential() && card_id(family, row) == resolved) {
+        Ok(resolved)
+    } else {
+        Err("account no longer exists".into())
+    }
+}
+
 pub fn archive_from(base: &Path, family: &str, id: &str) -> Result<Option<usize>, String> {
     let mut rows = load(base, family)?;
-    let index = rows.iter().position(|row| card_id(family, row) == id).ok_or("account no longer exists")?;
+    let resolved = stable_card_id(&rows, family, id);
+    let index = rows.iter().position(|row| card_id(family, row) == resolved).ok_or("account no longer exists")?;
     let active_index = active_position(&rows, index);
     let row = rows.remove(index);
     let archived = accounts::ArchivedExternalAccount {
-        provider: family.into(), card_id: id.into(),
+        provider: family.into(), card_id: resolved,
         label: if row.label.is_empty() { row.email.clone() } else { row.label.clone() },
         archived_at: chrono::Utc::now().timestamp_millis(),
         payload: serde_json::to_value(&row).map_err(|e| e.to_string())?,
@@ -201,6 +232,46 @@ mod tests {
         assert_eq!(accounts::load_archived_external_from(&base)[0].payload["access_token"], a.access_token);
         restore_from(&base, "tokenrhythm", &id).unwrap();
         assert_eq!(load(&base, "tokenrhythm").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn opendesign_web_accounts_tombstone_restore_delete_and_skip_polling() {
+        let (base, first, _) = fixture("opendesign");
+        let first_id = card_id("opendesign", &first);
+        let mut second = first.clone();
+        second.account_id.push_str("-other");
+        second.email = "second@example.test".into();
+        second.access_token = "synthetic-opendesign-cookie-other".into();
+        let second_id = card_id("opendesign", &second);
+        save(&base, "opendesign", &[first.clone(), second.clone()]).unwrap();
+
+        // The merged card's first pill uses the bare family id; it resolves to
+        // the first login row's stable id.
+        assert_eq!(resolve_card_id(&base, "opendesign", "opendesign").unwrap(), first_id);
+        assert_eq!(archive_from(&base, "opendesign", "opendesign").unwrap(), Some(0));
+        let polled: Vec<String> = load(&base, "opendesign").unwrap().iter().map(|row| card_id("opendesign", row)).collect();
+        assert_eq!(polled, vec![second_id.clone()], "archived account must be absent from the polled store");
+        let tombstone = accounts::load_archived_external_from(&base);
+        assert_eq!(tombstone.len(), 1);
+        assert_eq!(tombstone[0].provider, "opendesign");
+        assert_eq!(tombstone[0].card_id, first_id);
+        let raw = std::fs::read_to_string(base.join("archived_external_accounts.json")).unwrap();
+        assert!(!raw.contains(&first.access_token));
+        assert!(!raw.contains(&second.access_token));
+
+        restore_from(&base, "opendesign", &first_id).unwrap();
+        let restored: Vec<String> = load(&base, "opendesign").unwrap().iter().map(|row| card_id("opendesign", row)).collect();
+        assert_eq!(restored.len(), 2);
+        assert!(restored.contains(&first_id));
+        assert!(accounts::load_archived_external_from(&base).is_empty());
+
+        archive_from(&base, "opendesign", &second_id).unwrap();
+        assert_eq!(load(&base, "opendesign").unwrap().len(), 1);
+        assert_eq!(delete_from(&base, "opendesign", &second_id).unwrap(), None);
+        assert!(accounts::load_archived_external_from(&base).is_empty(), "archived delete reaps the tombstone");
+        delete_from(&base, "opendesign", &first_id).unwrap();
+        assert!(load(&base, "opendesign").unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

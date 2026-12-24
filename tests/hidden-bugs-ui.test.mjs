@@ -215,14 +215,15 @@ test('5. default API-key routing seat matches the bare family snapshot', () => {
   assert.equal(context.routingSnapshot({ provider: 'deepseek', label: 'sk-…qqqq' }), undefined);
 });
 
-test('6. the default Codex CLI row is never offered as archivable', () => {
-  const context = loadMain(['canArchiveAccount', 'archiveTargetFor']);
-  assert.equal(context.canArchiveAccount('codex'), false);
-  assert.equal(context.canArchiveAccount(undefined), false);
-  assert.equal(context.canArchiveAccount('codex@extra'), true);
-  assert.equal(context.archiveTargetFor({ id: 'codex', label: 'Default' }), undefined);
-  assert.equal(context.archiveTargetFor({ id: 'codex@extra', label: 'Extra' })?.id, 'codex@extra');
-  assert.ok(sourceText.includes('const archiveAccountId = archiveTargetFor(shownAccount)?.id;'));
+test('6. the default Codex CLI row is never offered as archivable', async () => {
+  const { archiveBlockReason, cardMenuArchiveTarget } = await import('../src/accountMenu.ts');
+  assert.equal(archiveBlockReason('codex', 'codex'), 'codex-cli');
+  assert.equal(archiveBlockReason('codex', undefined), 'unresolved');
+  assert.equal(archiveBlockReason('codex', 'codex@extra'), undefined);
+  const accounts = [{ id: 'codex', label: 'Default' }, { id: 'codex@extra', label: 'Extra' }];
+  assert.equal(cardMenuArchiveTarget('codex', 'codex', 'codex', accounts, { id: 'codex' }), undefined);
+  assert.equal(cardMenuArchiveTarget('codex', 'codex@extra', 'codex@extra', accounts, { id: 'codex@extra' })?.id, 'codex@extra');
+  assert.ok(sourceText.includes('const archiveTarget = cardMenuArchiveTarget(family, contextAccount, shownId, familyAccounts, shownSnapshot);'));
 });
 
 test('7. spend history folding preserves provenance badges from both rows', () => {

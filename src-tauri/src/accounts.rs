@@ -381,6 +381,24 @@ pub fn archive_external_with(base: &std::path::Path, account: ArchivedExternalAc
     Ok(())
 }
 
+/// Card ids currently hidden by an external archive tombstone. Custom account
+/// stores that keep the credential in place (tombstone-only archive) read this
+/// to keep archived cards out of lists and polling. Reads the tombstone file
+/// directly so hot paths never hydrate archived credentials from the vault.
+pub fn archived_external_card_ids(base: &std::path::Path) -> std::collections::HashSet<String> {
+    let raw = std::fs::read_to_string(external_archive_file(base)).unwrap_or_default();
+    let rows: Vec<ArchivedExternalAccount> = serde_json::from_str(raw.trim_start_matches('\u{feff}')).unwrap_or_default();
+    rows.into_iter().map(|a| a.card_id).collect()
+}
+
+/// Drops rows already represented by an external archive tombstone.
+pub fn filter_archived_external_rows(base: &std::path::Path, rows: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    let archived = archived_external_card_ids(base);
+    rows.into_iter()
+        .filter(|row| row.get("id").and_then(serde_json::Value::as_str).is_none_or(|id| !archived.contains(id)))
+        .collect()
+}
+
 pub fn remove_archived_external_from(base: &std::path::Path, card_id: &str) -> Result<(), String> {
     let original = load_archived_external_from(base);
     let list: Vec<_> = original.iter().filter(|a| a.card_id != card_id).cloned().collect();
@@ -892,6 +910,31 @@ mod tests {
             None
         );
         assert!(load_archived_from(&base).is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn external_tombstones_hide_custom_store_rows_and_expose_card_ids() {
+        let base = std::env::temp_dir().join(format!("pane-accts-ext-tomb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let rows = vec![
+            serde_json::json!({ "id": "onenewapi@key1", "label": "Relay" }),
+            serde_json::json!({ "id": "onenewapi@key2", "label": "Other" }),
+        ];
+        assert_eq!(filter_archived_external_rows(&base, rows.clone()).len(), 2);
+        archive_external_to(&base, ArchivedExternalAccount {
+            provider: "onenewapi".into(),
+            card_id: "onenewapi@key1".into(),
+            label: "Relay".into(),
+            archived_at: 1,
+            payload: serde_json::Value::Null,
+        }).expect("tombstone");
+        assert!(archived_external_card_ids(&base).contains("onenewapi@key1"));
+        let visible = filter_archived_external_rows(&base, rows);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0]["id"], "onenewapi@key2");
+        remove_archived_external_from(&base, "onenewapi@key1").expect("restore tombstone");
+        assert!(archived_external_card_ids(&base).is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 
