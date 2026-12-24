@@ -679,6 +679,21 @@ fn default_account_present_at(dir: &Path) -> bool {
 /// the card (stopping polling) through a tombstone in the shared external
 /// archive store; the credential files stay untouched, so restore only has to
 /// drop the tombstone.
+pub fn is_family(id: &str) -> bool {
+    id == ID
+}
+
+/// Claude's default login keeps the bare `claude` card id forever.
+pub fn is_default_card(card_id: &str) -> bool {
+    card_id == ID
+}
+
+/// Claude cards discovered from local credential files share the family id
+/// or the `claude@<hash8>` lane.
+pub fn is_card_id(card_id: &str) -> bool {
+    card_id == ID || card_id.starts_with("claude@")
+}
+
 pub fn archived_ids_from(base: &Path) -> std::collections::HashSet<String> {
     crate::accounts::load_archived_external_from(base)
         .into_iter()
