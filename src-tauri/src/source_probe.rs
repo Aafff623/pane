@@ -280,6 +280,13 @@ fn stored_credential_exists(family: &str) -> bool {
     }
 }
 
+/// Presence-only: does a Pane-owned credential store already hold a key or
+/// login for this family? Used to keep configured providers out of discovery
+/// prompts even when an env var happens to be present too.
+pub fn has_stored_credentials(family: &str) -> bool {
+    stored_credential_exists(family)
+}
+
 /// Pane's own data directories that are NOT the one currently in use.
 ///
 /// `providers::config_dir()` migrates `Pane` into `PaneAafff623` on first

@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Pane</title>
-  <link rel="stylesheet" href="/demo-frame.css?v=9"><script>(function(){window.requestAnimationFrame=function(cb){return window.setTimeout(function(){cb(window.performance.now())},16)};window.cancelAnimationFrame=function(id){window.clearTimeout(id)};document.addEventListener("DOMContentLoaded",function(){setTimeout(function(){if(document.querySelector(".skeleton-card")){var b=document.querySelector("#refresh");if(b)b.click()}},900)})})()</script>  <script type="module" crossorigin src="/pane-demo/assets/index-ByY-C7QU.js"></script>
-  <link rel="stylesheet" crossorigin href="/pane-demo/assets/index-B_eTDpd4.css">
+  <link rel="stylesheet" href="/demo-frame.css?v=9"><script>(function(){window.requestAnimationFrame=function(cb){return window.setTimeout(function(){cb(window.performance.now())},16)};window.cancelAnimationFrame=function(id){window.clearTimeout(id)};document.addEventListener("DOMContentLoaded",function(){setTimeout(function(){if(document.querySelector(".skeleton-card")){var b=document.querySelector("#refresh");if(b)b.click()}},900)})})()</script>  <script type="module" crossorigin src="/pane-demo/assets/index-D65oG42f.js"></script>
+  <link rel="stylesheet" crossorigin href="/pane-demo/assets/index-E0twYuiq.css">
 </head>
 
   <body>
@@ -193,6 +193,10 @@
           <span id="build-info"></span>
         </footer>
       </div>
+
+      <!-- One aggregate "services ready to add" prompt, top-right of the main
+           floating panel only (never in Customize or the settings form). -->
+      <div id="discovery-prompt" hidden></div>
 
       <!-- Auto-hiding sidebars: a 4px sliver on each edge until the cursor
            reaches it, then the rail slides out over the cards. Left rail:
