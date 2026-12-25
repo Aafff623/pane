@@ -578,15 +578,19 @@ fn load_from_disk(store: &mut Store) {
     store.loaded_from_disk = true;
 }
 
+/// Ensures disk-cached catalogs are loaded into memory without touching the
+/// network. Used by fast local spend scans decoupled from `ensure_fresh()`.
+pub fn ensure_loaded() {
+    let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
+    if !s.loaded_from_disk {
+        load_from_disk(&mut s);
+    }
+}
+
 /// Refreshes stale sources (blocking; called from the spend engine's
 /// blocking thread). Network failures leave the cached/parsed data in place.
 pub fn ensure_fresh() {
-    {
-        let mut s = store().lock().unwrap_or_else(|e| e.into_inner());
-        if !s.loaded_from_disk {
-            load_from_disk(&mut s);
-        }
-    }
+    ensure_loaded();
 
     // Boot grace: a successful catalog download changes catalog_stamp(),
     // which discards the whole persisted spend cache and re-parses every
@@ -1074,6 +1078,16 @@ fn resolve(s: &Store, model: &str, depth: u8) -> Option<Price> {
     }
     if let Some(p) = s.modelsdev.get(&canonical).filter(real) {
         return Some(*p);
+    }
+    // Routing group prefixes (e.g. Magpie's `group/deepseek-1214` or
+    // `group/deepseek-v4-flash`): strip for lookup only after every exact,
+    // override, alias, and provider-scoped catalog match has missed, and
+    // before `builtin_price()`'s last-segment fallback so live catalogs win.
+    // Callers keep the raw slug for display and provenance.
+    if let Some(rest) = canonical.strip_prefix("group/") {
+        if !rest.is_empty() {
+            return resolve(s, rest, depth + 1);
+        }
     }
     // Vendor-documented rates for models the live catalogs haven't learned
     // yet — consulted after every online source so a real catalog entry
@@ -1575,6 +1589,24 @@ mod tests {
         assert!((p.cache_read - 0.05).abs() < 1e-9);
         let p = super::resolve(&store, "accounts/fireworks/models/deepseek-v4-pro-0813", 0).unwrap();
         assert!((p.input - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn group_routing_prefix_strips_for_lookup_only() {
+        let mut store = super::Store::default();
+        store.litellm.insert("deepseek-v4-flash".into(), super::Price::flat(0.2, 0.8, 0.02, 0.2));
+        let bare = super::resolve(&store, "deepseek-v4-flash", 0).unwrap();
+        let grouped = super::resolve(&store, "group/deepseek-v4-flash", 0).unwrap();
+        assert_eq!(bare, grouped);
+
+        // No authoritative price exists for deepseek-1214 in baked/empty
+        // catalogs, so stripping `group/` must remain truthfully None.
+        assert!(super::resolve(&store, "group/deepseek-1214", 0).is_none());
+
+        // An exact catalog key with `group/` still wins over the stripped slug.
+        store.litellm.insert("group/deepseek-v4-flash".into(), super::Price::flat(0.9, 1.8, 0.09, 0.9));
+        let exact = super::resolve(&store, "group/deepseek-v4-flash", 0).unwrap();
+        assert!((exact.input - 0.9).abs() < 1e-9);
     }
 
     #[test]

@@ -326,10 +326,12 @@ test('9. provider delete clears usage history for every account card in the fami
   assert.match(rustLib, /spend_history::remove_family_history\(&family\)/);
   assert.match(rustSpendHistory, /pub fn remove_family_history\(family: &str\)/);
   assert.match(rustSpendHistory, /pub fn merge_daily\(daily: &\[crate::spend::ProviderDays\], scope: &str\)/);
-  assert.match(rustSpendHistory, /merge_with_removed\(&mut next, scope, daily, &removed\)/);
-  assert.match(rustSpendHistory, /id_matches_removed_family\(&provider\.id, removed\)/);
-  assert.match(rustSpend, /current_removed_provider_families\(\)/);
-  assert.match(rustSpend, /id_matches_removed_family\(&sp\.id, &removed\)/);
+  // Routine spend collection and history merges must NOT drop or purge
+  // `removedProviders` — local spend is objective historical fact, and only
+  // explicit `remove_family_usage_history` (deleteKeepUsage = false) deletes it.
+  assert.doesNotMatch(rustSpendHistory, /merge_with_removed\(&mut next, scope, daily, &removed\)/);
+  assert.doesNotMatch(rustSpendHistory, /id_matches_removed_family\(&provider\.id, removed\)/);
+  assert.doesNotMatch(rustSpend, /id_matches_removed_family\(&sp\.id, &removed\)/);
 });
 
 test('10. WSL spend mode stays in sync across windows and refresh reloads history', () => {
