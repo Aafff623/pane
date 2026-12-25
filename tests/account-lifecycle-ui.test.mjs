@@ -6,6 +6,8 @@ import ts from 'typescript';
 import { fingerprintIdentity } from '../src/accountDiscovery.ts';
 import { providerCatalog } from '../src/providerCatalog.ts';
 import { enabledOverviewQuotaPools, hiddenOverviewPoolsAfterChange, overviewQuotaPools } from '../src/overviewQuotaPools.ts';
+import { overviewHealthSummary, overviewUsageTone, overviewWindowBars } from '../src/overviewMultiAccount.ts';
+import { archiveBlockReason, cardMenuArchiveTarget, menuAccountContext } from '../src/accountMenu.ts';
 
 const source = ts.createSourceFile('main.ts', readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 function load(names, bindings) {
@@ -427,7 +429,7 @@ test('missing account names never fall back to a hash or masked token', () => {
 });
 
 
-function overviewFixture(family, snapshots, accounts, providers = {}, realQuota = false) {
+function overviewFixture(family, snapshots, accounts, providers = {}, realQuota = false, overrides = {}) {
   const config = {
     overviewStyle: 'bars', disabled: [], overviewExpanded: [],
     layout: { providerOrder: snapshots.map(snapshot => snapshot.id), providers },
@@ -445,6 +447,11 @@ function overviewFixture(family, snapshots, accounts, providers = {}, realQuota 
   ], {
     config, lastSnapshots: snapshots, NOTE_MAX_CODE_POINTS: 48, MAXED_PCT: 99.5,
     accountsCache: new Map([[family, accounts]]), userSelectedAccountFor: new Map(),
+    overviewSelectedAccountFor: new Map(),
+    overviewHealthSummary: (available, total, translate) => overviewHealthSummary(available, total, translate),
+    overviewUsageTone: used => overviewUsageTone(used),
+    overviewWindowBars: (inputs, showsUsed, max) => overviewWindowBars(inputs, showsUsed, max),
+    displayMetricLabel: label => label,
     providerDefinition, providerFamily: id => id.split('@')[0],
     providerDisplayName: id => providerDefinition(id)?.displayName ?? id,
     overviewQuotaPools, enabledOverviewQuotaPools,
@@ -464,6 +471,7 @@ function overviewFixture(family, snapshots, accounts, providers = {}, realQuota 
     providerVisual: () => null, keyAvailabilitySummary: () => null,
     keyAvailabilityCounts: () => ({ total: 0 }), keyAvailabilityRows: () => [],
     overviewTextReading: () => null, overviewCardHint: () => ({ text: '', resetAt: null }),
+    overviewFailureLabel: snapshot => snapshot.status === 'error' ? 'Snapshot error' : snapshot.status,
     PEAK_RULES: {}, METRIC_POOLS: {}, OVERVIEW_HOVER_KEEP_RING: new Set(), isCoreQuotaMetric: () => true,
     OVERVIEW_KEEP_BINDING: new Set(['zai', 'copilot']), OVERVIEW_PRIMARY_LABEL: {}, isDerivedCeilingDetail: () => false,
     is5hPeriod: ms => ms !== null && ms >= 14_400_000 && ms <= 21_600_000,
@@ -475,6 +483,7 @@ function overviewFixture(family, snapshots, accounts, providers = {}, realQuota 
     overviewTab: '5h', overviewGroup: null, overviewExpiringOpen: false, uiIcon: () => '', t: key => key,
     fmtDuration: ms => Math.round(ms / 60_000) + 'min',
     overviewResetAt: value => value, windowLabelKey: { '5h': '5h', week: '7d', month: 'month', generic: 'generic' },
+    ...overrides,
   });
 }
 
@@ -528,8 +537,38 @@ test('all overview views keep one vendor title and use the selected Cursor accou
 
   context.config.overviewExpanded.push('cursor');
   const expanded = context.renderQuotaOverview();
-  const rows = [...expanded.matchAll(/class="overview-account-meter" title="([^"]+)"/g)];
-  assert.deepEqual(rows.map(row => row[1]), ['first@example.test: 100% · ', 'Second account: 24% · ']);
+  assert.match(expanded, /class="overview-item overview-account-card[^"]*is-expanded/);
+  assert.match(expanded, /class="overview-acct-toggle is-partial" data-overview-acct-fold="cursor" aria-expanded="true"/);
+  assert.match(expanded, /overview-acct-toggle-ratio"><b class="overview-acct-toggle-avail">1<\/b><span>\/<\/span><b class="overview-acct-toggle-total">2<\/b>/);
+  // Option A rows: maxed account is truthful (exhausted, no misleading 0%/bar);
+  // healthy account keeps its compact bar and percentage, and carries the
+  // account hook for the shared right-click menu.
+  const aRow = expanded.match(new RegExp(`data-overview-account-row="cursor" data-overview-account-key="account:${a.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" data-card-account="cursor\\|${a.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[\\s\\S]*?</button>`));
+  assert.ok(aRow, 'account row a rendered with data-card-account');
+  assert.match(aRow[0], /acct-dot red/);
+  assert.match(aRow[0], /overview-account-row-bar is-blank/);
+  assert.match(aRow[0], /overview-account-row-text is-status">overview\.exhausted/);
+  assert.match(aRow[0], /title="first@example\.test: overview\.exhausted · Session 100%"/);
+  const bRow = expanded.match(new RegExp(`data-overview-account-row="cursor" data-overview-account-key="account:${b.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[\\s\\S]*?</button>`));
+  assert.ok(bRow, 'account row b rendered');
+  assert.match(bRow[0], /acct-dot green/);
+  assert.match(bRow[0], /overview-account-row-bar tone-cool[^>]*><i style="width:24%"/);
+  assert.match(bRow[0], /overview-account-row-text">24%/);
+  assert.match(bRow[0], /title="Second account: 24% · "/);
+
+  // Clicking a row selects it and switches the summary to its real window bars.
+  context.overviewSelectedAccountFor.set('cursor', `account:${b.id}`);
+  const selected = context.renderQuotaOverview();
+  assert.match(selected, new RegExp(`class="overview-account-row is-selected" data-overview-account-row="cursor" data-overview-account-key="account:${b.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`));
+  assert.match(selected, /overview-account-summary-title">Second account</);
+  assert.match(selected, /overview-account-window-bar tone-cool[\s\S]*?overview-account-window-label">Session[\s\S]*?overview-account-window-pct">24%/);
+  assert.match(selected, /data-shown-account="cursor@b"/);
+  context.overviewSelectedAccountFor.set('cursor', `account:${a.id}`);
+  const selectedMaxed = context.renderQuotaOverview();
+  assert.match(selectedMaxed, /overview-account-summary-title">first@example\.test</);
+  assert.match(selectedMaxed, /overview-account-window-bar tone-hot[\s\S]*?overview-account-window-pct">100%/);
+  assert.match(selectedMaxed, /data-shown-account="cursor@a"/);
+  context.overviewSelectedAccountFor.delete('cursor');
 
   context.overviewExpiringOpen = true;
   let expiring = context.renderQuotaOverview();
@@ -540,6 +579,278 @@ test('all overview views keep one vendor title and use the selected Cursor accou
   context.userSelectedAccountFor.set('cursor', b.id);
   expiring = context.renderQuotaOverview();
   assert.match(expiring, /class="expiring-remain">80min/);
+});
+
+const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const rowContextTarget = raw => ({
+  closest: selector => selector === '[data-card-account], [data-card-pin]' ? { dataset: { cardAccount: raw } } : null,
+});
+
+function multiAccountOverrides(snapshots, extra = {}) {
+  const byId = id => snapshots.find(snapshot => snapshot.id === id);
+  const maxed = snapshot => snapshot.status === 'ok' && snapshot.metrics.some(metric => metric.used_percent !== null && metric.used_percent >= 99.5);
+  const session = snapshot => snapshot.metrics.find(metric => metric.label === 'Session' || metric.label === '5 小时额度');
+  return {
+    t: (key, vars) => {
+      if (key === 'overview.healthSummary') return `${vars.ok} ok/${vars.bad} bad`;
+      if (key === 'overview.healthAllOk') return `${vars.total} all`;
+      if (key === 'overview.resetsIn') return `${vars.time} reset`;
+      if (key === 'overview.accountSummary') return `${vars.available}/${vars.total}`;
+      return key;
+    },
+    uiIcon: name => `<svg data-icon="${name}"></svg>`,
+    isSnapshotMaxed: maxed,
+    accountHealthDot: id => {
+      const snapshot = byId(id);
+      if (!snapshot) return 'gray';
+      if (snapshot.status === 'error') return 'error';
+      if (snapshot.status === 'needs_setup') return 'yellow';
+      if (snapshot.status !== 'ok') return 'gray';
+      return maxed(snapshot) ? 'red' : 'green';
+    },
+    extractOverviewQuota: snapshot => ({
+      status: snapshot.status === 'error' ? 'error' : snapshot.status === 'needs_setup' ? 'needs_setup' : 'ok',
+      window: '5h',
+      usedPercent: session(snapshot)?.used_percent ?? 0,
+      resetsAt: null,
+      notStarted: Boolean(session(snapshot)?.pace?.not_started),
+      metricLabel: session(snapshot)?.label ?? 'Session',
+      metricDetail: null,
+      derivedCeiling: false,
+      valueText: null,
+      periodFallback: false,
+      isMaxed: (session(snapshot)?.used_percent ?? 0) >= 99.5,
+    }),
+    overviewCardHint: (_snapshot, quota) => quota.notStarted
+      ? { text: 'not-started' }
+      : quota.status === 'error'
+        ? { text: 'failed' }
+        : { text: '4h', resetAt: Date.now() + 4 * 3_600_000 },
+    overviewFailureLabel: snapshot => snapshot.status === 'error' ? 'Sign in again' : snapshot.status,
+    ...extra,
+  };
+}
+
+test('generic multi-account ring tile renders collapsed/expanded rows, truthful maxed/error states, and per-row archive targets', () => {
+  const codex = { id: 'codex', name: 'Codex — default@example.test', status: 'ok', metrics: [
+    { kind: 'progress', label: 'Session', used_percent: 0, pace: { not_started: true } },
+    { kind: 'progress', label: 'Weekly', used_percent: 100 },
+  ] };
+  const codexB = { id: 'codex@b', name: 'Codex — b@example.test', status: 'ok', metrics: [
+    { kind: 'progress', label: 'Session', used_percent: 10 },
+    { kind: 'progress', label: 'Weekly', used_percent: 20 },
+  ] };
+  const codexC = { id: 'codex@c', name: 'Codex — c@example.test', status: 'error', error: 'token expired', metrics: [] };
+  const snapshots = [codex, codexB, codexC];
+  const accounts = [
+    { id: 'codex', email: 'default@example.test' },
+    { id: 'codex@b', email: 'b@example.test' },
+    { id: 'codex@c', email: 'c@example.test' },
+  ];
+  const context = overviewFixture('codex', snapshots, accounts, {
+    codex: { note: 'ChatGPT' }, 'codex@b': { note: 'Account B' }, 'codex@c': { note: 'Account C' },
+  }, false, multiAccountOverrides(snapshots, {
+    accountAvailabilitySummary: () => ({ total: 3, available: 2, unavailable: 1 }),
+  }));
+  context.config.overviewStyle = 'rings';
+  const collapsed = context.renderQuotaOverview();
+  assert.match(collapsed, /class="overview-item overview-account-card tone-normal"/);
+  assert.match(collapsed, /<span class="overview-item-name is-note">ChatGPT<\/span>/);
+  assert.match(collapsed, /data-overview-acct-fold="codex" aria-expanded="false"/);
+  assert.match(collapsed, /overview-acct-toggle-ratio"><b class="overview-acct-toggle-avail">2<\/b><span>\/<\/span><b class="overview-acct-toggle-total">3<\/b>/);
+  assert.match(collapsed, /data-icon="caretDown"/);
+  assert.match(collapsed, /ring-text usage-cool[^>]*>10%/);
+  assert.match(collapsed, /overview-account-summary-primary">4h reset</);
+  assert.match(collapsed, /overview-account-summary-health">2 ok\/1 bad</);
+  assert.doesNotMatch(collapsed, /overview-dot /, 'no duplicate status dot beside the title');
+  assert.doesNotMatch(collapsed, /overview-account-row/, 'rows stay hidden while collapsed');
+
+  context.config.overviewExpanded.push('codex');
+  const expanded = context.renderQuotaOverview();
+  assert.match(expanded, /class="overview-item overview-account-card[^"]*is-expanded/);
+  assert.match(expanded, /data-overview-acct-fold="codex" aria-expanded="true"/);
+  assert.match(expanded, /data-icon="caretUp"/);
+  const accountRowRegex = (family, id) => new RegExp(`data-overview-account-key="account:${escapeRegExp(id)}" data-card-account="${escapeRegExp(family)}\\|${escapeRegExp(id)}"[\\s\\S]*?</button>`);
+  const bareRow = expanded.match(accountRowRegex('codex', 'codex'));
+  assert.ok(bareRow, 'bare account row has data-card-account hook');
+  assert.match(bareRow[0], /acct-dot red/);
+  assert.match(bareRow[0], /overview-account-row-bar is-blank/);
+  assert.match(bareRow[0], /overview-account-row-text is-status">overview\.exhausted/);
+  const bRow = expanded.match(accountRowRegex('codex', 'codex@b'));
+  assert.ok(bRow, 'healthy account row has data-card-account hook');
+  assert.match(bRow[0], /acct-dot green/);
+  assert.match(bRow[0], /overview-account-row-bar tone-cool[^>]*><i style="width:10%"/);
+  assert.match(bRow[0], /overview-account-row-text">10%/);
+  const cRow = expanded.match(accountRowRegex('codex', 'codex@c'));
+  assert.ok(cRow, 'errored account row has data-card-account hook');
+  assert.match(cRow[0], /acct-dot error/);
+  assert.match(cRow[0], /overview-account-row-bar is-blank/);
+  assert.match(cRow[0], /overview-account-row-text is-status">Sign in again</);
+
+  // Right-clicking each row resolves that exact account through the shared menu resolver.
+  for (const [rowMatch, expectedTarget] of [[bareRow, undefined], [bRow, 'codex@b'], [cRow, 'codex@c']]) {
+    const raw = rowMatch[0].match(/data-card-account="([^"]+)"/)[1];
+    const contextAccount = menuAccountContext('codex', rowContextTarget(raw));
+    const snapshot = snapshots.find(item => item.id === raw.split('|')[1]);
+    const target = cardMenuArchiveTarget('codex', contextAccount, contextAccount, accounts, snapshot);
+    assert.equal(target?.id, expectedTarget);
+    if (expectedTarget === undefined) assert.equal(archiveBlockReason('codex', contextAccount), 'codex-cli');
+  }
+
+  // Selecting the errored row shows its truthful status instead of fake bars.
+  context.overviewSelectedAccountFor.set('codex', 'account:codex@c');
+  const errorSelected = context.renderQuotaOverview();
+  assert.match(errorSelected, /class="overview-account-row is-selected is-alert" data-overview-account-row="codex" data-overview-account-key="account:codex@c"/);
+  assert.match(errorSelected, /overview-account-summary-title">Account C</);
+  assert.match(errorSelected, /overview-account-summary-status">Sign in again</);
+  assert.doesNotMatch(errorSelected, /overview-account-window-bars/);
+  assert.match(errorSelected, /ring-progress is-error[^>]*stroke="var\(--usage-error\)"/);
+  assert.match(errorSelected, /data-shown-account="codex@c"/);
+
+  // Selecting the maxed bare account shows its real 5h + weekly bars (0% and 100%).
+  context.overviewSelectedAccountFor.set('codex', 'account:codex');
+  const maxedSelected = context.renderQuotaOverview();
+  assert.match(maxedSelected, /overview-account-summary-title">default@example\.test</);
+  assert.match(maxedSelected, /overview-account-window-bar tone-cool[\s\S]*?overview-account-window-label">Session[\s\S]*?overview-account-window-pct">0%/);
+  assert.match(maxedSelected, /overview-account-window-bar tone-hot[\s\S]*?overview-account-window-label">Weekly[\s\S]*?overview-account-window-pct">100%/);
+  assert.match(maxedSelected, /ring-text usage-hot[^>]*>100%/);
+  assert.match(maxedSelected, /data-shown-account="codex"/);
+  assert.doesNotMatch(maxedSelected, /overview-account-row-bar tone-cool[^>]*><i style="width:0%/);
+});
+
+test('OpenDesign rows stay aligned with the shared component and the bare row archives its linked account', () => {
+  const first = { id: 'opendesign@first', account_card_id: 'opendesign@first', name: 'OpenDesign — first', status: 'ok', metrics: [
+    { kind: 'progress', label: '5 小时额度', used_percent: 0.4 },
+    { kind: 'progress', label: '7 天额度', used_percent: 10 },
+  ] };
+  const bare = { id: 'opendesign', account_card_id: 'opendesign@first', name: 'OpenDesign—first', status: 'ok', metrics: first.metrics };
+  const second = { id: 'opendesign@second', account_card_id: 'opendesign@second', name: 'OpenDesign — second', status: 'ok', metrics: [
+    { kind: 'progress', label: '5 小时额度', used_percent: 0 },
+    { kind: 'progress', label: '7 天额度', used_percent: 100 },
+  ] };
+  const snapshots = [first, bare, second];
+  const accounts = [
+    { id: 'opendesign@first', label: 'first' },
+    { id: 'opendesign@second', label: 'second' },
+  ];
+  const context = overviewFixture('opendesign', snapshots, accounts, {
+    'opendesign@first': { note: 'Account One' },
+    'opendesign@second': { note: 'Account Two' },
+  }, false, multiAccountOverrides(snapshots, {
+    accountAvailabilitySummary: () => ({ total: 2, available: 1, unavailable: 1 }),
+  }));
+  context.config.overviewStyle = 'rings';
+  context.config.overviewExpanded.push('opendesign');
+  const html = context.renderQuotaOverview();
+  assert.match(html, /data-overview-acct-fold="opendesign" aria-expanded="true"/);
+  assert.match(html, /overview-acct-toggle is-partial" data-overview-acct-fold="opendesign"/);
+  assert.match(html, /overview-account-summary-health">1 ok\/1 bad</);
+  assert.match(html, /overview-account-summary-primary">4h reset</);
+  const rows = [...html.matchAll(/class="overview-account-row([^"]*)" data-overview-account-row="opendesign" data-overview-account-key="([^"]+)" data-card-account="opendesign\|([^"]+)"/g)];
+  assert.deepEqual(rows.map(row => [row[2], row[3]]), [
+    ['account:opendesign', 'opendesign'],
+    ['account:opendesign@second', 'opendesign@second'],
+  ]);
+  const secondRow = rows.find(row => row[2] === 'account:opendesign@second');
+  assert.ok(secondRow);
+  assert.match(html, new RegExp(`data-overview-account-key="account:opendesign@second"[\\s\\S]*?overview-account-row-bar is-blank[\\s\\S]*?overview-account-row-text is-status">overview\\.exhausted`));
+  const contextAccount = menuAccountContext('opendesign', rowContextTarget('opendesign|opendesign'));
+  assert.equal(contextAccount, 'opendesign');
+  assert.equal(cardMenuArchiveTarget('opendesign', contextAccount, contextAccount, accounts, bare)?.id, 'opendesign@first');
+
+  context.overviewSelectedAccountFor.set('opendesign', 'account:opendesign@second');
+  const selected = context.renderQuotaOverview();
+  assert.match(selected, /overview-account-summary-title">Account Two</);
+  assert.match(selected, /overview-account-window-bar tone-cool[\s\S]*?overview-account-window-label">5 小时额度[\s\S]*?overview-account-window-pct">0%/);
+  assert.match(selected, /overview-account-window-bar tone-hot[\s\S]*?overview-account-window-label">7 天额度[\s\S]*?overview-account-window-pct">100%/);
+  assert.match(selected, /ring-text usage-hot[^>]*>100%/);
+});
+
+test('multi-key families use the same generic ring tile with clickable key rows', () => {
+  const snap = { id: 'tavily', name: 'Tavily', status: 'ok', metrics: [
+    { label: 'Credits', kind: 'text', value: '$1.00' },
+    { label: 'Tavily key 1', kind: 'progress', used_percent: 0, available: true },
+    { label: 'Tavily key 2', kind: 'progress', used_percent: 50, available: true },
+    { label: 'Tavily key 3', kind: 'progress', used_percent: 0, available: false, detail: 'invalid key' },
+  ] };
+  const keyRows = metrics => (metrics ?? []).filter(metric => metric.available === true || metric.available === false);
+  const context = overviewFixture('tavily', [snap], [], {}, false, multiAccountOverrides([snap], {
+    keyAvailabilityRows: keyRows,
+    keyAvailabilityCounts: metrics => {
+      const rows = keyRows(metrics);
+      return { total: rows.length, available: rows.filter(row => row.available === true).length };
+    },
+    keyAvailabilitySummary: () => null,
+  }));
+  context.config.overviewStyle = 'rings';
+  context.config.overviewExpanded.push('tavily');
+  const html = context.renderQuotaOverview();
+  assert.match(html, /overview-account-card/);
+  assert.match(html, /overview-acct-toggle-ratio"><b class="overview-acct-toggle-avail">2<\/b><span>\/<\/span><b class="overview-acct-toggle-total">3<\/b>/);
+  assert.match(html, /overview-account-summary-health">2 ok\/1 bad</);
+  assert.match(html, /data-overview-account-key="key:Tavily key 1"/);
+  assert.match(html, /data-overview-account-key="key:Tavily key 2"[\s\S]*?overview-account-row-bar tone-cool[^>]*><i style="width:50%"/);
+  assert.match(html, /data-overview-account-key="key:Tavily key 3"[\s\S]*?overview-account-row-bar is-blank[\s\S]*?overview-account-row-text is-status">overview\.queryFailed/);
+  assert.doesNotMatch(html, /data-card-account=/);
+  context.overviewSelectedAccountFor.set('tavily', 'key:Tavily key 2');
+  const selected = context.renderQuotaOverview();
+  assert.match(selected, /overview-account-summary-title">Tavily key 2</);
+  assert.match(selected, /overview-account-window-bar tone-cool[\s\S]*?overview-account-window-label">Tavily key 2[\s\S]*?overview-account-window-pct">50%/);
+});
+
+test('multi-account selection toggles and collapse resets back to the aggregate summary', () => {
+  const calls = { patches: [], renders: 0 };
+  const context = load(['toggleOverviewAccountSelection', 'toggleOverviewFamilyExpanded'], {
+    overviewSelectedAccountFor: new Map(),
+    config: { overviewExpanded: ['opendesign'] },
+    patchConfig: patch => { calls.patches.push(patch); return Promise.resolve(); },
+    requestRender: () => { calls.renders += 1; },
+  });
+  context.toggleOverviewAccountSelection('opendesign', 'account:b');
+  assert.equal(context.overviewSelectedAccountFor.get('opendesign'), 'account:b');
+  context.toggleOverviewAccountSelection('opendesign', 'account:b');
+  assert.equal(context.overviewSelectedAccountFor.has('opendesign'), false);
+  context.toggleOverviewAccountSelection('opendesign', 'account:c');
+  context.toggleOverviewFamilyExpanded('opendesign');
+  assert.deepEqual(Array.from(context.config.overviewExpanded), []);
+  assert.equal(context.overviewSelectedAccountFor.has('opendesign'), false, 'collapsing clears the selected row');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.patches)), [{ overviewExpanded: [] }]);
+  assert.equal(calls.renders, 4);
+  context.toggleOverviewFamilyExpanded('opendesign');
+  assert.deepEqual(Array.from(context.config.overviewExpanded), ['opendesign']);
+  assert.equal(context.overviewSelectedAccountFor.has('opendesign'), false);
+});
+
+test('usage tone thresholds and real-window bar construction follow the shared rule', () => {
+  assert.equal(overviewUsageTone(0), 'cool');
+  assert.equal(overviewUsageTone(59), 'cool');
+  assert.equal(overviewUsageTone(60), 'warm');
+  assert.equal(overviewUsageTone(74), 'warm');
+  assert.equal(overviewUsageTone(75), 'hot');
+  assert.equal(overviewUsageTone(100), 'hot');
+  assert.equal(overviewUsageTone(null), 'cool');
+  const bars = overviewWindowBars([
+    { label: '5h', usedPercent: 12 },
+    { label: '7d', usedPercent: 68 },
+    { label: 'month', usedPercent: 80 },
+    { label: 'extra', usedPercent: 40 },
+  ], true);
+  assert.deepEqual(bars, [
+    { label: '5h', usedPercent: 12, shownPercent: 12, tone: 'cool' },
+    { label: '7d', usedPercent: 68, shownPercent: 68, tone: 'warm' },
+    { label: 'month', usedPercent: 80, shownPercent: 80, tone: 'hot' },
+  ]);
+  assert.deepEqual(overviewWindowBars([
+    { label: '5h', usedPercent: 20 },
+    { label: '7d', usedPercent: 100 },
+    { label: 'missing', usedPercent: null },
+  ], false), [
+    { label: '5h', usedPercent: 20, shownPercent: 80, tone: 'cool' },
+    { label: '7d', usedPercent: 100, shownPercent: 0, tone: 'hot' },
+  ]);
+  const translate = (key, vars) => `${key}:${JSON.stringify(vars)}`;
+  assert.equal(overviewHealthSummary(3, 3, translate), 'overview.healthAllOk:{"total":3}');
+  assert.equal(overviewHealthSummary(1, 2, translate), 'overview.healthSummary:{"ok":1,"bad":1}');
 });
 
 test('overview identifies real bare defaults without borrowing an unrelated saved account', () => {

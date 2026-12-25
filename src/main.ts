@@ -38,6 +38,7 @@ import { placeContextSubmenu } from "./ui/contextMenuPlacement";
 import { enabledOverviewQuotaPools, hiddenOverviewPoolsAfterChange, overviewQuotaPools } from "./overviewQuotaPools";
 import type { OverviewQuotaPool } from "./overviewQuotaPools";
 import { foldSpendLegend, groupSpendModels, type ModelSpend, type SpendModelChannel, type SpendWindow } from "./spendModels";
+import { overviewHealthSummary, overviewUsageTone, overviewWindowBars, type OverviewUsageTone, type OverviewWindowBar } from "./overviewMultiAccount";
 import { archiveBlockReason, cardMenuArchiveTarget, menuAccountContext } from "./accountMenu";
 import {
   SMART_GROUPING_FAMILY_IDS,
@@ -1573,6 +1574,30 @@ let lastMeterSamples: MeterSampleSeries[] = [];
 /// Tracks manual account-tab selections made by the user in the current view.
 /// Cleared on popover reopening or account mutations.
 const userSelectedAccountFor = new Map<string, string>();
+
+/// Session-only selected account/key row in the generic multi-account ring
+/// tile. Cleared when the popover reopens or the tile collapses.
+const overviewSelectedAccountFor = new Map<string, string>();
+
+function toggleOverviewAccountSelection(family: string, key: string): void {
+  if (overviewSelectedAccountFor.get(family) === key) overviewSelectedAccountFor.delete(family);
+  else overviewSelectedAccountFor.set(family, key);
+  requestRender();
+}
+
+function toggleOverviewFamilyExpanded(family: string): void {
+  const expanded = [...(config.overviewExpanded ?? [])];
+  const idx = expanded.indexOf(family);
+  if (idx >= 0) {
+    expanded.splice(idx, 1);
+    overviewSelectedAccountFor.delete(family);
+  } else {
+    expanded.push(family);
+  }
+  config.overviewExpanded = expanded;
+  void patchConfig({ overviewExpanded: expanded });
+  requestRender();
+}
 
 /// Determines which account snapshot to display on the provider's home card.
 /// When a multi-account provider's default account is exhausted / maxed out (red dot),
@@ -7005,6 +7030,24 @@ interface OverviewItem {
   accountSummary: { total: number; available: number; unavailable: number };
 }
 
+interface OverviewAccountCardEntry {
+  key: string;
+  kind: "account" | "key";
+  accountId: string;
+  label: string;
+  dot: "red" | "green" | "gray" | "yellow" | "error";
+  snapshot: Snapshot;
+  statusLabel: string;
+  isError: boolean;
+  isMaxed: boolean;
+  pct: number | null;
+  shownPct: number | null;
+  tone: OverviewUsageTone;
+  rowText: string;
+  title: string;
+  bars: OverviewWindowBar[];
+}
+
 /// A grouped overview panel: untagged cards first, then one sub-header per
 /// card group. Status stays on each card, so a group does not split when a
 /// provider reaches its limit and later recovers.
@@ -7443,8 +7486,328 @@ function renderQuotaOverview(): string {
       </div>`;
   };
 
+  const buildOverviewAccountEntry = (family: string, account: Snapshot): OverviewAccountCardEntry => {
+    const label = overviewAccountIdentity(account, family) || account.name;
+    const dot = accountHealthDot(account.id);
+    const readings = visibleOverviewPools(family, extractOverviewPools(account));
+    const rawBars = readings.length
+      ? readings.map(({ pool, quota: poolQuota }) => ({
+          label: t(pool.labelKey),
+          usedPercent: poolQuota.window === null || poolQuota.status === "error" || poolQuota.status === "needs_setup" || poolQuota.status === "no_data"
+            ? null
+            : poolQuota.usedPercent,
+        }))
+      : (() => {
+          const progress = account.metrics.filter((metric) =>
+            metric.kind === "progress" && metric.used_percent !== null && !isDerivedCeilingDetail(metric.detail));
+          const core = progress.filter(isCoreQuotaMetric);
+          const ordered = core.length ? core : progress;
+          return ordered.map((metric) => ({
+            label: displayMetricLabel(metric.label),
+            usedPercent: metric.used_percent,
+          }));
+        })();
+    const bars = overviewWindowBars(rawBars, showsUsed());
+    const failed = account.status !== "ok" || Boolean(account.limited);
+    if (failed) {
+      const statusLabel = account.limited ? t("overview.failure.unsupported") : overviewFailureLabel(account);
+      return {
+        key: `account:${account.id}`, kind: "account", accountId: account.id, label, dot, snapshot: account,
+        statusLabel, isError: true, isMaxed: false, pct: null, shownPct: null, tone: "hot",
+        rowText: statusLabel, title: `${label}: ${statusLabel}`, bars: [],
+      };
+    }
+    const quota = extractOverviewQuota(account);
+    const reading = overviewTextReading(quota.valueText);
+    const hint = overviewCardHint(account, quota, reading, reading);
+    const valueText = reading ?? (quota.status === "no_data" ? "—" : hint.text);
+    const detail = quota.valueText ? displayMetricDetail(quota.valueText) : hint.text;
+    const maxed = isSnapshotMaxed(account);
+    const pct = quota.window === null ? null : quota.isMaxed ? 100 : Math.round(quota.usedPercent);
+    const shownPct = pct === null ? null : Math.max(0, Math.min(100, showsUsed() ? pct : 100 - pct));
+    const tone = overviewUsageTone(pct);
+    if (maxed) {
+      const barSummary = bars.map((bar) => `${bar.label} ${bar.shownPercent}%`).join(" · ");
+      return {
+        key: `account:${account.id}`, kind: "account", accountId: account.id, label, dot, snapshot: account,
+        statusLabel: "", isError: false, isMaxed: true, pct, shownPct, tone: "hot",
+        rowText: t("overview.exhausted"),
+        title: `${label}: ${t("overview.exhausted")}${barSummary ? ` · ${barSummary}` : ""}`, bars,
+      };
+    }
+    return {
+      key: `account:${account.id}`, kind: "account", accountId: account.id, label, dot, snapshot: account,
+      statusLabel: "", isError: false, isMaxed: false, pct, shownPct, tone,
+      rowText: shownPct !== null ? `${shownPct}%` : valueText,
+      title: pct === null ? `${label}: ${detail}` : `${label}: ${quotaPctLabel(pct)} · ${detail}`,
+      bars,
+    };
+  };
+
+  const buildOverviewKeyEntry = (metric: Metric, shownSnap: Snapshot): OverviewAccountCardEntry => {
+    const label = displayMetricLabel(metric.label);
+    const available = metric.available === true;
+    const pct = metric.kind === "progress" && metric.used_percent !== null
+      ? Math.max(0, Math.min(100, Math.round(metric.used_percent)))
+      : null;
+    const shownPct = pct === null ? null : showsUsed() ? pct : 100 - pct;
+    const tone = overviewUsageTone(pct);
+    const detail = metric.value ?? metric.detail ?? "";
+    const reading = overviewTextReading(metric.value ?? metric.detail);
+    const valueText = reading ?? metric.value ?? "—";
+    const bars = available
+      ? overviewWindowBars([{ label, usedPercent: metric.kind === "progress" ? metric.used_percent : null }], showsUsed())
+      : [];
+    if (!available) {
+      const statusLabel = t("overview.queryFailed");
+      return {
+        key: `key:${metric.label}`, kind: "key", accountId: "", label, dot: "red", snapshot: shownSnap,
+        statusLabel, isError: true, isMaxed: false, pct: null, shownPct: null, tone: "hot",
+        rowText: statusLabel, title: `${label}: ${detail || statusLabel}`, bars: [],
+      };
+    }
+    return {
+      key: `key:${metric.label}`, kind: "key", accountId: "", label, dot: "green", snapshot: shownSnap,
+      statusLabel: "", isError: false, isMaxed: false, pct, shownPct, tone,
+      rowText: shownPct !== null ? `${shownPct}%` : valueText,
+      title: pct === null
+        ? `${label}: ${valueText}`
+        : `${label}: ${quotaPctLabel(pct)} · ${detail}`,
+      bars,
+    };
+  };
+
+  const overviewMultiAccountEntries = (item: OverviewItem): { entries: OverviewAccountCardEntry[]; usingKeys: boolean } => {
+    const keyRows = keyAvailabilityRows(item.shownSnap.metrics);
+    if (keyRows.length > 1) {
+      return {
+        entries: keyRows.map((metric) => buildOverviewKeyEntry(metric, item.shownSnap)),
+        usingKeys: true,
+      };
+    }
+    return {
+      entries: overviewAccountSnapshots(item.family).map((account) => buildOverviewAccountEntry(item.family, account)),
+      usingKeys: false,
+    };
+  };
+
+  /// Generic Option A multi-account ring tile: one top row (icon + vendor +
+  /// active/total toggle), a compact ring + summary block, and clickable
+  /// account/key rows that synchronize the summary with that entry's real
+  /// quota windows. Shared by every multi-account/multi-key family.
+  const multiAccountRingHtml = (item: OverviewItem): string => {
+    const { shownSnap, family, jumpId, displayName, hoverName, quota, accountSummary } = item;
+    const { entries, usingKeys } = overviewMultiAccountEntries(item);
+    const origin = shownSnap.dashboard_url ?? undefined;
+    const visual = providerVisual(jumpId || family, origin);
+    const icon = visual?.iconSvg ?? `<span class="icon-fallback">${escapeHtml(providerDisplayName(family).slice(0, 2))}</span>`;
+    const total = usingKeys ? entries.length : Math.max(entries.length, accountSummary.total);
+    const available = usingKeys
+      ? entries.filter((entry) => entry.dot === "green" && !entry.isError).length
+      : Math.min(total, Math.max(0, accountSummary.available));
+    const unavailable = Math.max(0, total - available);
+    const stateClass = available <= 0 ? "is-empty" : available >= total ? "is-ready" : "is-partial";
+    const foldCount = Math.max(total, entries.length);
+    const expanded = !overviewAcctFolded(family, foldCount);
+    if (!expanded && overviewSelectedAccountFor.has(family)) overviewSelectedAccountFor.delete(family);
+    const selectedKey = expanded ? overviewSelectedAccountFor.get(family) : undefined;
+    const selected = selectedKey ? entries.find((entry) => entry.key === selectedKey) : undefined;
+    if (selectedKey && !selected) overviewSelectedAccountFor.delete(family);
+
+    const reading = overviewTextReading(quota.valueText);
+    const textHeadline = reading && reading.length <= 6 ? reading : null;
+    const hint = overviewCardHint(shownSnap, quota, reading, textHeadline);
+    const aggregatePrimary = quota.status === "error" || quota.status === "needs_setup"
+      ? hint.text
+      : quota.isMaxed
+        ? t("overview.exhausted")
+        : hint.resetAt && hint.text
+          ? t("overview.resetsIn", { time: hint.text })
+          : hint.text;
+    const healthText = overviewHealthSummary(available, total, t);
+
+    let itemTone = "normal";
+    if (quota.status === "error") itemTone = "error";
+    else if (quota.status === "needs_setup") itemTone = "warn";
+    else if (quota.isMaxed) itemTone = "maxed";
+    else if (quota.window !== null && overviewUsageTone(quota.usedPercent) !== "cool") itemTone = "warn";
+
+    let fullTooltip = overviewHoverTip(shownSnap, quota, hoverName);
+    const peakRule = PEAK_RULES[family];
+    if (peakRule) {
+      const peakPrefix = isProviderInPeak(family) ? `${t("peak.now")} ` : "";
+      fullTooltip += ` · ${peakPrefix}${t(peakRule.tipKey)}`;
+    }
+
+    const r = 16;
+    const cx = 22;
+    const cy = 22;
+    const circumference = 100.53;
+    const ringHtml = (opts: {
+      used: number | null;
+      label: string;
+      tone?: OverviewUsageTone;
+      error?: boolean;
+      unknown?: boolean;
+      aria?: string;
+    }): string => {
+      const stroke = opts.error
+        ? "var(--usage-error)"
+        : opts.tone === "hot"
+          ? "var(--usage-hot)"
+          : opts.tone === "warm"
+            ? "var(--usage-warm)"
+            : opts.tone === "cool"
+              ? "var(--usage-cool)"
+              : "var(--muted-foreground)";
+      const progress = opts.error
+        ? `<circle class="ring-progress is-error" cx="${cx}" cy="${cy}" r="${r}" stroke="${stroke}" stroke-width="3.2" fill="none" />`
+        : opts.used === null
+          ? opts.unknown
+            ? `<circle class="ring-progress is-unknown" cx="${cx}" cy="${cy}" r="${r}" stroke="var(--muted-foreground)" stroke-width="3.2" fill="none" stroke-dasharray="3 4" />`
+            : ""
+          : `<circle class="ring-progress" cx="${cx}" cy="${cy}" r="${r}" stroke="${stroke}" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${(circumference * (1 - Math.max(0, Math.min(100, opts.used)) / 100)).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" />`;
+      const textClass = opts.error
+        ? " is-error"
+        : opts.unknown
+          ? " is-unknown"
+          : opts.used === null
+            ? " is-nodata"
+            : opts.tone
+              ? ` usage-${opts.tone}`
+              : "";
+      return `<span class="overview-account-ring">
+        <svg width="40" height="40" viewBox="0 0 44 44" class="overview-ring" role="img"${opts.aria ? ` aria-label="${escapeHtml(opts.aria)}"` : ""}>
+          <circle class="ring-track" cx="${cx}" cy="${cy}" r="${r}" stroke="var(--border)" stroke-width="3.2" fill="none" opacity="0.4" />
+          ${progress}
+          <text class="ring-text${textClass}" x="${cx}" y="${cy + 4}" text-anchor="middle">${escapeHtml(opts.label)}</text>
+        </svg>
+      </span>`;
+    };
+
+    const aggregateRing = (() => {
+      if (quota.status === "error") {
+        return ringHtml({ used: null, label: "!", error: true, aria: overviewFailureLabel(shownSnap) });
+      }
+      if (quota.status === "needs_setup") return ringHtml({ used: null, label: "—" });
+      if (quota.isMaxed) {
+        const shown = showsUsed() ? 100 : 0;
+        return ringHtml({ used: shown, label: `${shown}%`, tone: "hot", aria: quotaPctLabel(100) });
+      }
+      if (quota.window !== null) {
+        const pct = Math.max(0, Math.min(100, Math.round(quota.usedPercent)));
+        const shown = showsUsed() ? pct : 100 - pct;
+        return ringHtml({ used: shown, label: `${shown}%`, tone: overviewUsageTone(pct), aria: quotaPctLabel(pct) });
+      }
+      if (quota.status === "text" && textHeadline) {
+        return ringHtml({ used: null, label: textHeadline, unknown: true });
+      }
+      return ringHtml({ used: null, label: "—" });
+    })();
+
+    const selectedRing = selected
+      ? (() => {
+          if (selected.isError) {
+            return ringHtml({ used: null, label: "!", error: true, aria: selected.statusLabel });
+          }
+          if (selected.isMaxed) {
+            const shown = showsUsed() ? 100 : 0;
+            return ringHtml({ used: shown, label: `${shown}%`, tone: "hot", aria: quotaPctLabel(100) });
+          }
+          const best = selected.bars.reduce<OverviewWindowBar | null>(
+            (top, bar) => !top || bar.usedPercent > top.usedPercent ? bar : top,
+            null,
+          );
+          if (best) {
+            const used = Math.round(best.usedPercent);
+            const shown = showsUsed() ? used : 100 - used;
+            return ringHtml({ used: shown, label: `${shown}%`, tone: overviewUsageTone(used), aria: quotaPctLabel(used) });
+          }
+          if (selected.shownPct !== null) {
+            return ringHtml({
+              used: selected.shownPct,
+              label: `${selected.shownPct}%`,
+              tone: selected.tone,
+              aria: quotaPctLabel(selected.pct ?? 0),
+            });
+          }
+          return ringHtml({ used: null, label: "—" });
+        })()
+      : aggregateRing;
+
+    const selectedInfoHtml = selected
+      ? (() => {
+          let detailHtml = `<div class="overview-account-summary-line">${escapeHtml(selected.rowText)}</div>`;
+          if (selected.isError) {
+            detailHtml = `<div class="overview-account-summary-status">${escapeHtml(selected.statusLabel)}</div>`;
+          } else if (selected.bars.length) {
+            detailHtml = `<div class="overview-account-window-bars">${selected.bars.map((bar) => `<div class="overview-account-window-bar tone-${bar.tone}">
+                <span class="overview-account-window-label">${escapeHtml(bar.label)}</span>
+                <span class="overview-account-window-track" aria-hidden="true"><i style="width:${bar.shownPercent}%"></i></span>
+                <b class="overview-account-window-pct">${bar.shownPercent}%</b>
+              </div>`).join("")}</div>`;
+          }
+          const staleHtml = selected.snapshot.stale && !selected.isError
+            ? `<div class="overview-account-summary-status is-stale">${escapeHtml(t("stale.lastFailed"))}</div>`
+            : "";
+          return `<div class="overview-account-summary-info is-selected">
+            <div class="overview-account-summary-title">${escapeHtml(selected.label)}</div>
+            ${staleHtml}
+            ${detailHtml}
+          </div>`;
+        })()
+      : `<div class="overview-account-summary-info">
+          <div class="overview-account-summary-primary">${escapeHtml(aggregatePrimary)}</div>
+          <div class="overview-account-summary-health">${escapeHtml(healthText)}</div>
+        </div>`;
+
+    const accountSummaryLabel = t("overview.accountSummary", { available, unavailable, total });
+    const toggleHtml = `<button type="button" class="overview-acct-toggle ${stateClass}" data-overview-acct-fold="${escapeHtml(family)}" aria-expanded="${expanded}" aria-label="${escapeHtml(accountSummaryLabel)}" title="${escapeHtml(accountSummaryLabel)}">
+      <span class="overview-acct-toggle-ratio"><b class="overview-acct-toggle-avail">${available}</b><span>/</span><b class="overview-acct-toggle-total">${total}</b></span>
+      <span class="overview-acct-toggle-caret" aria-hidden="true">${uiIcon(expanded ? "caretUp" : "caretDown")}</span>
+    </button>`;
+
+    const rowsHtml = expanded
+      ? entries.map((entry) => {
+          const isSelected = selected?.key === entry.key;
+          const accountAttr = entry.kind === "account"
+            ? ` data-card-account="${escapeHtml(`${family}|${entry.accountId}`)}"`
+            : "";
+          const blankBar = entry.shownPct === null || entry.isError || entry.isMaxed;
+          const barHtml = blankBar
+            ? `<span class="overview-account-row-bar is-blank" aria-hidden="true"></span>`
+            : `<span class="overview-account-row-bar tone-${entry.tone}" aria-hidden="true"><i style="width:${entry.shownPct}%"></i></span>`;
+          const textClass = blankBar ? " is-status" : "";
+          const alertClass = entry.isError || entry.isMaxed ? " is-alert" : "";
+          return `<button type="button" class="overview-account-row${isSelected ? " is-selected" : ""}${alertClass}" data-overview-account-row="${escapeHtml(family)}" data-overview-account-key="${escapeHtml(entry.key)}"${accountAttr} aria-pressed="${isSelected}" title="${escapeHtml(entry.title)}">
+            <span class="acct-dot ${entry.dot}"></span>
+            <span class="overview-account-row-name">${escapeHtml(entry.label)}</span>
+            ${barHtml}
+            <span class="overview-account-row-text${textClass}">${escapeHtml(entry.rowText)}</span>
+          </button>`;
+        }).join("")
+      : "";
+
+    const nameClass = cardNote(family) ? " is-note" : "";
+    return `<div class="overview-item overview-account-card tone-${itemTone}${expanded ? " is-expanded" : ""}" data-jump-provider="${escapeHtml(jumpId)}" data-shown-account="${escapeHtml(selected ? selected.snapshot.id : shownSnap.id)}" tabindex="0" title="${escapeHtml(fullTooltip)} · ${escapeHtml(t("overview.groupHint"))}">
+      <div class="overview-item-head">
+        <span class="overview-item-icon">${icon}</span>
+        <span class="overview-item-name${nameClass}">${escapeHtml(displayName)}</span>
+        ${toggleHtml}
+      </div>
+      <div class="overview-account-summary">
+        ${selectedRing}
+        ${selectedInfoHtml}
+      </div>
+      ${rowsHtml ? `<div class="overview-account-list">${rowsHtml}</div>` : ""}
+    </div>`;
+  };
+
   const barsView = config.overviewStyle === "bars";
   const overviewRender = (item: OverviewItem): string => {
+    if (!barsView && overviewMultiAccountEntries(item).entries.length > 1) {
+      return multiAccountRingHtml(item);
+    }
     if (!item.pools.length) return barsView ? barItemHtml(item) : itemHtml(item);
     const { shownSnap, family, jumpId, displayName, hoverName, pools, maxed, accountSummary } = item;
     const visual = providerVisual(jumpId, shownSnap.dashboard_url ?? undefined);
@@ -25935,14 +26298,15 @@ async function openSettingsPanel(): Promise<void> {
     }
     const overviewAcctFold = target.closest<HTMLElement>("[data-overview-acct-fold]");
     if (overviewAcctFold) {
-      const family = overviewAcctFold.dataset.overviewAcctFold!;
-      const expanded = [...(config.overviewExpanded ?? [])];
-      const idx = expanded.indexOf(family);
-      if (idx >= 0) expanded.splice(idx, 1);
-      else expanded.push(family);
-      config.overviewExpanded = expanded;
-      void patchConfig({ overviewExpanded: expanded });
-      requestRender();
+      toggleOverviewFamilyExpanded(overviewAcctFold.dataset.overviewAcctFold!);
+      return;
+    }
+    const overviewAccountRow = target.closest<HTMLElement>("[data-overview-account-row]");
+    if (overviewAccountRow) {
+      toggleOverviewAccountSelection(
+        overviewAccountRow.dataset.overviewAccountRow!,
+        overviewAccountRow.dataset.overviewAccountKey!,
+      );
       return;
     }
 
@@ -26629,6 +26993,7 @@ async function openSettingsPanel(): Promise<void> {
     dismissUpdateDialog?.();
     dismissWhatsNew?.(pendingFontGuide !== "skip");
     userSelectedAccountFor.clear();
+    overviewSelectedAccountFor.clear();
     // Release notes + configuration notice present on the first open after
     // launch; the queue keeps them one at a time and ahead of the tour.
     queueBootNotices();
