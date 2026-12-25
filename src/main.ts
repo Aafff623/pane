@@ -7035,7 +7035,10 @@ interface OverviewAccountCardEntry {
   kind: "account" | "key";
   accountId: string;
   label: string;
-  dot: "red" | "green" | "gray" | "yellow" | "error";
+  // Healthy/maxed overview rows use quota usage tone (cool/warm/hot);
+  // failed rows keep the health/error dot so errors stay visually distinct
+  // from a healthy account that merely has high usage.
+  dot: "red" | "green" | "gray" | "yellow" | "error" | OverviewUsageTone;
   snapshot: Snapshot;
   statusLabel: string;
   isError: boolean;
@@ -7488,7 +7491,7 @@ function renderQuotaOverview(): string {
 
   const buildOverviewAccountEntry = (family: string, account: Snapshot): OverviewAccountCardEntry => {
     const label = overviewAccountIdentity(account, family) || account.name;
-    const dot = accountHealthDot(account.id);
+    const healthDot = accountHealthDot(account.id);
     const readings = visibleOverviewPools(family, extractOverviewPools(account));
     const rawBars = readings.length
       ? readings.map(({ pool, quota: poolQuota }) => ({
@@ -7512,7 +7515,7 @@ function renderQuotaOverview(): string {
     if (failed) {
       const statusLabel = account.limited ? t("overview.failure.unsupported") : overviewFailureLabel(account);
       return {
-        key: `account:${account.id}`, kind: "account", accountId: account.id, label, dot, snapshot: account,
+        key: `account:${account.id}`, kind: "account", accountId: account.id, label, dot: healthDot, snapshot: account,
         statusLabel, isError: true, isMaxed: false, pct: null, shownPct: null, tone: "hot",
         rowText: statusLabel, title: `${label}: ${statusLabel}`, bars: [],
       };
@@ -7529,14 +7532,14 @@ function renderQuotaOverview(): string {
     if (maxed) {
       const barSummary = bars.map((bar) => `${bar.label} ${bar.shownPercent}%`).join(" · ");
       return {
-        key: `account:${account.id}`, kind: "account", accountId: account.id, label, dot, snapshot: account,
+        key: `account:${account.id}`, kind: "account", accountId: account.id, label, dot: "hot", snapshot: account,
         statusLabel: "", isError: false, isMaxed: true, pct, shownPct, tone: "hot",
         rowText: t("overview.exhausted"),
         title: `${label}: ${t("overview.exhausted")}${barSummary ? ` · ${barSummary}` : ""}`, bars,
       };
     }
     return {
-      key: `account:${account.id}`, kind: "account", accountId: account.id, label, dot, snapshot: account,
+      key: `account:${account.id}`, kind: "account", accountId: account.id, label, dot: tone, snapshot: account,
       statusLabel: "", isError: false, isMaxed: false, pct, shownPct, tone,
       rowText: shownPct !== null ? `${shownPct}%` : valueText,
       title: pct === null ? `${label}: ${detail}` : `${label}: ${quotaPctLabel(pct)} · ${detail}`,
@@ -7561,13 +7564,13 @@ function renderQuotaOverview(): string {
     if (!available) {
       const statusLabel = t("overview.queryFailed");
       return {
-        key: `key:${metric.label}`, kind: "key", accountId: "", label, dot: "red", snapshot: shownSnap,
+        key: `key:${metric.label}`, kind: "key", accountId: "", label, dot: "error", snapshot: shownSnap,
         statusLabel, isError: true, isMaxed: false, pct: null, shownPct: null, tone: "hot",
         rowText: statusLabel, title: `${label}: ${detail || statusLabel}`, bars: [],
       };
     }
     return {
-      key: `key:${metric.label}`, kind: "key", accountId: "", label, dot: "green", snapshot: shownSnap,
+      key: `key:${metric.label}`, kind: "key", accountId: "", label, dot: tone, snapshot: shownSnap,
       statusLabel: "", isError: false, isMaxed: false, pct, shownPct, tone,
       rowText: shownPct !== null ? `${shownPct}%` : valueText,
       title: pct === null
@@ -7603,7 +7606,7 @@ function renderQuotaOverview(): string {
     const icon = visual?.iconSvg ?? `<span class="icon-fallback">${escapeHtml(providerDisplayName(family).slice(0, 2))}</span>`;
     const total = usingKeys ? entries.length : Math.max(entries.length, accountSummary.total);
     const available = usingKeys
-      ? entries.filter((entry) => entry.dot === "green" && !entry.isError).length
+      ? entries.filter((entry) => !entry.isError).length
       : Math.min(total, Math.max(0, accountSummary.available));
     const unavailable = Math.max(0, total - available);
     const stateClass = available <= 0 ? "is-empty" : available >= total ? "is-ready" : "is-partial";
@@ -7624,7 +7627,11 @@ function renderQuotaOverview(): string {
         : hint.resetAt && hint.text
           ? t("overview.resetsIn", { time: hint.text })
           : hint.text;
-    const healthText = overviewHealthSummary(available, total, t);
+    const healthText = overviewHealthSummary({
+      healthy: entries.filter((entry) => !entry.isError && !entry.isMaxed).length,
+      maxed: entries.filter((entry) => !entry.isError && entry.isMaxed).length,
+      failed: entries.filter((entry) => entry.isError).length,
+    }, t);
 
     let itemTone = "normal";
     if (quota.status === "error") itemTone = "error";
@@ -7936,20 +7943,23 @@ function renderQuotaOverview(): string {
   return `
     <article class="provider quota-overview ${isFolded ? "is-folded" : ""}" data-provider="__overview__">
       <div class="provider-head">
-        <span class="overview-title-icon" title="${escapeHtml(t("overview.title"))}">
-          ${uiIcon("gauge")}
+        <span class="overview-head-main">
+          <span class="overview-title-icon" title="${escapeHtml(t("overview.title"))}">
+            ${uiIcon("gauge")}
+          </span>
+          <span class="provider-name">${escapeHtml(t("overview.title"))}</span>
+          <span class="overview-refreshing">${uiIcon("circleNotch")}<span class="overview-refreshing-text">${escapeHtml(t("footer.refreshing"))}</span></span>
+          <span class="overview-badges-tools">
+            <span class="overview-badges">${badgeHtml}</span>
+          </span>
         </span>
-        <span class="provider-name">${escapeHtml(t("overview.title"))}</span>
-        <span class="overview-refreshing">${uiIcon("circleNotch")}<span class="overview-refreshing-text">${escapeHtml(t("footer.refreshing"))}</span></span>
-        <span class="overview-badges-tools">
-          <span class="overview-badges">${badgeHtml}</span>
+        <span class="overview-head-tools">
+          ${styleTabs}
+          <button type="button" class="mini-btn overview-smart-grouping" data-overview-smart-grouping title="${escapeHtml(t("smartGrouping.open"))}" aria-label="${escapeHtml(t("smartGrouping.open"))}">${uiIcon("star")}<span>${escapeHtml(t("smartGrouping.open"))}</span></button>
+          <button type="button" class="card-refresh overview-expiring${overviewExpiringOpen ? " on" : ""}" data-overview-expiring title="${escapeHtml(t("overview.expiring"))}">⏱</button>
+          <button type="button" class="card-refresh overview-refresh" data-overview-refresh title="${escapeHtml(t("overview.refresh"))}">${uiIcon("arrowsClockwise")}</button>
+          ${foldChevron}
         </span>
-        <span class="spacer"></span>
-        ${styleTabs}
-        <button type="button" class="mini-btn overview-smart-grouping" data-overview-smart-grouping title="${escapeHtml(t("smartGrouping.open"))}">${uiIcon("star")}<span>${escapeHtml(t("smartGrouping.open"))}</span></button>
-        <button type="button" class="card-refresh overview-expiring${overviewExpiringOpen ? " on" : ""}" data-overview-expiring title="${escapeHtml(t("overview.expiring"))}">⏱</button>
-        <button type="button" class="card-refresh overview-refresh" data-overview-refresh title="${escapeHtml(t("overview.refresh"))}">${uiIcon("arrowsClockwise")}</button>
-        ${foldChevron}
       </div>
       ${isFolded ? "" : `<div class="overview-switch-row">
         ${groupTabs}

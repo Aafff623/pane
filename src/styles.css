@@ -9604,8 +9604,32 @@ body.no-glass .group-menu {
 .quota-overview .provider-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  row-gap: 4px;
   min-width: 0;
+  overflow: visible;
+}
+
+.quota-overview .overview-head-main,
+.quota-overview .overview-head-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  row-gap: 4px;
+  min-width: 0;
+}
+
+.quota-overview .overview-head-main {
+  flex: 1 1 auto;
+}
+
+.quota-overview .overview-head-tools {
+  flex: 0 0 auto;
+  gap: 4px;
+  margin-left: auto;
+  justify-content: flex-end;
 }
 
 .quota-overview .overview-title-icon {
@@ -14506,7 +14530,7 @@ details[open]:not(.kv-vault-options, .skey-archives) > summary::before {
    Generic multi-account ring tile (Option A: ring + summary + account rows)
 --------------------------------------------------------------------------- */
 @container quota-overview-panel (min-width: 158px) {
-  .overview-account-card.is-expanded {
+  .overview-account-card {
     grid-column: span 2;
   }
 }
@@ -14643,8 +14667,7 @@ details[open]:not(.kv-vault-options, .skey-archives) > summary::before {
   text-align: left;
 }
 
-.overview-account-summary-title,
-.overview-account-summary-primary {
+.overview-account-summary-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -14652,17 +14675,24 @@ details[open]:not(.kv-vault-options, .skey-archives) > summary::before {
   color: var(--foreground);
   font-size: 10px;
   line-height: 1.35;
+  font-weight: 600;
 }
 
-.overview-account-summary-title { font-weight: 600; }
-.overview-account-summary-primary { font-weight: 500; }
+.overview-account-summary-primary {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
+  color: var(--foreground);
+  font-size: 10px;
+  line-height: 1.35;
+  font-weight: 500;
+}
 
 .overview-account-summary-health,
 .overview-account-summary-line {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
   color: var(--muted-foreground);
   font-size: 9px;
   line-height: 1.35;
@@ -14691,7 +14721,7 @@ details[open]:not(.kv-vault-options, .skey-archives) > summary::before {
 
 .overview-account-window-bar {
   display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(24px, 1.1fr) auto;
+  grid-template-columns: minmax(0, max-content) minmax(20px, 1fr) auto;
   align-items: center;
   gap: 4px;
   min-width: 0;
@@ -14781,6 +14811,10 @@ details[open]:not(.kv-vault-options, .skey-archives) > summary::before {
   justify-self: center;
   margin-right: 0;
 }
+
+.overview-account-row .acct-dot.cool { background: var(--usage-cool); }
+.overview-account-row .acct-dot.warm { background: var(--usage-warm); }
+.overview-account-row .acct-dot.hot { background: var(--usage-hot); }
 
 .overview-account-row-name {
   min-width: 0;
@@ -16776,6 +16810,19 @@ body.drawer-open #discovery-prompt {
   align-items: center;
   gap: 5px;
   white-space: nowrap;
+}
+
+/* Narrow overview header: keep the tools reachable without clipping the
+   smart-grouping label; the icon button keeps title + aria-label. */
+@container (max-width: 560px) {
+  .quota-overview .overview-smart-grouping > span {
+    display: none;
+  }
+
+  .quota-overview .overview-smart-grouping {
+    gap: 0;
+    padding-inline: 5px;
+  }
 }
 
 .overview-smart-grouping svg,
