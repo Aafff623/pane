@@ -9602,34 +9602,56 @@ body.no-glass .group-menu {
 }
 
 .quota-overview .provider-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "title tools"
+    "badges tabs";
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  row-gap: 4px;
+  column-gap: 8px;
+  row-gap: 5px;
   min-width: 0;
   overflow: visible;
 }
 
-.quota-overview .overview-head-main,
-.quota-overview .overview-head-tools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  row-gap: 4px;
-  min-width: 0;
+@container (min-width: 560px) {
+  .quota-overview .provider-head {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "title badges tools tabs";
+    row-gap: 0;
+  }
 }
 
 .quota-overview .overview-head-main {
-  flex: 1 1 auto;
+  grid-area: title;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.quota-overview .overview-badges-tools {
+  grid-area: badges;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
 }
 
 .quota-overview .overview-head-tools {
-  flex: 0 0 auto;
+  grid-area: tools;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
   gap: 4px;
-  margin-left: auto;
+  min-width: 0;
+  justify-self: end;
   justify-content: flex-end;
+}
+
+.quota-overview .overview-head .overview-tabs {
+  grid-area: tabs;
+  justify-self: end;
+  margin: 0;
 }
 
 .quota-overview .overview-title-icon {
@@ -10002,29 +10024,43 @@ body.no-glass .group-menu {
 
 .quota-overview .overview-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
 
-.overview-item {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 6px 3px 5px;
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  cursor: pointer;
-  user-select: none;
-  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+.quota-overview .overview-grid:not(.ovbars) {
+  align-items: start;
 }
 
-@container quota-overview-panel (min-width: 158px) {
-  .overview-grid:has(> .overview-item > .overview-account-meters) > .overview-item {
-    align-self: start;
+/* Uniform equal-column grid: every collapsed tile is one column; an
+   expanded multi-account tile fills the row on narrow panels and spans two
+   equal columns on wide panels. Bars mode keeps its two-column ledger. */
+@container quota-overview-panel (max-width: 559px) {
+  .quota-overview .overview-grid:not(.ovbars) > .overview-item,
+  .quota-overview .overview-grid:not(.ovbars) > .overview-account-card,
+  .quota-overview .overview-grid:not(.ovbars) > .overview-bar-item {
+    grid-column: span 1;
   }
 
-  .overview-item:has(> .overview-account-meters) {
+  .quota-overview .overview-grid:not(.ovbars) > .overview-account-card.is-expanded,
+  .quota-overview .overview-grid:not(.ovbars) > .overview-item:has(> .overview-account-meters) {
+    grid-column: 1 / -1;
+  }
+}
+
+@container quota-overview-panel (min-width: 560px) {
+  .quota-overview .overview-grid:not(.ovbars) {
+    grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  }
+
+  .quota-overview .overview-grid:not(.ovbars) > .overview-item,
+  .quota-overview .overview-grid:not(.ovbars) > .overview-account-card,
+  .quota-overview .overview-grid:not(.ovbars) > .overview-bar-item {
+    grid-column: span 1;
+  }
+
+  .quota-overview .overview-grid:not(.ovbars) > .overview-account-card.is-expanded,
+  .quota-overview .overview-grid:not(.ovbars) > .overview-item:has(> .overview-account-meters) {
     grid-column: span 2;
   }
 }
@@ -10277,7 +10313,8 @@ body.no-glass .group-menu {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 68px;
+  max-width: 100%;
+  padding-inline: 3px;
 }
 
 .overview-item-meta.meta-maxed {
@@ -10366,10 +10403,6 @@ body.no-glass .group-menu {
   background: conic-gradient(var(--pool-color) var(--pool-progress), var(--border) 0);
   mask-image: radial-gradient(circle, transparent 47%, black 51%);
 }
-@container quota-overview-panel (min-width: 158px) {
-  .overview-item.overview-pool-item { grid-column: span 2; }
-}
-
 .overview-pool-settings { padding: 10px 0; }
 .overview-pool-settings summary { font-weight: 600; }
 .overview-pool-settings fieldset {
@@ -10511,8 +10544,7 @@ body.no-glass .group-menu {
   padding: 6px 8px 8px;
 }
 
-:root[data-density="compact"] .overview-grid {
-  grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
+:root[data-density="compact"] .quota-overview .overview-grid:not(.ovbars) {
   gap: 5px;
 }
 
@@ -14529,12 +14561,6 @@ details[open]:not(.kv-vault-options, .skey-archives) > summary::before {
 /* ---------------------------------------------------------------------------
    Generic multi-account ring tile (Option A: ring + summary + account rows)
 --------------------------------------------------------------------------- */
-@container quota-overview-panel (min-width: 158px) {
-  .overview-account-card {
-    grid-column: span 2;
-  }
-}
-
 .overview-account-card {
   align-items: stretch;
   padding: 6px 6px 6px;
@@ -16814,7 +16840,7 @@ body.drawer-open #discovery-prompt {
 
 /* Narrow overview header: keep the tools reachable without clipping the
    smart-grouping label; the icon button keeps title + aria-label. */
-@container (max-width: 560px) {
+@container (max-width: 559px) {
   .quota-overview .overview-smart-grouping > span {
     display: none;
   }
