@@ -39,6 +39,28 @@ import { enabledOverviewQuotaPools, hiddenOverviewPoolsAfterChange, overviewQuot
 import type { OverviewQuotaPool } from "./overviewQuotaPools";
 import { foldSpendLegend, groupSpendModels, type ModelSpend, type SpendModelChannel, type SpendWindow } from "./spendModels";
 import { archiveBlockReason, cardMenuArchiveTarget, menuAccountContext } from "./accountMenu";
+import {
+  SMART_GROUPING_FAMILY_IDS,
+  buildSmartGroupingCards,
+  normalizeSmartGroupingBaseUrl,
+  normalizeSmartGroupingConfig,
+  normalizeSmartGroupingModel,
+  openSmartGroupingSession,
+  smartGroupingCategory,
+  smartGroupingConfigReady,
+  smartGroupingRequestCards,
+  smartGroupingSessionAiFailure,
+  smartGroupingSessionAiLoading,
+  smartGroupingSessionAiResult,
+  smartGroupingSessionApply,
+  smartGroupingSessionSetOfflineName,
+  smartGroupingSessionShowOffline,
+  type SmartGroupingBoardFamily,
+  type SmartGroupingCard,
+  type SmartGroupingConfig,
+  type SmartGroupingErrorCode,
+  type SmartGroupingSession,
+} from "./smartGrouping";
 import { buildUsageReport, type UsageReportInput } from "./usageReport";
 import { renderShareCardHtml, SHARE_THEMES, type ShareTheme } from "./shareCardThemes";
 import { ensurePixelFontLoaded, pixelFontFaceCss, renderSnapshot } from "./shareSnapshot";
@@ -675,6 +697,7 @@ interface Config {
     bucket: string;
     region: string;
   };
+  smartGrouping: SmartGroupingConfig;
   meterMode: "used" | "left";
   showTrend: boolean;
   resetExact: boolean;
@@ -770,6 +793,7 @@ const FRONTEND_CONFIG_KEYS = [
   "displayCurrency",
   "manualExchangeRates",
   "cloudSync",
+  "smartGrouping",
   "meterMode",
   "showTrend",
   "resetExact",
@@ -1022,6 +1046,7 @@ let config: Config = {
     bucket: "",
     region: "us-east-1",
   },
+  smartGrouping: { baseUrl: "", model: "" },
   meterMode: "used",
   showTrend: true,
   resetExact: false,
@@ -7558,6 +7583,7 @@ function renderQuotaOverview(): string {
         </span>
         <span class="spacer"></span>
         ${styleTabs}
+        <button type="button" class="mini-btn overview-smart-grouping" data-overview-smart-grouping title="${escapeHtml(t("smartGrouping.open"))}">${uiIcon("star")}<span>${escapeHtml(t("smartGrouping.open"))}</span></button>
         <button type="button" class="card-refresh overview-expiring${overviewExpiringOpen ? " on" : ""}" data-overview-expiring title="${escapeHtml(t("overview.expiring"))}">⏱</button>
         <button type="button" class="card-refresh overview-refresh" data-overview-refresh title="${escapeHtml(t("overview.refresh"))}">${uiIcon("arrowsClockwise")}</button>
         ${foldChevron}
@@ -8768,6 +8794,426 @@ function openGroupManagementPanel(): void {
   // Without this the modal is announced but focus stays on the card behind it,
   // so the Tab trap never engages (it only intercepts at the dialog's edges).
   shell.focusFirst(overlay.querySelector<HTMLElement>(".group-menu-item"));
+}
+
+let smartGroupingSession: SmartGroupingSession | null = null;
+let smartGroupingDialogHost: HTMLElement | null = null;
+let smartGroupingDialogClose: (() => void) | null = null;
+let smartGroupingKeyConfigured = false;
+
+function smartGroupingBoardFamilies(): SmartGroupingBoardFamily[] {
+  const counts = new Map<string, number>();
+  for (const snap of orderedSnapshots()) {
+    const family = providerFamily(snap.id);
+    if (!smartGroupingCategory(family)) continue;
+    counts.set(family, (counts.get(family) ?? 0) + 1);
+  }
+  const families: SmartGroupingBoardFamily[] = [];
+  for (const [family, snapCount] of counts) {
+    const accountCount = Math.max(snapCount, accountsCache.get(family)?.length ?? 0);
+    families.push(accountCount > 1 ? { family, accountCount } : { family });
+  }
+  return families;
+}
+
+function smartGroupingErrorText(error: { code: SmartGroupingErrorCode; detail?: string }): string {
+  const base = t(`smartGrouping.error.${error.code}`);
+  if (!error.detail) return base;
+  const detail = error.detail.replace(/\s+/g, " ").trim().slice(0, 240);
+  return detail ? `${base} (${detail})` : base;
+}
+
+function smartGroupingCardLabel(card: SmartGroupingCard): string {
+  return card.accountCount && card.accountCount > 1
+    ? `${card.name} ×${card.accountCount}`
+    : card.name;
+}
+
+function smartGroupingCardChips(cards: readonly SmartGroupingCard[]): string {
+  return cards
+    .map((card) => `<span class="smart-grouping-chip">${escapeHtml(smartGroupingCardLabel(card))}</span>`)
+    .join("");
+}
+
+function renderSmartGroupingDialog(): void {
+  const host = smartGroupingDialogHost;
+  const session = smartGroupingSession;
+  if (!host || !session) return;
+  const body = host.querySelector<HTMLElement>("[data-smart-grouping-body]");
+  const applyBtn = host.querySelector<HTMLButtonElement>("[data-smart-grouping-apply]");
+  if (!body || !applyBtn) return;
+  const cfg = normalizeSmartGroupingConfig(config.smartGrouping);
+  const configured = smartGroupingKeyConfigured && smartGroupingConfigReady(cfg);
+  const loading = session.stage === "loading";
+  const hasPending = session.cards.some((card) => !card.grouped);
+  const aiDisabled = loading || !configured || !hasPending;
+  applyBtn.disabled = loading || session.preview.groups.length === 0;
+  const modesHtml = `<div class="smart-grouping-modes">
+    <button type="button" class="mini-btn smart-grouping-mode${session.mode === "offline" && !loading ? " active" : ""}" data-smart-grouping-offline ${loading ? "disabled" : ""}>${escapeHtml(t("smartGrouping.offline"))}</button>
+    <button type="button" class="mini-btn smart-grouping-mode${session.mode === "ai" && !loading ? " active" : ""}" data-smart-grouping-ai ${aiDisabled ? "disabled" : ""} title="${escapeHtml(!configured ? t("smartGrouping.aiNeedsConfig") : !hasPending ? t("smartGrouping.noneUngrouped") : t("smartGrouping.aiHint"))}">${escapeHtml(t("smartGrouping.aiButton"))}</button>
+  </div>`;
+  if (loading) {
+    body.innerHTML = `${modesHtml}<div class="smart-grouping-loading" role="status">${uiIcon("circleNotch")}<span>${escapeHtml(t("smartGrouping.loading"))}</span></div>`;
+    return;
+  }
+  const aiConfigHtml = !configured
+    ? `<div class="smart-grouping-ai-config">
+        <span>${escapeHtml(t("smartGrouping.aiNeedsConfig"))}</span>
+        <button type="button" class="mini-btn" data-smart-grouping-settings>${escapeHtml(t("smartGrouping.openSettings"))}</button>
+      </div>`
+    : "";
+  const errorHtml = session.error
+    ? `<div class="smart-grouping-error" role="alert">
+        <span class="smart-grouping-error-text">${escapeHtml(smartGroupingErrorText(session.error))}</span>
+        <span class="smart-grouping-error-fallback">${escapeHtml(t("smartGrouping.fallbackOffline"))}</span>
+      </div>`
+    : "";
+  const groupsHtml = session.preview.groups
+    .map((group) => {
+      const offline = session.mode === "offline";
+      const heading = offline
+        ? `<select class="st-select smart-grouping-name" data-smart-grouping-name="${escapeHtml(group.key)}" aria-label="${escapeHtml(t("smartGrouping.groupName"))}">
+            ${group.nameOptions.map((option) => `<option value="${escapeHtml(option)}"${option === group.name ? " selected" : ""}>${escapeHtml(option)}</option>`).join("")}
+          </select>`
+        : `<span class="smart-grouping-group-name">${escapeHtml(group.name)}</span>`;
+      return `<section class="smart-grouping-group" data-smart-grouping-group="${escapeHtml(group.key)}">
+        <div class="smart-grouping-group-head">
+          ${heading}
+          <span class="smart-grouping-count">${group.cards.length}</span>
+        </div>
+        <div class="smart-grouping-cards">${smartGroupingCardChips(group.cards)}</div>
+      </section>`;
+    })
+    .join("");
+  const preservedHtml = session.preview.preserved.length
+    ? `<section class="smart-grouping-section smart-grouping-preserved" data-smart-grouping-preserved>
+        <div class="smart-grouping-section-head">
+          <span class="smart-grouping-section-title">${escapeHtml(t("smartGrouping.preserved"))}</span>
+          <span class="smart-grouping-count">${session.preview.preserved.length}</span>
+        </div>
+        <p class="smart-grouping-note">${escapeHtml(t("smartGrouping.preservedHint"))}</p>
+        <div class="smart-grouping-cards">${session.preview.preserved
+          .map((card) => `<span class="smart-grouping-chip is-preserved">${escapeHtml(smartGroupingCardLabel(card))}${card.groupName ? `<span class="smart-grouping-chip-group">${escapeHtml(card.groupName)}</span>` : ""}</span>`)
+          .join("")}</div>
+      </section>`
+    : "";
+  const unassignedHtml = session.preview.unassigned.length
+    ? `<section class="smart-grouping-section smart-grouping-unassigned" data-smart-grouping-unassigned>
+        <div class="smart-grouping-section-head">
+          <span class="smart-grouping-section-title">${escapeHtml(t("smartGrouping.unassigned"))}</span>
+          <span class="smart-grouping-count">${session.preview.unassigned.length}</span>
+        </div>
+        <p class="smart-grouping-note">${escapeHtml(t("smartGrouping.unassignedHint"))}</p>
+        <div class="smart-grouping-cards">${smartGroupingCardChips(session.preview.unassigned)}</div>
+      </section>`
+    : "";
+  const emptyHtml = session.preview.groups.length === 0
+    ? `<div class="smart-grouping-empty">${escapeHtml(t("smartGrouping.noneUngrouped"))}</div>`
+    : "";
+  body.innerHTML = `${modesHtml}${aiConfigHtml}${errorHtml}${emptyHtml}${groupsHtml}${preservedHtml}${unassignedHtml}`;
+}
+
+function openSmartGroupingDialog(): void {
+  smartGroupingDialogClose?.();
+  closeGroupMenu();
+  const cards = buildSmartGroupingCards(smartGroupingBoardFamilies(), config.layout);
+  smartGroupingSession = openSmartGroupingSession(cards, (key) => t(key));
+  smartGroupingKeyConfigured = false;
+  const unlockScroll = lockBackgroundScroll();
+  const shell = mountDialogShell({
+    overlayClass: "smart-grouping-overlay",
+    overlayId: "smart-grouping-overlay",
+    onClose: () => {
+      unlockScroll();
+      if (smartGroupingDialogClose === shell.close) {
+        smartGroupingDialogClose = null;
+        smartGroupingDialogHost = null;
+        smartGroupingSession = null;
+      }
+    },
+  });
+  smartGroupingDialogClose = shell.close;
+  smartGroupingDialogHost = shell.host;
+  shell.host.innerHTML = `<div class="smart-grouping-dialog" role="dialog" aria-modal="true" aria-label="${escapeHtml(t("smartGrouping.title"))}" data-smart-grouping-dialog>
+    <div class="smart-grouping-head">
+      <div class="smart-grouping-title">${uiIcon("star")}<span>${escapeHtml(t("smartGrouping.title"))}</span></div>
+      <button type="button" class="smart-grouping-close" data-smart-grouping-close aria-label="${escapeHtml(t("dialog.cancel"))}">${uiIcon("x")}</button>
+    </div>
+    <div class="smart-grouping-body" data-smart-grouping-body></div>
+    <div class="smart-grouping-footer">
+      <button type="button" class="mini-btn" data-smart-grouping-cancel>${escapeHtml(t("dialog.cancel"))}</button>
+      <button type="button" class="mini-btn smart-grouping-apply" data-smart-grouping-apply>${escapeHtml(t("smartGrouping.apply"))}</button>
+    </div>
+  </div>`;
+  shell.host.addEventListener("click", (event) => {
+    const target = event.target as HTMLElement;
+    if (target.closest("[data-smart-grouping-close]") || target.closest("[data-smart-grouping-cancel]")) {
+      shell.close();
+      return;
+    }
+    if (target.closest("[data-smart-grouping-apply]")) {
+      void applySmartGroupingDialog();
+      return;
+    }
+    if (target.closest("[data-smart-grouping-offline]")) {
+      if (!smartGroupingSession || smartGroupingSession.stage === "loading") return;
+      smartGroupingSession = smartGroupingSessionShowOffline(smartGroupingSession);
+      renderSmartGroupingDialog();
+      return;
+    }
+    if (target.closest("[data-smart-grouping-ai]")) {
+      void runSmartGroupingAi();
+      return;
+    }
+    if (target.closest("[data-smart-grouping-settings]")) {
+      shell.close();
+      void patchConfig({ panelIntent: { view: "settings", at: Date.now() } })
+        .then(() => invoke("open_panel_window"))
+        .catch((err) => settingsToast(String(err), true));
+    }
+  });
+  shell.host.addEventListener("change", (event) => {
+    const select = (event.target as HTMLElement).closest<HTMLSelectElement>("[data-smart-grouping-name]");
+    if (!select || !smartGroupingSession) return;
+    const key = select.dataset.smartGroupingName ?? "";
+    smartGroupingSession = smartGroupingSessionSetOfflineName(smartGroupingSession, key, select.value);
+    renderSmartGroupingDialog();
+    shell.host
+      .querySelector<HTMLSelectElement>(`[data-smart-grouping-name="${CSS.escape(key)}"]`)
+      ?.focus({ preventScroll: true });
+  });
+  shell.focusFirst(shell.host.querySelector<HTMLElement>("[data-smart-grouping-close]"));
+  renderSmartGroupingDialog();
+  void invoke<boolean>("smart_grouping_key_status")
+    .then((configured) => {
+      if (smartGroupingDialogHost !== shell.host) return;
+      smartGroupingKeyConfigured = Boolean(configured);
+      renderSmartGroupingDialog();
+    })
+    .catch(() => {
+      if (smartGroupingDialogHost !== shell.host) return;
+      smartGroupingKeyConfigured = false;
+      renderSmartGroupingDialog();
+    });
+}
+
+async function runSmartGroupingAi(): Promise<void> {
+  const session = smartGroupingSession;
+  if (!session || session.stage === "loading") return;
+  const cfg = normalizeSmartGroupingConfig(config.smartGrouping);
+  if (!smartGroupingKeyConfigured || !smartGroupingConfigReady(cfg)) {
+    settingsToast(t("smartGrouping.aiNeedsConfig"), true);
+    renderSmartGroupingDialog();
+    return;
+  }
+  const loading = smartGroupingSessionAiLoading(session);
+  smartGroupingSession = loading;
+  renderSmartGroupingDialog();
+  let next: SmartGroupingSession;
+  try {
+    const raw = await invoke<string>("smart_grouping_generate", {
+      baseUrl: cfg.baseUrl,
+      model: cfg.model,
+      cards: smartGroupingRequestCards(session.cards),
+      key: null,
+    });
+    next = smartGroupingSessionAiResult(loading, raw, SMART_GROUPING_FAMILY_IDS);
+  } catch (err) {
+    const detail = String(err).replace(/\s+/g, " ").trim().slice(0, 240);
+    next = smartGroupingSessionAiFailure(loading, detail);
+  }
+  if (smartGroupingSession !== loading) return;
+  smartGroupingSession = next;
+  renderSmartGroupingDialog();
+}
+
+async function applySmartGroupingDialog(): Promise<void> {
+  const session = smartGroupingSession;
+  if (!session) return;
+  const result = smartGroupingSessionApply(session, config.layout);
+  if (!result) return;
+  config.layout = result.layout;
+  smartGroupingDialogClose?.();
+  requestRender();
+  renderDrawerBody();
+  try {
+    await patchConfig({ layout: result.layout });
+    const groupCount = result.createdGroups.length + result.reusedGroups.length;
+    settingsToast(t("smartGrouping.applied", { groups: groupCount, cards: result.assignedFamilies.length }));
+  } catch (err) {
+    settingsToast(String(err), true);
+  }
+}
+
+function buildSmartGroupingSettingsSection(): { section: HTMLElement; body: HTMLElement } {
+  const smartGroupingSettings = panelBlock(
+    "st-general-smart-grouping",
+    "settings.smartGrouping",
+    "settings.smartGroupingHint",
+  );
+  const pad = document.createElement("div");
+  pad.className = "st-pad smart-grouping-settings";
+  const cfg = normalizeSmartGroupingConfig(config.smartGrouping);
+  const makeInput = (placeholder: string, value: string, type = "text") => {
+    const el = document.createElement("input");
+    el.type = type;
+    el.className = "st-input";
+    el.placeholder = placeholder;
+    el.value = value;
+    el.autocomplete = "off";
+    return el;
+  };
+  const baseInput = makeInput("https://api.openai.com/v1", cfg.baseUrl, "url");
+  baseInput.setAttribute("aria-label", t("settings.smartGroupingBaseUrl"));
+  const modelInput = makeInput("gpt-4o-mini", cfg.model);
+  modelInput.setAttribute("aria-label", t("settings.smartGroupingModel"));
+  const keyInput = makeInput("sk-…", "", "password");
+  keyInput.setAttribute("aria-label", t("settings.smartGroupingKey"));
+  const keyStatus = document.createElement("span");
+  keyStatus.className = "smart-grouping-key-status muted";
+  keyStatus.dataset.smartGroupingKeyStatus = "";
+  const refreshKeyStatus = (configured: boolean): void => {
+    keyStatus.dataset.configured = configured ? "true" : "false";
+    keyStatus.textContent = t(configured ? "settings.smartGroupingKeySet" : "settings.smartGroupingKeyUnset");
+  };
+  refreshKeyStatus(false);
+  void invoke<boolean>("smart_grouping_key_status")
+    .then((configured) => {
+      if (keyStatus.isConnected) refreshKeyStatus(Boolean(configured));
+    })
+    .catch(() => {
+      if (keyStatus.isConnected) refreshKeyStatus(false);
+    });
+  const saveConfigBtn = document.createElement("button");
+  saveConfigBtn.type = "button";
+  saveConfigBtn.className = "mini-btn";
+  saveConfigBtn.dataset.smartGroupingSaveConfig = "";
+  saveConfigBtn.textContent = t("settings.smartGroupingSaveConfig");
+  saveConfigBtn.addEventListener("click", () => {
+    const rawBase = baseInput.value.trim();
+    const rawModel = modelInput.value.trim();
+    let baseUrl = "";
+    if (rawBase) {
+      const normalized = normalizeSmartGroupingBaseUrl(rawBase);
+      if (!normalized) {
+        settingsToast(t("settings.smartGroupingInvalidUrl"), true);
+        baseInput.focus();
+        return;
+      }
+      baseUrl = normalized;
+    }
+    let model = "";
+    if (rawModel) {
+      const normalized = normalizeSmartGroupingModel(rawModel);
+      if (!normalized) {
+        settingsToast(t("settings.smartGroupingInvalidModel"), true);
+        modelInput.focus();
+        return;
+      }
+      model = normalized;
+    }
+    baseInput.value = baseUrl;
+    modelInput.value = model;
+    void patchConfig({ smartGrouping: { baseUrl, model } })
+      .then(() => settingsToast(t("settings.smartGroupingSaved")))
+      .catch((err) => settingsToast(String(err), true));
+  });
+  const saveKeyBtn = document.createElement("button");
+  saveKeyBtn.type = "button";
+  saveKeyBtn.className = "mini-btn";
+  saveKeyBtn.dataset.smartGroupingSaveKey = "";
+  saveKeyBtn.textContent = t("settings.smartGroupingSaveKey");
+  saveKeyBtn.addEventListener("click", () => {
+    const key = keyInput.value.trim();
+    if (!key) {
+      settingsToast(t("settings.smartGroupingKeyEmpty"), true);
+      keyInput.focus();
+      return;
+    }
+    saveKeyBtn.disabled = true;
+    void invoke("smart_grouping_save_key", { key })
+      .then(() => {
+        keyInput.value = "";
+        refreshKeyStatus(true);
+        settingsToast(t("settings.smartGroupingKeySaved"));
+      })
+      .catch((err) => settingsToast(String(err), true))
+      .finally(() => { saveKeyBtn.disabled = false; });
+  });
+  const clearKeyBtn = document.createElement("button");
+  clearKeyBtn.type = "button";
+  clearKeyBtn.className = "mini-btn";
+  clearKeyBtn.dataset.smartGroupingClearKey = "";
+  clearKeyBtn.textContent = t("settings.smartGroupingClearKey");
+  clearKeyBtn.addEventListener("click", () => {
+    clearKeyBtn.disabled = true;
+    void invoke("smart_grouping_save_key", { key: "" })
+      .then(() => {
+        keyInput.value = "";
+        refreshKeyStatus(false);
+        settingsToast(t("settings.smartGroupingKeyCleared"));
+      })
+      .catch((err) => settingsToast(String(err), true))
+      .finally(() => { clearKeyBtn.disabled = false; });
+  });
+  const testBtn = document.createElement("button");
+  testBtn.type = "button";
+  testBtn.className = "mini-btn";
+  testBtn.dataset.smartGroupingTest = "";
+  testBtn.textContent = t("settings.smartGroupingTest");
+  testBtn.addEventListener("click", () => {
+    const baseUrl = normalizeSmartGroupingBaseUrl(baseInput.value);
+    if (!baseUrl) {
+      settingsToast(t("settings.smartGroupingInvalidUrl"), true);
+      baseInput.focus();
+      return;
+    }
+    const model = normalizeSmartGroupingModel(modelInput.value);
+    if (!model) {
+      settingsToast(t("settings.smartGroupingInvalidModel"), true);
+      modelInput.focus();
+      return;
+    }
+    testBtn.disabled = true;
+    testBtn.textContent = t("settings.smartGroupingTesting");
+    void invoke<string>("smart_grouping_test", {
+      baseUrl,
+      model,
+      key: keyInput.value.trim() || null,
+    })
+      .then(() => settingsToast(t("settings.smartGroupingTestOk")))
+      .catch((err) => settingsToast(String(err), true))
+      .finally(() => {
+        testBtn.disabled = false;
+        testBtn.textContent = t("settings.smartGroupingTest");
+      });
+  });
+  const openBtn = document.createElement("button");
+  openBtn.type = "button";
+  openBtn.className = "mini-btn";
+  openBtn.dataset.smartGroupingOpen = "";
+  openBtn.textContent = t("smartGrouping.open");
+  openBtn.addEventListener("click", openSmartGroupingDialog);
+  const configFields = document.createElement("div");
+  configFields.className = "set-row__inline-fields smart-grouping-fields";
+  configFields.append(baseInput, saveConfigBtn);
+  const keyFields = document.createElement("div");
+  keyFields.className = "set-row__inline-fields smart-grouping-fields";
+  keyFields.append(keyInput, saveKeyBtn, clearKeyBtn, keyStatus);
+  const actions = document.createElement("div");
+  actions.className = "backup-actions smart-grouping-actions";
+  actions.append(testBtn, openBtn);
+  const modelFields = document.createElement("div");
+  modelFields.className = "set-row__inline-fields smart-grouping-fields";
+  modelFields.append(modelInput);
+  pad.append(
+    panelRowDesc("settings.smartGroupingBaseUrl", null, configFields),
+    panelRowDesc("settings.smartGroupingModel", null, modelFields),
+    panelRowDesc("settings.smartGroupingKey", null, keyFields),
+    actions,
+  );
+  smartGroupingSettings.body.append(pad);
+  return smartGroupingSettings;
 }
 
 const shortcutPlatform = currentShortcutPlatform();
@@ -14532,6 +14978,7 @@ function renderCustomize(): string {
           <strong>${escapeHtml(t("customize.title"))}</strong>
         </div>
       </div>
+      <button class="dock-btn customize-smart-grouping" type="button" data-smart-grouping-open title="${escapeHtml(t("smartGrouping.openHint"))}">${uiIcon("star")}<span>${escapeHtml(t("smartGrouping.open"))}</span></button>
       <div class="customize-search-inline">
         <span class="cust-search-icon">${uiIcon("magnifyingGlass")}</span>
         <input id="cust-search" class="cust-search" type="search" autocomplete="off"
@@ -15909,6 +16356,10 @@ function moveLayoutRow(L: ProviderLayout, key: string, target: string): void {
 }
 
 async function handleCustomizeClick(target: HTMLElement): Promise<boolean> {
+  if (target.closest<HTMLElement>("[data-smart-grouping-open]")) {
+    openSmartGroupingDialog();
+    return true;
+  }
   const filter = target.closest<HTMLElement>("[data-cust-filter]");
   if (filter) {
     const next = filter.dataset.custFilter === "configured" ? "configured" : "all";
@@ -20867,6 +21318,7 @@ function resetPreferencePatch(
       bucket: "",
       region: "us-east-1",
     },
+    smartGrouping: { baseUrl: "", model: "" },
     meterMode: "used",
     showTrend: true,
     resetExact: false,
@@ -22418,7 +22870,16 @@ function buildPanelShell(): void {
   manageCardGroups.dataset.i18n = "overview.groupManage";
   manageCardGroups.textContent = t("overview.groupManage");
   manageCardGroups.addEventListener("click", openGroupManagementPanel);
-  usageSettings.body.append(panelRowDesc("settings.dashboardGroups", "settings.dashboardGroupsHint", manageCardGroups));
+  const smartFromGroups = document.createElement("button");
+  smartFromGroups.type = "button";
+  smartFromGroups.className = "mini-btn";
+  smartFromGroups.dataset.i18n = "smartGrouping.open";
+  smartFromGroups.textContent = t("smartGrouping.open");
+  smartFromGroups.addEventListener("click", openSmartGroupingDialog);
+  const groupRowControls = document.createElement("div");
+  groupRowControls.className = "set-row__inline-fields";
+  groupRowControls.append(smartFromGroups, manageCardGroups);
+  usageSettings.body.append(panelRowDesc("settings.dashboardGroups", "settings.dashboardGroupsHint", groupRowControls));
   adoptControl("install-agent-skill", "settings.agentSkill", "settings.agentSkillTip", [], toolsSettings.body);
   const shortcutEntry = document.createElement("button");
   shortcutEntry.type = "button";
@@ -22855,9 +23316,10 @@ function buildPanelShell(): void {
   skillRefresh.addEventListener("click", () => void loadSkillUsage(true));
   if (IS_PANEL_FORM) void loadSkillUsage();
 
+  const smartGroupingSettings = buildSmartGroupingSettingsSection();
   generalPage.append(
     appearance.section, typography.section, accessibility.section, windowSettings.section,
-    usageSettings.section, toolsSettings.section, backupSettings.section,
+    usageSettings.section, smartGroupingSettings.section, toolsSettings.section, backupSettings.section,
   );
   settingsView.append(generalPage);
 
@@ -25466,6 +25928,11 @@ async function openSettingsPanel(): Promise<void> {
   providersEl.addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
 
+    const smartGroupingEntry = target.closest<HTMLElement>("[data-overview-smart-grouping]");
+    if (smartGroupingEntry) {
+      openSmartGroupingDialog();
+      return;
+    }
     const overviewAcctFold = target.closest<HTMLElement>("[data-overview-acct-fold]");
     if (overviewAcctFold) {
       const family = overviewAcctFold.dataset.overviewAcctFold!;

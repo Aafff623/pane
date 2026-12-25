@@ -16163,3 +16163,283 @@ body.drawer-open #discovery-prompt {
 .discovery-prompt-dismiss {
   color: var(--muted-foreground);
 }
+
+/* ---------------------------------------------------------------------------
+   Smart grouping dialog and settings
+--------------------------------------------------------------------------- */
+.smart-grouping-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 96;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  background: rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(6px) saturate(1.2);
+  -webkit-backdrop-filter: blur(6px) saturate(1.2);
+  animation: confirm-fade 0.16s ease;
+}
+
+.smart-grouping-dialog {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 32px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 16px 12px;
+  border-radius: 18px;
+  background:
+    linear-gradient(180deg, var(--glass-sheen), transparent 38%),
+    var(--glass-surface);
+  backdrop-filter: blur(24px) saturate(1.5) brightness(1.04);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5) brightness(1.04);
+  color: var(--foreground);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    0 24px 60px var(--floating-shadow),
+    inset 0 1px 1.5px rgba(255, 255, 255, 0.35),
+    inset 0 -1px 1px rgba(255, 255, 255, 0.08);
+  animation: confirm-pop 0.18s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+.smart-grouping-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.smart-grouping-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.smart-grouping-title svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.smart-grouping-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.smart-grouping-close:hover {
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+  color: var(--foreground);
+}
+
+.smart-grouping-close svg {
+  width: 13px;
+  height: 13px;
+}
+
+.smart-grouping-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 2px 8px;
+}
+
+.smart-grouping-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.smart-grouping-mode.active {
+  border-color: color-mix(in oklab, var(--primary) 60%, var(--border));
+  background: color-mix(in oklab, var(--primary) 16%, transparent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.smart-grouping-ai-config {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--foreground) 4%, transparent);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.smart-grouping-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 20px 4px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.smart-grouping-loading svg {
+  width: 15px;
+  height: 15px;
+  animation: refresh-spin 0.8s linear infinite;
+}
+
+.smart-grouping-error {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in oklab, var(--destructive) 45%, transparent);
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--destructive) 10%, transparent);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.smart-grouping-error-fallback {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.smart-grouping-group,
+.smart-grouping-section {
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in oklab, var(--foreground) 3%, transparent);
+}
+
+.smart-grouping-group-head,
+.smart-grouping-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.smart-grouping-name {
+  min-width: 0;
+  max-width: 75%;
+  height: 28px;
+  font-size: 12px;
+}
+
+.smart-grouping-group-name,
+.smart-grouping-section-title {
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.smart-grouping-count {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+}
+
+.smart-grouping-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.smart-grouping-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--foreground) 4%, transparent);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.smart-grouping-chip-group {
+  color: var(--muted-foreground);
+  font-size: 10px;
+}
+
+.smart-grouping-chip.is-preserved {
+  opacity: 0.9;
+}
+
+.smart-grouping-note {
+  margin: 0 0 6px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.smart-grouping-empty {
+  padding: 14px 4px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  text-align: center;
+}
+
+.smart-grouping-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.smart-grouping-apply:not(:disabled) {
+  border-color: color-mix(in oklab, var(--primary) 65%, var(--border));
+  background: color-mix(in oklab, var(--primary) 20%, transparent);
+  font-weight: 600;
+}
+
+.smart-grouping-fields {
+  flex-wrap: wrap;
+}
+
+.smart-grouping-key-status {
+  font-size: 11px;
+}
+
+.smart-grouping-actions {
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+.overview-smart-grouping,
+.customize-smart-grouping {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.overview-smart-grouping svg,
+.customize-smart-grouping svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}

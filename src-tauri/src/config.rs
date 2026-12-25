@@ -382,6 +382,18 @@ pub(crate) fn config_with_defaults(mut cfg: Value) -> Value {
     // config rewrites and the Settings/card flows can clear it.
     obj.entry("discoveryPrompts")
         .or_insert(json!({ "prompted": [], "dismissed": [], "closed": [], "active": [] }));
+    // Smart grouping: non-secret AI endpoint settings. The API key lives in
+    // the OS credential vault under `smartgrouping:key`, never in config.json.
+    let smart_grouping = obj
+        .entry("smartGrouping")
+        .or_insert(json!({ "baseUrl": "", "model": "" }));
+    if !smart_grouping.is_object() {
+        *smart_grouping = json!({ "baseUrl": "", "model": "" });
+    }
+    if let Some(map) = smart_grouping.as_object_mut() {
+        map.entry("baseUrl").or_insert(json!(""));
+        map.entry("model").or_insert(json!(""));
+    }
     cfg
 }
 
@@ -488,6 +500,8 @@ pub(crate) const CONFIG_KEYS: &[&str] = &[
     "lastView",
     // Rust-owned discovery prompt state (prompted/dismissed/closed/active).
     "discoveryPrompts",
+    // Smart grouping endpoint/model (the API key is vault-only).
+    "smartGrouping",
 ];
 
 static CONFIG_WRITE: Mutex<()> = Mutex::new(());
@@ -538,6 +552,18 @@ fn apply_config_patch(cfg: &mut Value, patch: &Value) {
                         _ => json!("off"),
                     };
                     target.insert(k.clone(), mode);
+                } else if k == "smartGrouping" {
+                    let base = v.get("baseUrl").and_then(Value::as_str).map(str::trim).unwrap_or("");
+                    let base_ok = base.chars().count() <= 500 && !base.chars().any(|c| c.is_control());
+                    let model = v.get("model").and_then(Value::as_str).map(str::trim).unwrap_or("");
+                    let model_ok = model.chars().count() <= 120 && !model.chars().any(|c| c.is_control());
+                    target.insert(
+                        k.clone(),
+                        json!({
+                            "baseUrl": if base_ok { base } else { "" },
+                            "model": if model_ok { model } else { "" },
+                        }),
+                    );
                 } else {
                     target.insert(k.clone(), v.clone());
                 }
@@ -716,6 +742,44 @@ mod tests {
         assert_eq!(cfg["wslMode"], "off");
         apply_config_patch(&mut cfg, &json!({ "wslMode": true }));
         assert_eq!(cfg["wslMode"], "off");
+    }
+
+    #[test]
+    fn smart_grouping_config_keeps_only_endpoint_and_model() {
+        let seeded = config_with_defaults(json!({}));
+        assert_eq!(seeded["smartGrouping"], json!({ "baseUrl": "", "model": "" }));
+        assert!(CONFIG_KEYS.contains(&"smartGrouping"));
+        let mut cfg = json!({
+            "smartGrouping": { "baseUrl": "https://old.example/v1", "model": "old" }
+        });
+        apply_config_patch(
+            &mut cfg,
+            &json!({
+                "smartGrouping": {
+                    "baseUrl": " https://api.example.com/v1 ",
+                    "model": " gpt-4o-mini ",
+                    "apiKey": "sk-must-not-persist",
+                    "key": "sk-must-not-persist"
+                }
+            }),
+        );
+        assert_eq!(
+            cfg["smartGrouping"],
+            json!({ "baseUrl": "https://api.example.com/v1", "model": "gpt-4o-mini" })
+        );
+        let raw = cfg.to_string();
+        assert!(!raw.contains("sk-must-not-persist"));
+        // Control characters and overlong values sanitize to empty fields.
+        apply_config_patch(
+            &mut cfg,
+            &json!({
+                "smartGrouping": {
+                    "baseUrl": format!("https://example.com/{}", "a".repeat(500)),
+                    "model": "bad\nmodel"
+                }
+            }),
+        );
+        assert_eq!(cfg["smartGrouping"], json!({ "baseUrl": "", "model": "" }));
     }
 
     fn temp_config_dir(tag: &str) -> PathBuf {
