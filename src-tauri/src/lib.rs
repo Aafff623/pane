@@ -16,6 +16,7 @@ mod skill_usage;
 mod wsl;
 mod backup;
 mod cloud_sync;
+mod smart_grouping;
 mod env_checker;
 mod exchange_rates;
 mod identity;
@@ -3638,6 +3639,35 @@ fn cloud_sync_save_secret(secret: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn smart_grouping_save_key(key: String) -> Result<(), String> {
+    smart_grouping::save_key(&key)
+}
+
+#[tauri::command]
+fn smart_grouping_key_status() -> bool {
+    smart_grouping::key_status()
+}
+
+#[tauri::command]
+async fn smart_grouping_test(
+    base_url: String,
+    model: String,
+    key: Option<String>,
+) -> Result<String, String> {
+    smart_grouping::test_connection(&base_url, &model, key.as_deref()).await
+}
+
+#[tauri::command]
+async fn smart_grouping_generate(
+    base_url: String,
+    model: String,
+    cards: Vec<smart_grouping::SmartGroupingCardInput>,
+    key: Option<String>,
+) -> Result<String, String> {
+    smart_grouping::generate_grouping(&base_url, &model, &cards, key.as_deref()).await
+}
+
+#[tauri::command]
 async fn cloud_sync_test(
     cfg: cloud_sync::CloudSyncConfig,
     secret: Option<String>,
@@ -5623,6 +5653,10 @@ pub fn run() {
             cloud_sync_test,
             cloud_sync_push,
             cloud_sync_pull,
+            smart_grouping_save_key,
+            smart_grouping_key_status,
+            smart_grouping_test,
+            smart_grouping_generate,
             fetch_rtk_savings,
             rtk_upgrade::rtk_update_status,
             rtk_upgrade::rtk_update,
