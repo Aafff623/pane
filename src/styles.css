@@ -116,6 +116,13 @@ html.boot-timeout #boot-fallback .boot-recovery {
      --line vs --line-2): a card reads as one card, rows breathe. */
   --row-line: color-mix(in srgb, var(--border) 55%, var(--card));
   --chart-blue: #3794ff;
+  /* Quota usage tones (generic multi-account ring tile): 0–60% cool,
+     60–75% warm, 75–100% hot/red. Error/login failures keep a separate
+     orange so they never read as a usage reading. */
+  --usage-cool: #3b82f6;
+  --usage-warm: #f59e0b;
+  --usage-hot: #ef4444;
+  --usage-error: #f97316;
   /* Hover emphasis for the trend curve: one step brighter than the resting
      stroke so the pointer response reads without a colour jump. */
   --chart-blue-bright: #6cb6ff;
@@ -162,6 +169,10 @@ html.boot-timeout #boot-fallback .boot-recovery {
   --primary: #0066b8;
   --primary-foreground: #ffffff;
   --chart-blue-bright: #00549b;
+  --usage-cool: #2563eb;
+  --usage-warm: #d97706;
+  --usage-hot: #dc2626;
+  --usage-error: #c2410c;
   --link-text: #0066b8;
   --danger-text: #b91c1c;
   --accent: #e8e8e8;
@@ -14489,6 +14500,336 @@ details[open]:not(.kv-vault-options, .skey-archives) > summary::before {
     --palette-control: light-dark(#0066b8, #007acc);
     --palette-seal: light-dark(#333333, #d4d4d4);
   }
+}
+
+/* ---------------------------------------------------------------------------
+   Generic multi-account ring tile (Option A: ring + summary + account rows)
+--------------------------------------------------------------------------- */
+@container quota-overview-panel (min-width: 158px) {
+  .overview-account-card.is-expanded {
+    grid-column: span 2;
+  }
+}
+
+.overview-account-card {
+  align-items: stretch;
+  padding: 6px 6px 6px;
+}
+
+.overview-account-card .overview-item-head {
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 0;
+  text-align: left;
+}
+
+.overview-account-card .overview-item-head .overview-item-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+}
+
+.overview-acct-toggle {
+  --acct-tone: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 1px 4px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.overview-acct-toggle:hover {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  color: var(--foreground);
+}
+
+.overview-acct-toggle:focus-visible {
+  outline: 1px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.overview-acct-toggle.is-ready { --acct-tone: #22c55e; }
+.overview-acct-toggle.is-partial { --acct-tone: #f59e0b; }
+.overview-acct-toggle.is-empty { --acct-tone: #ef4444; }
+
+:root[data-theme="light"] .overview-acct-toggle.is-ready { --acct-tone: #16a34a; }
+:root[data-theme="light"] .overview-acct-toggle.is-partial { --acct-tone: #d97706; }
+:root[data-theme="light"] .overview-acct-toggle.is-empty { --acct-tone: #dc2626; }
+
+.overview-acct-toggle-ratio {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 1px;
+}
+
+.overview-acct-toggle-ratio b {
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.overview-acct-toggle-ratio .overview-acct-toggle-avail {
+  color: var(--acct-tone);
+}
+
+.overview-acct-toggle-ratio span,
+.overview-acct-toggle-total {
+  color: var(--muted-foreground);
+  font-weight: 600;
+}
+
+.overview-acct-toggle-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 9px;
+  height: 9px;
+  opacity: 0.75;
+}
+
+.overview-acct-toggle-caret svg {
+  width: 9px;
+  height: 9px;
+  display: block;
+}
+
+.overview-account-summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 4px;
+  padding: 0 1px;
+}
+
+.overview-account-ring {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.overview-account-ring .overview-ring {
+  width: 40px;
+  height: 40px;
+  display: block;
+}
+
+.overview-account-ring .ring-text.usage-cool { fill: var(--usage-cool); }
+.overview-account-ring .ring-text.usage-warm { fill: var(--usage-warm); }
+.overview-account-ring .ring-text.usage-hot { fill: var(--usage-hot); }
+.overview-account-ring .ring-text.is-error { fill: var(--usage-error); }
+
+.overview-account-summary-info {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+}
+
+.overview-account-summary-title,
+.overview-account-summary-primary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.overview-account-summary-title { font-weight: 600; }
+.overview-account-summary-primary { font-weight: 500; }
+
+.overview-account-summary-health,
+.overview-account-summary-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-size: 9px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-account-summary-status {
+  color: var(--danger-text);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.overview-account-summary-status.is-stale {
+  color: var(--muted-foreground);
+  font-weight: 400;
+  font-size: 9px;
+}
+
+.overview-account-window-bars {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.overview-account-window-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(24px, 1.1fr) auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 9px;
+  line-height: 1.2;
+}
+
+.overview-account-window-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+
+.overview-account-window-track {
+  display: block;
+  height: 3px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--border);
+}
+
+.overview-account-window-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--usage-cool);
+}
+
+.overview-account-window-bar.tone-cool .overview-account-window-track i { background: var(--usage-cool); }
+.overview-account-window-bar.tone-warm .overview-account-window-track i { background: var(--usage-warm); }
+.overview-account-window-bar.tone-hot .overview-account-window-track i { background: var(--usage-hot); }
+
+.overview-account-window-pct {
+  color: var(--foreground);
+  font-size: 9px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.overview-account-list {
+  display: grid;
+  gap: 1px;
+  width: 100%;
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.overview-account-row {
+  display: grid;
+  grid-template-columns: 6px minmax(0, 1.5fr) minmax(30px, 0.9fr) auto;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  min-height: 20px;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 9.5px;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+}
+
+.overview-account-row:hover {
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+
+.overview-account-row:focus-visible {
+  outline: 1px solid var(--primary);
+  outline-offset: -1px;
+}
+
+.overview-account-row.is-selected {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  box-shadow: inset 2px 0 0 var(--primary);
+}
+
+.overview-account-row .acct-dot {
+  justify-self: center;
+  margin-right: 0;
+}
+
+.overview-account-row-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+}
+
+.overview-account-row-bar {
+  display: block;
+  min-width: 0;
+  height: 3px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--border);
+}
+
+.overview-account-row-bar.is-blank {
+  visibility: hidden;
+}
+
+.overview-account-row-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--usage-cool);
+}
+
+.overview-account-row-bar.tone-cool i { background: var(--usage-cool); }
+.overview-account-row-bar.tone-warm i { background: var(--usage-warm); }
+.overview-account-row-bar.tone-hot i { background: var(--usage-hot); }
+
+.overview-account-row-text {
+  color: var(--foreground);
+  font-size: 9.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.overview-account-row-text.is-status {
+  color: var(--muted-foreground);
+}
+
+.overview-account-row.is-alert .overview-account-row-text.is-status {
+  color: var(--danger-text);
+  font-weight: 600;
 }
 
 /* ---------------------------------------------------------------------------
