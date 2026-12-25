@@ -50,18 +50,23 @@ export function overviewWindowBars(
   return bars;
 }
 
-/// Concise account-health line: all healthy collapses to "N healthy", a mix
-/// reads "N healthy · M issues".
+/// Concise account-health line. Maxed/exhausted accounts are counted
+/// separately from actual fetch/auth failures: `异常`/failed wording is
+/// reserved for real errors, never for a quota that merely hit 100%.
 export function overviewHealthSummary(
-  available: number,
-  total: number,
+  counts: { healthy: number; maxed: number; failed: number },
   translate: (key: string, vars?: Record<string, string | number>) => string,
 ): string {
-  const safeTotal = Math.max(0, Math.floor(total));
-  const ok = Math.min(safeTotal, Math.max(0, Math.floor(available)));
-  const bad = Math.max(0, safeTotal - ok);
-  if (safeTotal > 0 && bad === 0) {
-    return translate("overview.healthAllOk", { total: safeTotal });
+  const healthy = Math.max(0, Math.floor(counts.healthy));
+  const maxed = Math.max(0, Math.floor(counts.maxed));
+  const failed = Math.max(0, Math.floor(counts.failed));
+  const total = healthy + maxed + failed;
+  if (total === 0 || (maxed === 0 && failed === 0)) {
+    return translate("overview.healthAllOk", { total });
   }
-  return translate("overview.healthSummary", { ok, bad });
+  const parts: string[] = [];
+  if (healthy > 0) parts.push(translate("overview.healthHealthy", { n: healthy }));
+  if (maxed > 0) parts.push(translate("overview.healthMaxed", { n: maxed }));
+  if (failed > 0) parts.push(translate("overview.healthFailed", { n: failed }));
+  return parts.join(" · ");
 }

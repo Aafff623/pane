@@ -448,7 +448,7 @@ function overviewFixture(family, snapshots, accounts, providers = {}, realQuota 
     config, lastSnapshots: snapshots, NOTE_MAX_CODE_POINTS: 48, MAXED_PCT: 99.5,
     accountsCache: new Map([[family, accounts]]), userSelectedAccountFor: new Map(),
     overviewSelectedAccountFor: new Map(),
-    overviewHealthSummary: (available, total, translate) => overviewHealthSummary(available, total, translate),
+    overviewHealthSummary: (counts, translate) => overviewHealthSummary(counts, translate),
     overviewUsageTone: used => overviewUsageTone(used),
     overviewWindowBars: (inputs, showsUsed, max) => overviewWindowBars(inputs, showsUsed, max),
     displayMetricLabel: label => label,
@@ -545,13 +545,13 @@ test('all overview views keep one vendor title and use the selected Cursor accou
   // account hook for the shared right-click menu.
   const aRow = expanded.match(new RegExp(`data-overview-account-row="cursor" data-overview-account-key="account:${a.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" data-card-account="cursor\\|${a.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[\\s\\S]*?</button>`));
   assert.ok(aRow, 'account row a rendered with data-card-account');
-  assert.match(aRow[0], /acct-dot red/);
+  assert.match(aRow[0], /acct-dot hot/);
   assert.match(aRow[0], /overview-account-row-bar is-blank/);
   assert.match(aRow[0], /overview-account-row-text is-status">overview\.exhausted/);
   assert.match(aRow[0], /title="first@example\.test: overview\.exhausted · Session 100%"/);
   const bRow = expanded.match(new RegExp(`data-overview-account-row="cursor" data-overview-account-key="account:${b.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[\\s\\S]*?</button>`));
   assert.ok(bRow, 'account row b rendered');
-  assert.match(bRow[0], /acct-dot green/);
+  assert.match(bRow[0], /acct-dot cool/);
   assert.match(bRow[0], /overview-account-row-bar tone-cool[^>]*><i style="width:24%"/);
   assert.match(bRow[0], /overview-account-row-text">24%/);
   assert.match(bRow[0], /title="Second account: 24% · "/);
@@ -592,7 +592,9 @@ function multiAccountOverrides(snapshots, extra = {}) {
   const session = snapshot => snapshot.metrics.find(metric => metric.label === 'Session' || metric.label === '5 小时额度');
   return {
     t: (key, vars) => {
-      if (key === 'overview.healthSummary') return `${vars.ok} ok/${vars.bad} bad`;
+      if (key === 'overview.healthHealthy') return `${vars.n} ok`;
+      if (key === 'overview.healthMaxed') return `${vars.n} maxed`;
+      if (key === 'overview.healthFailed') return `${vars.n} bad`;
       if (key === 'overview.healthAllOk') return `${vars.total} all`;
       if (key === 'overview.resetsIn') return `${vars.time} reset`;
       if (key === 'overview.accountSummary') return `${vars.available}/${vars.total}`;
@@ -661,7 +663,7 @@ test('generic multi-account ring tile renders collapsed/expanded rows, truthful 
   assert.match(collapsed, /data-icon="caretDown"/);
   assert.match(collapsed, /ring-text usage-cool[^>]*>10%/);
   assert.match(collapsed, /overview-account-summary-primary">4h reset</);
-  assert.match(collapsed, /overview-account-summary-health">2 ok\/1 bad</);
+  assert.match(collapsed, /overview-account-summary-health">1 ok · 1 maxed · 1 bad</);
   assert.doesNotMatch(collapsed, /overview-dot /, 'no duplicate status dot beside the title');
   assert.doesNotMatch(collapsed, /overview-account-row/, 'rows stay hidden while collapsed');
 
@@ -673,12 +675,12 @@ test('generic multi-account ring tile renders collapsed/expanded rows, truthful 
   const accountRowRegex = (family, id) => new RegExp(`data-overview-account-key="account:${escapeRegExp(id)}" data-card-account="${escapeRegExp(family)}\\|${escapeRegExp(id)}"[\\s\\S]*?</button>`);
   const bareRow = expanded.match(accountRowRegex('codex', 'codex'));
   assert.ok(bareRow, 'bare account row has data-card-account hook');
-  assert.match(bareRow[0], /acct-dot red/);
+  assert.match(bareRow[0], /acct-dot hot/);
   assert.match(bareRow[0], /overview-account-row-bar is-blank/);
   assert.match(bareRow[0], /overview-account-row-text is-status">overview\.exhausted/);
   const bRow = expanded.match(accountRowRegex('codex', 'codex@b'));
   assert.ok(bRow, 'healthy account row has data-card-account hook');
-  assert.match(bRow[0], /acct-dot green/);
+  assert.match(bRow[0], /acct-dot cool/);
   assert.match(bRow[0], /overview-account-row-bar tone-cool[^>]*><i style="width:10%"/);
   assert.match(bRow[0], /overview-account-row-text">10%/);
   const cRow = expanded.match(accountRowRegex('codex', 'codex@c'));
@@ -744,7 +746,7 @@ test('OpenDesign rows stay aligned with the shared component and the bare row ar
   const html = context.renderQuotaOverview();
   assert.match(html, /data-overview-acct-fold="opendesign" aria-expanded="true"/);
   assert.match(html, /overview-acct-toggle is-partial" data-overview-acct-fold="opendesign"/);
-  assert.match(html, /overview-account-summary-health">1 ok\/1 bad</);
+  assert.match(html, /overview-account-summary-health">1 ok · 1 maxed</);
   assert.match(html, /overview-account-summary-primary">4h reset</);
   const rows = [...html.matchAll(/class="overview-account-row([^"]*)" data-overview-account-row="opendesign" data-overview-account-key="([^"]+)" data-card-account="opendesign\|([^"]+)"/g)];
   assert.deepEqual(rows.map(row => [row[2], row[3]]), [
@@ -787,7 +789,7 @@ test('multi-key families use the same generic ring tile with clickable key rows'
   const html = context.renderQuotaOverview();
   assert.match(html, /overview-account-card/);
   assert.match(html, /overview-acct-toggle-ratio"><b class="overview-acct-toggle-avail">2<\/b><span>\/<\/span><b class="overview-acct-toggle-total">3<\/b>/);
-  assert.match(html, /overview-account-summary-health">2 ok\/1 bad</);
+  assert.match(html, /overview-account-summary-health">2 ok · 1 bad</);
   assert.match(html, /data-overview-account-key="key:Tavily key 1"/);
   assert.match(html, /data-overview-account-key="key:Tavily key 2"[\s\S]*?overview-account-row-bar tone-cool[^>]*><i style="width:50%"/);
   assert.match(html, /data-overview-account-key="key:Tavily key 3"[\s\S]*?overview-account-row-bar is-blank[\s\S]*?overview-account-row-text is-status">overview\.queryFailed/);
@@ -849,8 +851,31 @@ test('usage tone thresholds and real-window bar construction follow the shared r
     { label: '7d', usedPercent: 100, shownPercent: 0, tone: 'hot' },
   ]);
   const translate = (key, vars) => `${key}:${JSON.stringify(vars)}`;
-  assert.equal(overviewHealthSummary(3, 3, translate), 'overview.healthAllOk:{"total":3}');
-  assert.equal(overviewHealthSummary(1, 2, translate), 'overview.healthSummary:{"ok":1,"bad":1}');
+  assert.equal(overviewHealthSummary({ healthy: 3, maxed: 0, failed: 0 }, translate), 'overview.healthAllOk:{"total":3}');
+  assert.equal(overviewHealthSummary({ healthy: 0, maxed: 0, failed: 0 }, translate), 'overview.healthAllOk:{"total":0}');
+  assert.equal(overviewHealthSummary({ healthy: 1, maxed: 1, failed: 0 }, translate), 'overview.healthHealthy:{"n":1} · overview.healthMaxed:{"n":1}');
+  assert.equal(overviewHealthSummary({ healthy: 1, maxed: 1, failed: 2 }, translate), 'overview.healthHealthy:{"n":1} · overview.healthMaxed:{"n":1} · overview.healthFailed:{"n":2}');
+  assert.equal(overviewHealthSummary({ healthy: 0, maxed: 1, failed: 1 }, translate), 'overview.healthMaxed:{"n":1} · overview.healthFailed:{"n":1}');
+  assert.equal(overviewHealthSummary({ healthy: 0, maxed: 0, failed: 2 }, translate), 'overview.healthFailed:{"n":2}');
+});
+
+test('overview header wraps cleanly and multi-account tiles span two columns at narrow widths', () => {
+  const snap = quotaSnapshot('codex', 'ChatGPT', 20);
+  const context = overviewFixture('codex', [snap], [{ id: 'codex' }]);
+  const html = context.renderQuotaOverview();
+  assert.match(html, /class="overview-head-main"[\s\S]*overview-badges-tools[\s\S]*<\/span>\s*<span class="overview-head-tools">/);
+  assert.match(html, /overview-head-tools[\s\S]*data-overview-smart-grouping[^>]*aria-label="smartGrouping\.open"/);
+  const styles = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(styles, /\.quota-overview \.provider-head \{[^}]*flex-wrap: wrap;/);
+  assert.match(styles, /\.quota-overview \.overview-head-tools \{[^}]*flex: 0 0 auto;/);
+  assert.match(styles, /@container \(max-width: 560px\) \{[\s\S]*?\.quota-overview \.overview-smart-grouping > span \{\s*display: none;/);
+  assert.match(styles, /@container quota-overview-panel \(min-width: 158px\) \{\s*\.overview-account-card \{\s*grid-column: span 2;/);
+  assert.doesNotMatch(styles, /\.overview-account-card\.is-expanded \{\s*grid-column: span 2;/);
+  // Row dots follow the same quota usage tone as the ring/bar, not availability green.
+  assert.match(styles, /\.overview-account-row \.acct-dot\.cool \{ background: var\(--usage-cool\); \}/);
+  assert.match(styles, /\.overview-account-row \.acct-dot\.warm \{ background: var\(--usage-warm\); \}/);
+  assert.match(styles, /\.overview-account-row \.acct-dot\.hot \{ background: var\(--usage-hot\); \}/);
+  assert.match(styles, /\.overview-account-window-bar \{[^}]*grid-template-columns: minmax\(0, max-content\) minmax\(20px, 1fr\) auto;/);
 });
 
 test('overview identifies real bare defaults without borrowing an unrelated saved account', () => {
