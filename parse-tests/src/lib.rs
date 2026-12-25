@@ -143,6 +143,9 @@ pub mod rtk_savings;
 #[path = "../../src-tauri/src/provider_catalog.rs"]
 pub mod provider_catalog;
 
+#[path = "../../src-tauri/src/smart_grouping.rs"]
+pub mod smart_grouping;
+
 #[path = "../../src-tauri/src/accounts.rs"]
 pub mod accounts;
 
