@@ -3641,7 +3641,7 @@ fn spawn_spend_remote_enrich(app: tauri::AppHandle) {
     }
     tauri::async_runtime::spawn(async move {
         let cfg = config_with_defaults(load_config());
-        let cursor_disabled = effective_disabled_list(&cfg).iter().any(|v| v == "cursor");
+        let cursor_disabled = effective_disabled_list(&cfg).iter().any(|v| v == "cursor"); // provider-specific: Cursor CSV export is the only network spend source
         let csv = if cursor_disabled {
             None
         } else {
