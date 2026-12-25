@@ -1560,6 +1560,9 @@ interface CreditExtra {
 }
 let lastCreditExtras: CreditExtra[] = [];
 let spendLoaded = false;
+const SPEND_STALE_MS = 20_000;
+let lastSpendFetch = 0;
+let spendRefreshInFlight = false;
 let lastCreditTrend: Record<string, (number | null)[]> = {};
 let lastMeterTrend: MeterTrend[] = [];
 interface BurnPoint { at: number; left: number; start: number; resets_at: number; }
@@ -4382,18 +4385,25 @@ function historyEntries(range: Exclude<RangeTab, "d30">): DonutEntry[] {
 }
 
 function visibleSpendEntries(all: DonutEntry[]): DonutEntry[] {
+  const isUnpriced = (e: DonutEntry): boolean =>
+    e.w.tokens > 0 && (
+      (e.s?.unpriced ?? 0) > 0 ||
+      (e.w.models ?? []).some((m) => m.missing_pricing === true) ||
+      (e.parts ?? []).some((p) => (p.w.models ?? []).some((m) => m.missing_pricing === true))
+    );
   return all
     // Membership, order, and wedge share all follow the active metric so
     // the legend ranking always matches the ring (cost keeps a half-cent
-    // noise floor).
+    // noise floor, while measured tokens with missing pricing stay visible
+    // instead of vanishing silently).
     .filter((e) =>
       config.spendMetric === "tokens"
         ? e.w.tokens > 0
         : config.spendMetric === "mtok"
-          ? e.w.tokens > 0 && e.w.cost > 0.005
-          : e.w.cost > 0.005,
+          ? e.w.tokens > 0 && (e.w.cost > 0.005 || isUnpriced(e))
+          : e.w.cost > 0.005 || isUnpriced(e),
     )
-    .sort((a, b) => spendVal(b.w) - spendVal(a.w));
+    .sort((a, b) => spendVal(b.w) - spendVal(a.w) || b.w.tokens - a.w.tokens);
 }
 
 function foldDonutEntries(all: DonutEntry[], tab: SpendTab): DonutEntry[] {
@@ -4405,10 +4415,17 @@ function foldDonutEntries(all: DonutEntry[], tab: SpendTab): DonutEntry[] {
   // the dollar view: in the token views every provider with tokens earns
   // its own row (a cheap model can move millions of tokens under $10,
   // and hiding it would defeat the whole point of the view). spendShowAll
-  // lifts the fold in cost mode too.
+  // lifts the fold in cost mode too. Unpriced zero-cost entries stay out of
+  // the dollar fold so they never disappear behind a "$0.00 Others" wedge.
   if (config.spendMetric !== "cost" || config.spendShowAll) return visible;
   const limit = othersFoldUsd(tab);
-  const small = visible.filter((e) => e.w.cost < limit);
+  const unpricedOnly = (e: DonutEntry): boolean =>
+    e.w.cost <= 0.005 && e.w.tokens > 0 && (
+      (e.s?.unpriced ?? 0) > 0 ||
+      (e.w.models ?? []).some((m) => m.missing_pricing === true) ||
+      (e.parts ?? []).some((p) => (p.w.models ?? []).some((m) => m.missing_pricing === true))
+    );
+  const small = visible.filter((e) => e.w.cost < limit && !unpricedOnly(e));
   if (small.length === 0 || small.length === visible.length) return visible;
 
   const others: DonutEntry = {
@@ -4425,8 +4442,8 @@ function foldDonutEntries(all: DonutEntry[], tab: SpendTab): DonutEntry[] {
     estTokens: estimatedTokensFor(small),
     parts: small.map((e) => ({ id: e.s.id, name: e.s.name, w: e.w })),
   };
-  return [...visible.filter((e) => e.w.cost >= limit), others].sort(
-    (a, b) => spendVal(b.w) - spendVal(a.w),
+  return [...visible.filter((e) => e.w.cost >= limit || unpricedOnly(e)), others].sort(
+    (a, b) => spendVal(b.w) - spendVal(a.w) || b.w.tokens - a.w.tokens,
   );
 }
 
@@ -4647,7 +4664,7 @@ function spendModelBrand(id: string): string {
 }
 
 function spendModelChannelValue(channel: SpendModelChannel): string {
-  if (config.spendMetric === "cost" && channel.w.cost === 0
+  if ((config.spendMetric === "cost" || config.spendMetric === "mtok") && channel.w.cost <= 0.005
     && channel.w.models.some((m) => m.missing_pricing)) {
     return `<span title="${escapeHtml(t("spend.unpriced"))}">—</span>`;
   }
@@ -4659,6 +4676,12 @@ function spendModelChannelValue(channel: SpendModelChannel): string {
 
 function modelLegendHtml(entry: DonutEntry): string {
   const name = escapeHtml(entry.s.name);
+  const headUnpriced = (config.spendMetric === "cost" || config.spendMetric === "mtok")
+    && entry.w.cost <= 0.005
+    && (entry.parts ?? []).some((p) => p.w.models.some((m) => m.missing_pricing));
+  const headVal = headUnpriced
+    ? `<span title="${escapeHtml(t("spend.unpriced"))}">—</span>`
+    : escapeHtml(fmtSpendVal(entry.w));
   const children = (entry.parts ?? []).map((channel) => {
     const name = escapeHtml(channel.name);
     return `
@@ -4673,7 +4696,7 @@ function modelLegendHtml(entry: DonutEntry): string {
       <div class="legend-row spend-model-head" data-pid="${escapeHtml(entry.s.id)}">
         ${spendModelIcon(spendModelBrand(entry.s.id), "rows")}
         <span class="legend-name" title="${name}">${name}</span>
-        <span class="legend-val">${escapeHtml(fmtSpendVal(entry.w))}</span>
+        <span class="legend-val">${headVal}</span>
       </div>
       <div class="spend-model-channels" role="list" aria-label="${name}">${children}</div>
     </div>`;
@@ -4685,11 +4708,18 @@ function legendRowHtml(e: DonutEntry): string {
   const lead = icon
     ? `<span class="legend-ico">${icon}</span>`
     : `<span class="dot" style="background:${spendColor(e.s.id)}"></span>`;
+  const rowUnpriced = (config.spendMetric === "cost" || config.spendMetric === "mtok")
+    && e.w.cost <= 0.005
+    && e.w.tokens > 0
+    && ((e.s?.unpriced ?? 0) > 0 || (e.w.models ?? []).some((m) => m.missing_pricing === true));
+  const rowVal = rowUnpriced
+    ? `<span title="${escapeHtml(t("spend.unpriced"))}">—</span>`
+    : fmtSpendVal(e.w);
   return `
         <div class="legend-row" data-pid="${escapeHtml(e.s.id)}">
           ${lead}
           <span class="legend-name">${escapeHtml(e.s.name)}</span>
-          <span class="legend-val">${fmtSpendVal(e.w)}</span>
+          <span class="legend-val">${rowVal}</span>
         </div>`;
 }
 
@@ -16064,6 +16094,7 @@ async function refresh(
   }
   if (refreshState.acceptResult("spend", myGen, spend)) {
     lastSpend = normalizeProviderSpend(spend);
+    lastSpendFetch = Date.now();
   }
   if (lastSnapshots.length) ensureLayout();
   // The merged account tabs on the dashboard need the account labels; load
@@ -16084,6 +16115,39 @@ async function refresh(
     })
     .catch(() => {});
   if (!customizeOpen && lastSnapshots.length) requestRender();
+}
+
+async function reloadSpendDerived(): Promise<void> {
+  const [d7, all, daily, projection] = await Promise.all([
+    invoke<HistorySpend[]>("fetch_spend_history", { rangeDays: 7 }).catch(() => null),
+    invoke<HistorySpend[]>("fetch_spend_history", { rangeDays: null }).catch(() => null),
+    invoke<DailySpendRow[]>("fetch_spend_daily", { rangeDays: 365 }).catch(() => null),
+    invoke<SpendProjection | null>("fetch_spend_projection").catch(() => null),
+  ]);
+  if (d7 && all) {
+    lastSpendHistory = { d7: normalizeHistory(d7), all: normalizeHistory(all) };
+  }
+  if (daily) lastSpendDaily = normalizeDaily(daily);
+  if (projection !== null) lastSpendProjection = projection;
+  if (!customizeOpen && lastSnapshots.length) requestRender();
+}
+
+async function refreshSpendIfStale(force = false): Promise<void> {
+  if (IS_PANEL_FORM || spendRefreshInFlight) return;
+  if (!force && lastSpendFetch > 0 && Date.now() - lastSpendFetch < SPEND_STALE_MS) return;
+  spendRefreshInFlight = true;
+  try {
+    const spend = await invoke<ProviderSpend[]>("fetch_spend").catch(() => null);
+    if (spend) {
+      lastSpend = normalizeProviderSpend(spend);
+      lastSpendFetch = Date.now();
+      spendLoaded = true;
+      if (lastSnapshots.length) ensureLayout();
+      await reloadSpendDerived();
+    }
+  } finally {
+    spendRefreshInFlight = false;
+  }
 }
 
 function scheduleAutoRefresh(): void {
@@ -26493,13 +26557,28 @@ async function openSettingsPanel(): Promise<void> {
     if (IS_PANEL_FORM && authViewActive && !authFlowBusy()) void loadAuthCenter();
   });
 
+  interface SpendUpdate { origin?: string; at?: number; providers: ProviderSpend[] }
+  void listen<SpendUpdate>("spend-updated", async (e) => {
+    const update = e.payload;
+    if (!Array.isArray(update?.providers)) return;
+    if (update.origin === WINDOW_LABEL) return;
+    lastSpend = normalizeProviderSpend(update.providers);
+    lastSpendFetch = Date.now();
+    spendLoaded = true;
+    if (lastSnapshots.length) ensureLayout();
+    await reloadSpendDerived();
+  });
+
   // Back from hidden: pull the backend's latest right away instead of
   // waiting out the rest of the refresh interval. The panel form skips
   // this — it renders no cards, and usage-updated keeps its cache warm.
   document.addEventListener("visibilitychange", () => {
     magpieRoutingPanel.visibility(document.hidden);
     if (document.hidden && pendingFontGuide !== "skip") dismissWhatsNew?.(true);
-    if (!document.hidden) renderScheduler.flush();
+    if (!document.hidden) {
+      renderScheduler.flush();
+      void refreshSpendIfStale();
+    }
   });
 
   void listen<{
@@ -26534,6 +26613,7 @@ async function openSettingsPanel(): Promise<void> {
   void loadDiscoveryPromptState();
   const popoverShown = listen("popover-shown", () => {
     magpieRoutingPanel.visibility(false);
+    void refreshSpendIfStale();
     void checkForUpdate().then(() => {
       // Silent checks only light up the indicator; the prompt appears once
       // per version per run when the user actually opens the popover, and

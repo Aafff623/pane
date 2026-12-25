@@ -3504,23 +3504,91 @@ fn cached_usage() -> Vec<providers::Snapshot> {
     out
 }
 
-/// Computes local spend (Today / Yesterday / Last 30 Days) from the CLIs'
-/// own session logs. Heavy file IO, so it runs on a blocking thread.
-#[tauri::command]
-async fn fetch_spend() -> Vec<spend::ProviderSpend> {
-    eprintln!("[pane] spend: scan starting");
-    let started = std::time::Instant::now();
-    // Cursor's CSV export needs the async client; fetch it here and hand it
-    // to the blocking scan. Unlike every other spend source it's an
-    // authenticated NETWORK call, so it honors the disabled toggle the same
-    // way fetch_usage does — a switched-off Cursor makes no requests.
-    let cfg = config_with_defaults(load_config());
-    let cursor_disabled = effective_disabled_list(&cfg).iter().any(|v| v == "cursor");
-    let cursor_csv = if cursor_disabled {
-        None
-    } else {
-        providers::cursor::fetch_usage_csv().await
+#[derive(serde::Serialize)]
+struct SpendUpdate {
+    origin: String,
+    at: u64,
+    providers: Vec<spend::ProviderSpend>,
+}
+
+/// Coalesce `spend-updated` broadcasts (~250 ms debounce, mirroring CC
+/// Switch's `usage_events::notify_log_recorded`) so overlapping local scans
+/// and background pricing/Cursor completions never thrash open windows.
+fn emit_spend_coalesced(app: &tauri::AppHandle, origin: &str, providers: &[spend::ProviderSpend]) {
+    static PENDING: OnceLock<Mutex<Option<(String, Vec<spend::ProviderSpend>)>>> = OnceLock::new();
+    static SCHEDULED: AtomicBool = AtomicBool::new(false);
+    *PENDING
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) =
+        Some((origin.to_string(), providers.to_vec()));
+    if SCHEDULED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        SCHEDULED.store(false, Ordering::SeqCst);
+        let payload = PENDING
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some((origin, providers)) = payload {
+            let update = SpendUpdate { origin, at: now_millis(), providers };
+            let _ = app.emit("spend-updated", &update);
+        }
+    });
+}
+
+fn spend_signature(providers: &[spend::ProviderSpend]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for sp in providers {
+        sp.id.hash(&mut hasher);
+        sp.today.tokens.to_bits().hash(&mut hasher);
+        sp.today.cost.to_bits().hash(&mut hasher);
+        sp.yesterday.tokens.to_bits().hash(&mut hasher);
+        sp.yesterday.cost.to_bits().hash(&mut hasher);
+        sp.last30.tokens.to_bits().hash(&mut hasher);
+        sp.last30.cost.to_bits().hash(&mut hasher);
+        sp.unpriced.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn last_spend_sig() -> &'static Mutex<Option<u64>> {
+    static SIG: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
+    SIG.get_or_init(|| Mutex::new(None))
+}
+
+fn last_cursor_csv() -> &'static Mutex<Option<String>> {
+    static CSV: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    CSV.get_or_init(|| Mutex::new(None))
+}
+
+fn record_and_maybe_emit_spend(
+    app: &tauri::AppHandle,
+    origin: &str,
+    providers: &[spend::ProviderSpend],
+    force_emit: bool,
+) {
+    let sig = spend_signature(providers);
+    let changed = {
+        let mut guard = last_spend_sig().lock().unwrap_or_else(|e| e.into_inner());
+        let prev = *guard;
+        *guard = Some(sig);
+        prev != Some(sig)
     };
+    if force_emit || changed {
+        emit_spend_coalesced(app, origin, providers);
+    }
+}
+
+async fn run_spend_scan_and_merge(
+    cursor_csv: Option<String>,
+    refresh_pricing: bool,
+) -> Vec<spend::ProviderSpend> {
     let mut finished = None;
     for attempt in 0..2 {
         let generation = crate::wsl::generation();
@@ -3528,7 +3596,11 @@ async fn fetch_spend() -> Vec<spend::ProviderSpend> {
         let csv = cursor_csv.clone();
         let scanned = tauri::async_runtime::spawn_blocking(move || {
             let token = crate::wsl::begin_scan(generation);
-            let result = spend::collect_daily(csv);
+            let result = if refresh_pricing {
+                spend::collect_daily(csv)
+            } else {
+                spend::collect_local_daily(csv)
+            };
             crate::wsl::end_scan(token);
             (result, crate::wsl::generation() == generation)
         })
@@ -3539,9 +3611,6 @@ async fn fetch_spend() -> Vec<spend::ProviderSpend> {
             break;
         }
         if attempt == 0 {
-            // The user switched WSL collection while this scan was running.
-            // Its WSL roots are already gated off; discard the mixed result
-            // and rescan so the published numbers match the new scope.
             eprintln!("[pane] spend: WSL setting changed mid-scan; rescanning");
         }
     }
@@ -3552,13 +3621,86 @@ async fn fetch_spend() -> Vec<spend::ProviderSpend> {
     ) {
         eprintln!("[pane] spend history: {err}");
     }
-    let result = result.0;
+    result.0
+}
+
+/// Refreshes remote pricing catalogs and optional Cursor CSV off the critical
+/// path of `fetch_spend()`, then broadcasts `spend-updated` when data changes.
+fn spawn_spend_remote_enrich(app: tauri::AppHandle) {
+    static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+    static LAST_AT: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
+    let too_soon = {
+        let guard = LAST_AT
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60))
+    };
+    if too_soon || IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let cfg = config_with_defaults(load_config());
+        let cursor_disabled = effective_disabled_list(&cfg).iter().any(|v| v == "cursor"); // provider-specific: Cursor CSV export is the only network spend source
+        let csv = if cursor_disabled {
+            None
+        } else {
+            providers::cursor::fetch_usage_csv().await
+        };
+        if let Some(ref text) = csv {
+            *last_cursor_csv().lock().unwrap_or_else(|e| e.into_inner()) = Some(text.clone());
+        } else if cursor_disabled {
+            *last_cursor_csv().lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        let cached_csv = last_cursor_csv().lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let providers = run_spend_scan_and_merge(cached_csv, true).await;
+        record_and_maybe_emit_spend(&app, "backend", &providers, false);
+        *LAST_AT
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        IN_FLIGHT.store(false, Ordering::SeqCst);
+    });
+}
+
+/// Computes local spend (Today / Yesterday / Last 30 Days) from the CLIs'
+/// own session logs without waiting on pricing catalog or Cursor network
+/// requests. Remote enrichment runs in the background and emits `spend-updated`
+/// if anything changes.
+#[tauri::command]
+async fn fetch_spend(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Vec<spend::ProviderSpend> {
+    eprintln!("[pane] spend: local scan starting");
+    let started = std::time::Instant::now();
+    let cached_csv = last_cursor_csv().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let result = run_spend_scan_and_merge(cached_csv, false).await;
+    record_and_maybe_emit_spend(&app, window.label(), &result, false);
+    spawn_spend_remote_enrich(app);
     eprintln!(
         "[pane] spend: {} providers in {:?}",
         result.len(),
         started.elapsed()
     );
     result
+}
+
+/// Background local spend loop (60 s tick): keeps spend warm even while the
+/// popover is hidden in the tray, and emits `spend-updated` (250 ms debounce)
+/// only when numbers actually change.
+fn spawn_spend_refresh(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut ticks = tokio::time::interval(std::time::Duration::from_secs(60));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticks.tick().await; // let boot paint finish first
+        loop {
+            ticks.tick().await;
+            let cached_csv = last_cursor_csv().lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let result = run_spend_scan_and_merge(cached_csv, false).await;
+            record_and_maybe_emit_spend(&app, "backend", &result, false);
+        }
+    });
 }
 
 /// Read-only RTK command-output savings. Independent of Total Spend and the
@@ -5853,6 +5995,7 @@ pub fn run() {
             spawn_update_checker(app.handle());
             spawn_share_watcher(app.handle().clone());
             spawn_auto_refresh(app.handle().clone());
+            spawn_spend_refresh(app.handle().clone());
             // Dev-build resilience: every window's WebView loads from the
             // Vite dev server on :1420. When pane starts before Vite is up
             // — or Vite is restarted while pane runs — the window sits on

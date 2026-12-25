@@ -548,6 +548,43 @@ fn note_seen(family: &str, path: &Path, parsed_usage: bool) {
 /// thread's recorder has been drained.
 type Coverage = (String, u64, u64, bool);
 
+fn take_raw_diagnostics() -> (Vec<(String, ScanPin)>, Vec<(String, PathBuf, bool)>) {
+    (
+        PINS.with(|p| std::mem::take(&mut *p.borrow_mut())),
+        SEEN.with(|s| std::mem::take(&mut *s.borrow_mut())),
+    )
+}
+
+fn merge_raw_diagnostics(diag: (Vec<(String, ScanPin)>, Vec<(String, PathBuf, bool)>)) {
+    let (pins, seen) = diag;
+    PINS.with(|p| {
+        let mut list = p.borrow_mut();
+        for item in pins {
+            if list.len() >= 64 {
+                break;
+            }
+            list.push(item);
+        }
+    });
+    SEEN.with(|s| {
+        let mut list = s.borrow_mut();
+        for (family, path, parsed) in seen {
+            if let Some(row) = list.iter_mut().find(|(f, p, _)| *f == family && *p == path) {
+                row.2 |= parsed;
+            } else if list.len() < 4096 {
+                list.push((family, path, parsed));
+            }
+        }
+    });
+}
+
+fn with_thread_diagnostics<T>(
+    f: impl FnOnce() -> T,
+) -> (T, (Vec<(String, ScanPin)>, Vec<(String, PathBuf, bool)>)) {
+    let value = f();
+    (value, take_raw_diagnostics())
+}
+
 fn take_diagnostics() -> (Vec<(String, ScanPin)>, Vec<Coverage>) {
     let pins = PINS.with(|p| std::mem::take(&mut *p.borrow_mut()));
     let seen = SEEN.with(|s| {
@@ -3640,8 +3677,8 @@ fn zcode_line(line: &str, data: &mut FileData) {
 //
 // cc-switch (~/.cc-switch/cc-switch.db) is a live multi-tool ledger: its
 // built-in proxy records real per-request tokens even when a relay zeroes
-// the CLI's own logs, and a 60-second loop imports each CLI's local session
-// logs. Detail rows (proxy_request_logs) cover roughly the last 30 days;
+// the CLI's own logs, and a 10-minute background loop (v4.0.61) imports each
+// CLI's local session logs. Detail rows (proxy_request_logs) cover roughly the
 // older rows fold into usage_daily_rollups (keyed by local calendar day)
 // and are deleted — only the UNION of both tables is the full history.
 // Costs are always recomputed through Pane's own catalog: cc-switch's
@@ -6181,6 +6218,19 @@ mod tests {
     }
 
     #[test]
+    fn claude_dedups_repeated_message_id_without_request_id() {
+        let line = json!({"type": "assistant", "timestamp": "2026-12-25T02:30:00Z",
+            "message": {"id": "msg_magpie_1", "model": "group/deepseek-1214",
+                        "usage": {"input_tokens": 100.0, "output_tokens": 50.0,
+                                  "cache_read_input_tokens": 1000.0,
+                                  "cache_creation_input_tokens": 0.0}}})
+        .to_string();
+        let data = claude_run(&[line.clone(), line]);
+        assert_eq!(tokens_sum(&data), 1_150.0);
+        assert_eq!(data.unpriced.get("group/deepseek-1214").copied(), Some(1));
+    }
+
+    #[test]
     fn devin_model_normalizes_fable_and_modes() {
         assert_eq!(devin_model("claude-5-fable-medium"), "claude-fable-5");
         assert_eq!(devin_model("claude-5-fable-max"), "claude-fable-5");
@@ -8126,6 +8176,7 @@ fn cached_parse(path: &Path, source: &str, parse: impl FnOnce() -> Option<FileDa
         );
     }
     CACHE_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+    note_seen(source, path, !data.days.is_empty());
     data
 }
 
@@ -8377,8 +8428,25 @@ pub fn collect(cursor_csv: Option<String>) -> Vec<ProviderSpend> {
 }
 
 pub fn collect_daily(cursor_csv: Option<String>) -> (Vec<ProviderSpend>, Vec<ProviderDays>) {
+    collect_daily_inner(cursor_csv, true)
+}
+
+/// Fast local-only spend scan: loads cached pricing catalogs from disk and
+/// never waits on network refreshes (`pricing::ensure_fresh()`).
+pub fn collect_local_daily(cursor_csv: Option<String>) -> (Vec<ProviderSpend>, Vec<ProviderDays>) {
+    collect_daily_inner(cursor_csv, false)
+}
+
+fn collect_daily_inner(
+    cursor_csv: Option<String>,
+    refresh_pricing: bool,
+) -> (Vec<ProviderSpend>, Vec<ProviderDays>) {
     let generation_before = pricing::generation();
-    pricing::ensure_fresh();
+    if refresh_pricing {
+        pricing::ensure_fresh();
+    } else {
+        pricing::ensure_loaded();
+    }
     let ingested = pricing::generation() != generation_before;
 
     load_persisted_cache();
@@ -8394,43 +8462,118 @@ pub fn collect_daily(cursor_csv: Option<String>) -> (Vec<ProviderSpend>, Vec<Pro
     if let Ok(mut t) = touched().lock() {
         t.clear();
     }
-    let zcode_scan = zcode();
-    let (pi_claude, pi_codex) = pi();
-    // cc-switch's ledger (proxy + session imports): Claude's primary source
-    // (its proxy sees real tokens even where a relay zeroed the CLI logs),
-    // a day-level gap filler for the tools Pane scans itself, and the only
-    // source for mcode/gemini/claude-desktop.
-    let cc = ccswitch_db_data();
+
+    // Wave 1: independent local ledger/log scanners run concurrently; each
+    // worker drains its thread-local diagnostics so the main thread merges
+    // them in a deterministic order.
+    let (
+        (zcode_scan, zcode_diag),
+        ((pi_claude, pi_codex), pi_diag),
+        (cc, cc_diag),
+        (antigravity_data, agy_diag),
+        (hermes_rows, hermes_diag),
+        (dsh_local, dsh_diag),
+        (
+            (copilot_sp, devin_sp, qwen_sp, workbuddy_cn, workbuddy_ai_sp, codebuddy_cli_sp, codebuddy_ide_sp, minimax_v2, gemini_local),
+            misc_diag,
+        ),
+    ) = std::thread::scope(|scope| {
+        let zcode_h = scope.spawn(|| with_thread_diagnostics(zcode));
+        let pi_h = scope.spawn(|| with_thread_diagnostics(pi));
+        let cc_h = scope.spawn(|| with_thread_diagnostics(ccswitch_db_data));
+        let agy_h = scope.spawn(|| with_thread_diagnostics(antigravity_data));
+        let hermes_h = scope.spawn(|| with_thread_diagnostics(hermes));
+        let dsh_h = scope.spawn(|| with_thread_diagnostics(dsh_data));
+        let misc_h = scope.spawn(|| {
+            with_thread_diagnostics(|| {
+                (
+                    sources::copilot::spend(),
+                    devin(),
+                    qwen(),
+                    local_token_logs_data(&[workbuddy_data_root("workbuddy").join("projects")]),
+                    workbuddy_ai_tokens(),
+                    codebuddy_cli_tokens(),
+                    codebuddy_ide_tokens(),
+                    minimax_agent_v2_data(),
+                    gemini(),
+                )
+            })
+        });
+        (
+            zcode_h.join().expect("zcode spend thread"),
+            pi_h.join().expect("pi spend thread"),
+            cc_h.join().expect("cc-switch spend thread"),
+            agy_h.join().expect("antigravity spend thread"),
+            hermes_h.join().expect("hermes spend thread"),
+            dsh_h.join().expect("dsh spend thread"),
+            misc_h.join().expect("misc spend thread"),
+        )
+    });
+    for diag in [zcode_diag, pi_diag, cc_diag, agy_diag, hermes_diag, dsh_diag, misc_diag] {
+        merge_raw_diagnostics(diag);
+    }
+
     // cc-switch's pi rows don't name the account pi drove, so they fold
     // onto the Claude card (pi's dominant target). Where cc-switch covers
     // a pi day it owns it outright — Pane's own pi scan yields those days
     // on both destination cards, or they'd count twice.
     let (pi_claude, pi_codex) = compose_pi_days(pi_claude, pi_codex, cc.pi);
     let cc_claude_days = day_set(&cc.claude);
-    let (claude_sp, mut minimax_extra, mut qwen_via_claude, mut kimi_routed) =
-        claude(pi_claude, cc.claude, &cc_claude_days);
+
+    // Wave 2: scanners that consume wave 1's cc-switch / pi buckets run in
+    // parallel with no shared mutable state.
+    let (
+        ((claude_sp, mut minimax_extra, qwen_via_claude, mut kimi_routed), claude_diag),
+        ((extra_claude_spends, mm2, qw2, km2), extra_claude_diag),
+        ((opencode_sp, mut aihubmix_data), opencode_diag),
+        ((codex_sp, kimi_via_codex), codex_diag),
+        ((extra_codex_spends, kimi_via_extra_codex), extra_codex_diag),
+        (grok_sp, grok_diag),
+    ) = std::thread::scope(|scope| {
+        let cc_claude = cc.claude;
+        let cc_opencode = cc.opencode;
+        let cc_codex = cc.codex;
+        let cc_grok = cc.grok;
+        let claude_h = scope.spawn(|| {
+            with_thread_diagnostics(|| claude(pi_claude, cc_claude, &cc_claude_days))
+        });
+        let extra_claude_h = scope.spawn(|| with_thread_diagnostics(claude_extra_accounts));
+        let opencode_h = scope.spawn(|| with_thread_diagnostics(|| opencode(cc_opencode)));
+        let codex_h = scope.spawn(|| with_thread_diagnostics(|| codex(pi_codex, cc_codex)));
+        let extra_codex_h = scope.spawn(|| with_thread_diagnostics(codex_extra_accounts));
+        let grok_h = scope.spawn(|| with_thread_diagnostics(|| grok(cc_grok)));
+        (
+            claude_h.join().expect("claude spend thread"),
+            extra_claude_h.join().expect("claude extra spend thread"),
+            opencode_h.join().expect("opencode spend thread"),
+            codex_h.join().expect("codex spend thread"),
+            extra_codex_h.join().expect("codex extra spend thread"),
+            grok_h.join().expect("grok spend thread"),
+        )
+    });
+    for diag in [claude_diag, extra_claude_diag, opencode_diag, codex_diag, extra_codex_diag, grok_diag] {
+        merge_raw_diagnostics(diag);
+    }
+
     // Extra Claude accounts: own spend cards, with their MiniMax/qwen/Kimi-
     // routed rows folded into the same destinations as the default account's.
-    let (extra_claude_spends, mm2, qw2, km2) = claude_extra_accounts();
     merge_data(&mut minimax_extra, mm2);
+    let mut qwen_via_claude = qwen_via_claude;
     merge_data(&mut qwen_via_claude, qw2);
     merge_data(&mut kimi_routed, km2);
     // Hermes rows going to an existing slice merge into it (MiniMax via the
     // extra-data path); the rest become their own spend entries.
     let mut hermes_rest = Vec::new();
-    for (id, name, data) in hermes() {
+    for (id, name, data) in hermes_rows {
         if id == "minimax" {
             merge_data(&mut minimax_extra, data);
         } else {
             hermes_rest.push(build_spend(id, name, data));
         }
     }
-    let (opencode_sp, mut aihubmix_data) = opencode(cc.opencode);
     merge_data(&mut aihubmix_data, qwen_via_claude);
     let aihubmix_sp = build_spend("aihubmix", "AihubMix", aihubmix_data);
-    let (codex_sp, kimi_via_codex) = codex(pi_codex, cc.codex);
     merge_data(&mut kimi_routed, kimi_via_codex);
-    let (extra_codex_spends, kimi_via_extra_codex) = codex_extra_accounts();
     merge_data(&mut kimi_routed, kimi_via_extra_codex);
     // ZCode bills through other providers too. Rows whose endpoint maps to
     // a Pane family move to that card; MiniMax already has a card (its own
@@ -8455,25 +8598,25 @@ pub fn collect_daily(cursor_csv: Option<String>) -> (Vec<ProviderSpend>, Vec<Pro
         merge_missing_days(&mut data, cc.kimi);
         data
     };
-    let mut workbuddy_cn = local_token_logs_data(&[workbuddy_data_root("workbuddy").join("projects")]);
+    let mut workbuddy_cn = workbuddy_cn;
     merge_missing_days(&mut workbuddy_cn, cc.workbuddy);
-    let mut antigravity_data = antigravity_data();
+    let mut antigravity_data = antigravity_data;
     merge_missing_days(&mut antigravity_data, cc.agy);
     let mut list = vec![
         claude_sp,
         codex_sp,
-        sources::copilot::spend(),
-        grok(cc.grok),
+        copilot_sp,
+        grok_sp,
         opencode_sp,
         aihubmix_sp,
-        devin(),
+        devin_sp,
         minimax(minimax_extra),
         kimi(kimi_cc),
-        qwen(),
+        qwen_sp,
         build_spend("workbuddy", "WorkBuddy", workbuddy_cn),
-        workbuddy_ai_tokens(),
-        codebuddy_cli_tokens(),
-        codebuddy_ide_tokens(),
+        workbuddy_ai_sp,
+        codebuddy_cli_sp,
+        codebuddy_ide_sp,
         zcode_sp,
         build_spend("antigravity", "Antigravity", antigravity_data),
     ];
@@ -8484,7 +8627,7 @@ pub fn collect_daily(cursor_csv: Option<String>) -> (Vec<ProviderSpend>, Vec<Pro
     // (it records the same turns — verified ~910M vs cc's 913M — so days
     // cc owns are dropped from the backfill to avoid double counting).
     let mut mcode_data = cc.mcode;
-    merge_missing_days(&mut mcode_data, minimax_agent_v2_data());
+    merge_missing_days(&mut mcode_data, minimax_v2);
     list.push(build_spend("mcode", "MiniMax Code", mcode_data));
     // Qoder CN / Trae CN bill in credits, which cannot be converted into
     // tokens or dollars honestly — they are surfaced by the spend panel as a
@@ -8494,13 +8637,13 @@ pub fn collect_daily(cursor_csv: Option<String>) -> (Vec<ProviderSpend>, Vec<Pro
     // backfill only the missing days (same rule as mcode), so the same turn
     // cannot be counted twice.
     let mut gemini_data = cc.gemini;
-    merge_missing_days(&mut gemini_data, gemini());
+    merge_missing_days(&mut gemini_data, gemini_local);
     list.push(build_spend("gemini", "Gemini", gemini_data));
     list.push(build_spend("claude-desktop", "Claude Desktop", cc.claude_desktop));
     // Same rule for the harnesses cc-switch started importing in 2026-11:
     // its session-log rows backfill only the days Pane's own scan missed, so
     // a turn the two sides both saw is still counted once.
-    let mut dsh_data = dsh_data();
+    let mut dsh_data = dsh_local;
     merge_missing_days(&mut dsh_data, cc.dsh);
     list.push(build_spend("dsh", "DeepSeek Harness", dsh_data));
     list.extend(extra_claude_spends);
@@ -8509,8 +8652,9 @@ pub fn collect_daily(cursor_csv: Option<String>) -> (Vec<ProviderSpend>, Vec<Pro
     if let Some(csv) = cursor_csv {
         list.push(cursor_from_csv(&csv));
     }
-    let removed = crate::config::current_removed_provider_families();
-    list.retain(|sp| !crate::config::id_matches_removed_family(&sp.id, &removed));
+    // Local spend is objective historical fact and must never be dropped just
+    // because a provider's quota card lives in `removedProviders`. Only an
+    // explicit deleteKeepUsage = false invokes remove_family_history.
     // Models nothing prices yet (new slugs ship often): flag the catalog
     // to look for updates hourly instead of daily.
     if list.iter().any(|sp| sp.unpriced > 0) {
