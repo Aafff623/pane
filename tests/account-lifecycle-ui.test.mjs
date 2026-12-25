@@ -500,7 +500,8 @@ test('overview groups update from the live layout and filter independently of th
   assert.doesNotMatch(context.renderQuotaOverview(), /overview-group-tabs/);
   layout.groups = [{ id: 'agent', name: 'agent' }, { id: 'empty', name: 'Empty' }];
   layout.providers.codex = { group: 'agent' };
-  assert.match(context.renderQuotaOverview(), /overview-group-tabs[\s\S]*data-overview-group="agent"[\s\S]*data-overview-tab="5h"/);
+  assert.match(context.renderQuotaOverview(), /overview-group-tabs[\s\S]*data-overview-group="agent"/);
+  assert.match(context.renderQuotaOverview(), /class="tabs overview-tabs"[\s\S]*data-overview-tab="5h"/);
   context.overviewGroup = 'agent';
   context.overviewTab = 'week';
   const filtered = context.renderQuotaOverview();
@@ -859,18 +860,22 @@ test('usage tone thresholds and real-window bar construction follow the shared r
   assert.equal(overviewHealthSummary({ healthy: 0, maxed: 0, failed: 2 }, translate), 'overview.healthFailed:{"n":2}');
 });
 
-test('overview header wraps cleanly and multi-account tiles span two columns at narrow widths', () => {
+test('overview uses a uniform equal-column grid and a two-row narrow header', () => {
   const snap = quotaSnapshot('codex', 'ChatGPT', 20);
   const context = overviewFixture('codex', [snap], [{ id: 'codex' }]);
   const html = context.renderQuotaOverview();
-  assert.match(html, /class="overview-head-main"[\s\S]*overview-badges-tools[\s\S]*<\/span>\s*<span class="overview-head-tools">/);
+  assert.match(html, /class="provider-head"[\s\S]*class="overview-head-main"[\s\S]*class="overview-badges-tools"[\s\S]*class="overview-head-tools"[\s\S]*class="tabs overview-tabs"/);
   assert.match(html, /overview-head-tools[\s\S]*data-overview-smart-grouping[^>]*aria-label="smartGrouping\.open"/);
   const styles = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  assert.match(styles, /\.quota-overview \.provider-head \{[^}]*flex-wrap: wrap;/);
-  assert.match(styles, /\.quota-overview \.overview-head-tools \{[^}]*flex: 0 0 auto;/);
-  assert.match(styles, /@container \(max-width: 560px\) \{[\s\S]*?\.quota-overview \.overview-smart-grouping > span \{\s*display: none;/);
-  assert.match(styles, /@container quota-overview-panel \(min-width: 158px\) \{\s*\.overview-account-card \{\s*grid-column: span 2;/);
-  assert.doesNotMatch(styles, /\.overview-account-card\.is-expanded \{\s*grid-column: span 2;/);
+  assert.match(styles, /\.quota-overview \.provider-head \{\s*display: grid;[\s\S]*?grid-template-areas:\s*"title tools"\s*"badges tabs";/);
+  assert.match(styles, /@container \(min-width: 560px\) \{\s*\.quota-overview \.provider-head \{\s*grid-template-columns: auto auto minmax\(0, 1fr\) auto;[\s\S]*?grid-template-areas: "title badges tools tabs";/);
+  assert.match(styles, /@container \(max-width: 559px\) \{[\s\S]*?\.quota-overview \.overview-smart-grouping > span \{\s*display: none;/);
+  assert.match(styles, /\.quota-overview \.overview-grid \{\s*display: grid;\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);\s*gap: 6px;/);
+  assert.match(styles, /\.quota-overview \.overview-grid:not\(\.ovbars\) \{\s*align-items: start;/);
+  assert.match(styles, /@container quota-overview-panel \(max-width: 559px\) \{[\s\S]*?\.overview-account-card\.is-expanded,[\s\S]*?grid-column: 1 \/ -1;/);
+  assert.match(styles, /@container quota-overview-panel \(min-width: 560px\) \{[\s\S]*?grid-template-columns: repeat\(auto-fill, minmax\(176px, 1fr\)\);[\s\S]*?\.overview-account-card\.is-expanded,[\s\S]*?grid-column: span 2;/);
+  assert.doesNotMatch(styles, /\.overview-item\.overview-pool-item \{ grid-column: span 2;/);
+  assert.doesNotMatch(styles, /\.overview-account-card \{\s*grid-column: span 2;/);
   // Row dots follow the same quota usage tone as the ring/bar, not availability green.
   assert.match(styles, /\.overview-account-row \.acct-dot\.cool \{ background: var\(--usage-cool\); \}/);
   assert.match(styles, /\.overview-account-row \.acct-dot\.warm \{ background: var\(--usage-warm\); \}/);

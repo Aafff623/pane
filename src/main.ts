@@ -7949,9 +7949,9 @@ function renderQuotaOverview(): string {
           </span>
           <span class="provider-name">${escapeHtml(t("overview.title"))}</span>
           <span class="overview-refreshing">${uiIcon("circleNotch")}<span class="overview-refreshing-text">${escapeHtml(t("footer.refreshing"))}</span></span>
-          <span class="overview-badges-tools">
-            <span class="overview-badges">${badgeHtml}</span>
-          </span>
+        </span>
+        <span class="overview-badges-tools">
+          <span class="overview-badges">${badgeHtml}</span>
         </span>
         <span class="overview-head-tools">
           ${styleTabs}
@@ -7960,15 +7960,13 @@ function renderQuotaOverview(): string {
           <button type="button" class="card-refresh overview-refresh" data-overview-refresh title="${escapeHtml(t("overview.refresh"))}">${uiIcon("arrowsClockwise")}</button>
           ${foldChevron}
         </span>
-      </div>
-      ${isFolded ? "" : `<div class="overview-switch-row">
-        ${groupTabs}
-        <div class="tabs overview-tabs">
+        ${isFolded ? "" : `<div class="tabs overview-tabs">
           <button type="button" class="tab${overviewTab === "5h" ? " active" : ""}" data-overview-tab="5h">${escapeHtml(t("overview.tab5h"))}</button>
           <button type="button" class="tab${overviewTab === "week" ? " active" : ""}" data-overview-tab="week">${escapeHtml(t("overview.tabWeek"))}</button>
           <button type="button" class="tab${overviewTab === "month" ? " active" : ""}" data-overview-tab="month">${escapeHtml(t("overview.tabMonth"))}</button>
-        </div>
-      </div>`}
+        </div>`}
+      </div>
+      ${isFolded || !groupTabs ? "" : `<div class="overview-switch-row">${groupTabs}</div>`}
       ${expiringView}
       ${sectionsView}
     </article>`;
